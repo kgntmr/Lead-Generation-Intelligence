@@ -1,0 +1,101 @@
+{
+  "schema_version": "v0.3-proposed-design-only",
+  "live_execution_enabled": false,
+  "named_contact_collection_enabled": false,
+  "independent_verifier_enabled": false,
+  "production_deployment_enabled": false,
+  "automatic_outreach": false,
+  "smtp_probing": false,
+  "approved_source_contracts": [],
+  "icp": {
+    "country": "IE",
+    "sectors": [
+      "manufacturing",
+      "wholesale",
+      "distribution"
+    ],
+    "employees_min": 20,
+    "employees_max": 249,
+    "annual_turnover_eur_min": 5000000,
+    "missing_or_stale_financials": "provisional",
+    "require_compatible_scope": true
+  },
+  "budget": {
+    "paid_eur_max": 0,
+    "paid_requests_max": 0,
+    "daily_fetch_max_proposed": 200,
+    "per_host_concurrency_proposed": 1,
+    "per_account_fetch_max_proposed": 20
+  },
+  "network": {
+    "default_deny": true,
+    "exact_endpoint_contracts": true,
+    "validate_dns_and_pin_ip": true,
+    "deny_private_ip": true,
+    "redirects_revalidate_and_require_permission": true,
+    "max_redirects_proposed": 3,
+    "respect_source_limits": true,
+    "max_small_document_bytes_proposed": 10000000,
+    "max_bulk_compressed_bytes_proposed": 150000000,
+    "max_bulk_expanded_bytes_proposed": 500000000,
+    "max_transient_attempts_proposed": 3
+  },
+  "verification": {
+    "enabled": false,
+    "provider_id": null,
+    "allowed_provider_endpoints": [],
+    "controlled_tests_only": true,
+    "catch_all_is_verified": false,
+    "ttl_days_proposed": 30,
+    "ambiguous_charge_retry": "manual_review",
+    "allow_test_sends": false
+  },
+  "semantic": {
+    "company_only": true,
+    "embed_personal_data": false,
+    "model_download_at_runtime": false,
+    "models": [
+      "sentence-transformers/all-MiniLM-L6-v2",
+      "BAAI/bge-small-en-v1.5"
+    ],
+    "approved_model_hashes": [],
+    "exact_before_ann": true,
+    "ann_recall_at_20_target_proposed": 0.95,
+    "p95_ms_target_proposed": 250,
+    "minimum_ndcg_gain_proposed": 0.03
+  },
+  "privacy": {
+    "role_review_days_proposed": 90,
+    "contact_review_days_proposed": 90,
+    "unengaged_contact_review_or_delete_days_proposed": 180,
+    "licence_review_days_proposed": 90,
+    "allow_unreviewed_contact_export": false,
+    "require_suppression_recheck": true,
+    "restore_requires_deletion_ledger_replay": true
+  },
+  "recovery": {
+    "rpo_minutes_target_proposed": 15,
+    "rto_minutes_target_proposed": 120,
+    "backup_retention_days_proposed": 30,
+    "independent_encrypted_backup_required": true
+  },
+  "deployment": {
+    "private_staging_first": true,
+    "manual_production_approval": true,
+    "public_database": false,
+    "identity_provider": "Keycloak OIDC + BFF",
+    "mfa_required": true,
+    "secrets_in_repo": false
+  },
+  "benchmark": {
+    "private_evaluator": true,
+    "fresh_group_disjoint_holdout": true,
+    "candidate_discovery_target_proposed": 500,
+    "reviewed_company_sample_target_proposed": 100,
+    "contact_holdout_target_proposed": 100,
+    "semantic_query_target_proposed": 100,
+    "full_cro_import_max_minutes_proposed": 10,
+    "full_cro_replay_max_seconds_proposed": 60
+  },
+  "note": "Non-executable proposed configuration; existing v0.2 runtime loader must reject it until v0.3 implements and validates schema. All activation remains disabled."
+}

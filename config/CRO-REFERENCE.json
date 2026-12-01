@@ -1,0 +1,31 @@
+{
+  "company_counts": {
+    "rows": 829421,
+    "normal": 321685,
+    "missing_modern_code": 561941,
+    "sector_candidate_rows": 21363
+  },
+  "sector_counts": {
+    "manufacturing": 13114,
+    "wholesale": 8249
+  },
+  "unique_candidate_company_ids": 21362,
+  "filing_counts": {
+    "rows": 230410,
+    "not_in_candidate_store": 217321,
+    "linked_rows": 13089
+  },
+  "unique_linked_filings": 13089,
+  "unique_companies_with_linked_filings": 13089,
+  "files": {
+    "companies.csv.zip": {
+      "sha256": "ae1990e956ff1e8024e5450212861bced0269b67b35dbc26d6fc1508ebe18555",
+      "bytes": 47739425
+    },
+    "financial_statements_2024.csv": {
+      "sha256": "05db16f802c4c416b4e8655ec78e789980fa7a79ae1caaab2734dddf3340c89a",
+      "bytes": 21970051
+    }
+  },
+  "method": "independent streaming Python CSV reference, current v0.2 filtering logic; not DB import or validation of current financial eligibility"
+}

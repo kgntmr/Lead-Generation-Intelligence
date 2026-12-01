@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 15
     services:
       db:
-        image: postgres:17
+        image: pgvector/pgvector:0.8.7-pg17-bookworm
         env:
           POSTGRES_USER: ci_test
           POSTGRES_PASSWORD: ci_test_only
@@ -50,6 +50,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -e '.[test,web,postgres]'
       - run: python -m pytest -q -m postgres --junitxml=postgres.xml
+      - run: bash tests/restore_drill.sh "${{ job.services.db.id }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -65,7 +66,18 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -e '.[test,web]'
       - run: python -m playwright install --with-deps chromium
+      - name: Start disposable Keycloak
+        run: |
+          docker run -d --name kw-keycloak -p 127.0.0.1:8081:8080 -v "$PWD/tests/fixtures/kw-ci-realm.json:/opt/keycloak/data/import/kw-ci-realm.json:ro" quay.io/keycloak/keycloak:26.8.2 start-dev --import-realm --hostname=http://127.0.0.1:8081
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:8081/realms/kw-ci/.well-known/openid-configuration >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          docker logs kw-keycloak
+          exit 1
       - run: python -m pytest -q -m e2e --junitxml=e2e.xml
+        env:
+          KW_REQUIRE_KEYCLOAK: '1'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

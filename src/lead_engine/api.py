@@ -4,12 +4,12 @@ No external collection endpoints, arbitrary URLs or contact-value exposure.
 import os, json
 from pathlib import Path
 from typing import Literal
-from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import select, update, text
 import jwt
 from .store import Store, entities, claims
 from .production_store import source_policies,jobs,audit_event
@@ -28,15 +28,32 @@ class Suppression(BaseModel):
     reason:str=Field(min_length=1,max_length=200)
 
 
-def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=None):
+def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=None,oidc_config=None,oidc_client=None,indexed=None):
     store=store or Store(create_schema=False)
     issuer=issuer or os.environ.get('KW_OIDC_ISSUER');audience=audience or os.environ.get('KW_OIDC_AUDIENCE');public_key=public_key or os.environ.get('KW_OIDC_PUBLIC_KEY')
     if semantic is None and os.environ.get('KW_LOCAL_MODEL_PATH'):
         from .semantic import load_local_scorer
         semantic=load_local_scorer(os.environ['KW_LOCAL_MODEL_PATH'],os.environ['KW_LOCAL_MODEL_SHA256'])
+    from .oidc import Config, Sessions
+    oidc_config=oidc_config or Config.from_env()
+    sessions=Sessions(oidc_config,oidc_client) if oidc_config else None
+    if os.environ.get('KW_REQUIRE_PRODUCTION_AUTH')=='1':
+        if not sessions or oidc_config.allow_loopback or store.engine.dialect.name!='postgresql':
+            raise RuntimeError('Production requires HTTPS OIDC and PostgreSQL')
+        with store.engine.connect() as c:
+            safe=c.execute(text("SELECT NOT (rolsuper OR rolbypassrls) AND NOT pg_has_role(current_user,'kw_worker','MEMBER') AND pg_has_role(current_user,'kw_api','MEMBER') AND NOT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname='public' AND tableowner=current_user) FROM pg_roles WHERE rolname=current_user")).scalar_one()
+            if not safe:raise RuntimeError('Unsafe runtime role')
+    if indexed is None and os.environ.get('KW_INDEX_MODEL_PATH'):
+        from .indexed_search import load_encoder
+        model_id=os.environ['KW_INDEX_MODEL_SHA256']
+        indexed=(model_id,load_encoder(os.environ['KW_INDEX_MODEL_PATH'],model_id))
     app=FastAPI(title='KomodoWorks Lead Intelligence',docs_url=None,redoc_url=None,openapi_url=None)
     bearer=HTTPBearer(auto_error=False)
-    def user(auth:HTTPAuthorizationCredentials|None=Depends(bearer)):
+    if sessions:sessions.routes(app)
+    @app.get('/auth/mode')
+    def auth_mode():return {'mode':'oidc_session' if sessions else 'legacy_bearer'}
+    def user(request:Request,auth:HTTPAuthorizationCredentials|None=Depends(bearer)):
+        if sessions:return sessions.user(request)
         if not all((issuer,audience,public_key)) or auth is None or len(auth.credentials)>8192:raise HTTPException(401,'Authentication required')
         try:
             data=jwt.decode(auth.credentials,public_key,algorithms=['RS256'],issuer=issuer,audience=audience,options={'require':['exp','iat','sub','iss','aud']})
@@ -58,6 +75,12 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         return response
     @app.get('/health')
     def health():return {'status':'alive'}
+    @app.get('/ready')
+    def ready():
+        try:
+            with store.engine.connect() as c:c.execute(text('SELECT 1'))
+            return {'status':'ready'}
+        except Exception:raise HTTPException(503,'Database unavailable')
     @app.get('/v1/accounts')
     def list_accounts(limit:int=Query(50,ge=1,le=100),after:str=Query('',max_length=80),u=Depends(read)):
         with store.engine.connect() as c:
@@ -80,7 +103,12 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             return {'items':signals(store,c,ident)}
     @app.post('/v1/search')
     def find(body:SearchRequest,u=Depends(read)):
-        with store.engine.connect() as c:return {'items':search(store,c,body.query,body.limit,semantic=semantic),'mode':'bounded_hybrid' if semantic else 'bounded_lexical'}
+        with store.engine.begin() as c:
+            if indexed:
+                from .indexed_search import rank_hybrid
+                model_id,encoder=indexed
+                return {'items':rank_hybrid(c,body.query,encoder([body.query])[0],model_id,body.limit),'mode':'indexed_hybrid_exact'}
+            return {'items':search(store,c,body.query,body.limit,semantic=semantic),'mode':'bounded_hybrid' if semantic else 'bounded_lexical'}
     @app.post('/v1/claims/{ident}/reviews')
     def review(ident:str,body:Review,u=Depends(reviewer)):
         with store.engine.begin() as c:

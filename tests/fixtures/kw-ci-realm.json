@@ -1,0 +1,74 @@
+{
+  "realm": "kw-ci",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      {
+        "name": "kw-owner"
+      },
+      {
+        "name": "kw-sales"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "kw-ui",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "synthetic-ci-only-client",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://127.0.0.1:8001/auth/callback"
+      ],
+      "webOrigins": [
+        "http://127.0.0.1:8001"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "defaultClientScopes": [
+        "roles",
+        "profile",
+        "email"
+      ],
+      "protocolMappers": [
+        {
+          "name": "client audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "kw-ui",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "synthetic-owner",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Synthetic",
+      "lastName": "Owner",
+      "email": "owner@example.org",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "SyntheticOnly-123!",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "kw-owner"
+      ]
+    }
+  ]
+}
