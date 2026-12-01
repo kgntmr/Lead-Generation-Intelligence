@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:17
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
     environment:
       POSTGRES_DB: leads
       POSTGRES_USER: leads_admin
@@ -30,8 +30,10 @@ services:
     environment:
       KW_DATABASE_URL: ${KW_RUNTIME_DATABASE_URL:?Set separate restricted runtime DSN}
       KW_OIDC_ISSUER: ${KW_OIDC_ISSUER:?Set issuer}
-      KW_OIDC_AUDIENCE: ${KW_OIDC_AUDIENCE:?Set audience}
-      KW_OIDC_PUBLIC_KEY: ${KW_OIDC_PUBLIC_KEY:?Set public signing key}
+      KW_OIDC_CLIENT_ID: ${KW_OIDC_CLIENT_ID:?Set client ID}
+      KW_OIDC_CLIENT_SECRET: ${KW_OIDC_CLIENT_SECRET:?Set private OIDC client secret}
+      KW_OIDC_REDIRECT_URI: ${KW_OIDC_REDIRECT_URI:?Set exact HTTPS callback}
+      KW_REQUIRE_PRODUCTION_AUTH: '1'
     ports: ['127.0.0.1:8000:8000']
     read_only: true
     tmpfs: [/tmp]

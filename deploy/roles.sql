@@ -10,7 +10,7 @@ ALTER ROLE kw_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO kw_api,kw_worker;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM kw_api,kw_worker;
-GRANT SELECT ON entities,claims,company_search_documents TO kw_api;
+GRANT SELECT ON entities,claims,company_search_documents,alembic_version TO kw_api;
 GRANT SELECT(entity_id) ON suppressions TO kw_api;
 GRANT INSERT(entity_id,reason,at) ON suppressions TO kw_api;
 GRANT UPDATE(status,reviewed_at) ON claims TO kw_api;

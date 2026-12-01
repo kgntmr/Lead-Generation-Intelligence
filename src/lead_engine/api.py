@@ -41,8 +41,8 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         if not sessions or oidc_config.allow_loopback or store.engine.dialect.name!='postgresql':
             raise RuntimeError('Production requires HTTPS OIDC and PostgreSQL')
         with store.engine.connect() as c:
-            safe=c.execute(text("SELECT NOT (rolsuper OR rolbypassrls) AND NOT pg_has_role(current_user,'kw_worker','MEMBER') AND pg_has_role(current_user,'kw_api','MEMBER') AND NOT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname='public' AND tableowner=current_user) FROM pg_roles WHERE rolname=current_user")).scalar_one()
-            if not safe:raise RuntimeError('Unsafe runtime role')
+            from .deployment import check_runtime
+            check_runtime(c)
     if indexed is None and os.environ.get('KW_INDEX_MODEL_PATH'):
         from .indexed_search import load_encoder
         model_id=os.environ['KW_INDEX_MODEL_SHA256']
@@ -78,7 +78,11 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     @app.get('/ready')
     def ready():
         try:
-            with store.engine.connect() as c:c.execute(text('SELECT 1'))
+            with store.engine.connect() as c:
+                c.execute(text('SELECT 1'))
+                if os.environ.get('KW_REQUIRE_PRODUCTION_AUTH')=='1':
+                    from .deployment import check_runtime
+                    check_runtime(c)
             return {'status':'ready'}
         except Exception:raise HTTPException(503,'Database unavailable')
     @app.get('/v1/accounts')

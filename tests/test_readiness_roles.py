@@ -30,6 +30,8 @@ def test_runtime_role_isolation(monkeypatch):
         assert c.execute(text('SELECT COUNT(*) FROM claims WHERE id=:id'),{'id':secret}).scalar_one()==0
         assert c.execute(text('SELECT COUNT(*) FROM claims WHERE id=:id'),{'id':safe}).scalar_one()==1
         assert c.execute(text('SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user')).scalar_one() is False
+        from lead_engine.deployment import check_runtime
+        assert check_runtime(c)
         with pytest.raises(DBAPIError),c.begin_nested():
             c.execute(text('SELECT * FROM verification_requests'))
         with pytest.raises(DBAPIError),c.begin_nested():
@@ -48,4 +50,7 @@ def test_runtime_role_isolation(monkeypatch):
         ident=key('legal_entity','role:worker-copy')
         write_batch(c,entities,[dict(id=ident,kind='legal_entity',native_id='role:worker-copy',label='Synthetic Worker Company',name_key=legal_name('Synthetic Worker Company'))])
         assert c.execute(text('SELECT COUNT(*) FROM entities WHERE id=:id'),{'id':ident}).scalar_one()==1
+    with store.engine.begin() as c:
+        from lead_engine.deployment import check_runtime
+        with pytest.raises(RuntimeError,match='Unsafe runtime role'):check_runtime(c)
     store.engine.dispose()

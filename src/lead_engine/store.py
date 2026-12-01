@@ -27,6 +27,8 @@ runs = Table('runs', m, Column('id', String(80), primary_key=True), Column('sour
 class Store:
     def __init__(self, url=None, *, create_schema=True):
         url = url or os.environ.get('KW_DATABASE_URL','sqlite:///local/lead-intelligence.db')
+        if url.startswith('postgres://'):url='postgresql+psycopg://'+url.removeprefix('postgres://')
+        elif url.startswith('postgresql://'):url='postgresql+psycopg://'+url.removeprefix('postgresql://')
         if url.startswith('sqlite:///') and url != 'sqlite:///:memory:':
             Path(url.removeprefix('sqlite:///')).parent.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(url)

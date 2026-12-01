@@ -4,6 +4,7 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 COPY migrations ./migrations
 COPY alembic.ini ./
+COPY deploy/roles.sql deploy/provision_roles.py ./deploy/
 RUN pip install --no-cache-dir '.[postgres,web]' && useradd --system --uid 10001 --create-home appuser
 USER 10001
 ENV PYTHONUNBUFFERED=1
