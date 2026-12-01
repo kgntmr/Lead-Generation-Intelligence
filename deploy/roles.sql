@@ -37,13 +37,13 @@ CREATE POLICY kw_worker_entity ON entities FOR ALL TO kw_worker
  WITH CHECK (kind IN ('legal_entity','trading_business','buying_account','discovery_candidate','source_observation','filing'));
 DROP POLICY IF EXISTS kw_api_claim ON claims;
 CREATE POLICY kw_api_claim ON claims FOR SELECT TO kw_api USING (
- predicate IN ('registry_observation','qualification_evidence','description','event_title','company_name','legal_id','resource_url','technology','business_event','supplies','distributes_for','part_of','operates_as','represents_buying_account')
+ predicate IN ('registry_observation','qualification_evidence','description','event_title','company_name','legal_id','resource_url','technology','business_event','business_channel','supplies','distributes_for','part_of','operates_as','represents_buying_account')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
  AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id))
 );
 DROP POLICY IF EXISTS kw_api_review ON claims;
 CREATE POLICY kw_api_review ON claims FOR UPDATE TO kw_api USING (
- predicate IN ('registry_observation','qualification_evidence','description','event_title','company_name','legal_id','resource_url','technology','business_event','supplies','distributes_for','part_of','operates_as','represents_buying_account')
+ predicate IN ('registry_observation','qualification_evidence','description','event_title','company_name','legal_id','resource_url','technology','business_event','business_channel','supplies','distributes_for','part_of','operates_as','represents_buying_account')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
  AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id))
 ) WITH CHECK (
@@ -53,12 +53,12 @@ CREATE POLICY kw_api_review ON claims FOR UPDATE TO kw_api USING (
 );
 DROP POLICY IF EXISTS kw_worker_claim ON claims;
 CREATE POLICY kw_worker_claim ON claims FOR ALL TO kw_worker USING (
- predicate IN ('registry_observation','qualification_evidence','description','event_title','company_name','legal_id','resource_url','technology','business_event','has_filing','supplies','distributes_for','part_of','operates_as','represents_buying_account')
+ predicate IN ('registry_observation','qualification_evidence','description','event_title','company_name','legal_id','resource_url','technology','business_event','business_channel','has_filing','supplies','distributes_for','part_of','operates_as','represents_buying_account')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
  AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id))
 ) WITH CHECK (
  status IN ('observed','pending')
- AND predicate IN ('registry_observation','description','event_title','company_name','legal_id','resource_url','technology','business_event','has_filing','supplies','distributes_for','part_of','operates_as','represents_buying_account')
+ AND predicate IN ('registry_observation','description','event_title','company_name','legal_id','resource_url','technology','business_event','business_channel','has_filing','supplies','distributes_for','part_of','operates_as','represents_buying_account')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
  AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id))
 );
@@ -72,3 +72,7 @@ CREATE POLICY kw_worker_index ON company_search_documents FOR ALL TO kw_worker
  WITH CHECK (EXISTS(SELECT 1 FROM entities e WHERE e.id=entity_id AND e.kind IN ('legal_entity','trading_business','buying_account')) AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE s.entity_id=company_search_documents.entity_id));
 -- No verifier tables, named contact columns, source payload store or migration
 -- authority granted to either runtime group. Separate backup/restore operator.
+
+-- Job records contain only request parameters and company IDs. API enforces actor ownership.
+GRANT SELECT,INSERT,UPDATE ON lead_requests TO kw_api;
+GRANT SELECT,INSERT,UPDATE,DELETE ON lead_request_results TO kw_api;

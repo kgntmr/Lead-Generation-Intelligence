@@ -7,3 +7,7 @@
 !migrations/**
 !alembic.ini
 **/__pycache__/
+
+!deploy/
+!deploy/roles.sql
+!deploy/provision_roles.py

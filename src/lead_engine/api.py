@@ -15,6 +15,8 @@ from .store import Store, entities, claims
 from .production_store import source_policies,jobs,audit_event
 from .intelligence import accounts,dossier,search,signals,ACCOUNT_KINDS,PUBLIC_FIELDS
 from .graph import company_neighbors
+from . import demand
+from .titles import CONCEPTS
 
 class SearchRequest(BaseModel):
     query:str=Field(min_length=2,max_length=200)
@@ -140,6 +142,30 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     @app.get('/v1/jobs')
     def job_health(u=Depends(permit('owner','auditor','researcher'))):
         with store.engine.connect() as c:return {'items':[dict(r) for r in c.execute(select(jobs.c.id,jobs.c.state,jobs.c.attempts,jobs.c.error_code).order_by(jobs.c.created_at.desc()).limit(100)).mappings()]}
+    demand_role=permit('owner','researcher','sales')
+    @app.get('/v1/titles')
+    def title_options(u=Depends(read)):return {'items':list(CONCEPTS.values()),'taxonomy':'curated_seed'}
+    @app.post('/v1/lead-requests',status_code=202)
+    def create_request(body:demand.LeadRequest,u=Depends(demand_role)):
+        try:return {'id':demand.submit(store,u['sub'],body)}
+        except ValueError:raise HTTPException(409,'Request conflict or capacity limit')
+    @app.get('/v1/lead-requests/{ident}')
+    def request_status(ident:str,u=Depends(demand_role)):
+        try:return demand.status(store,u['sub'],ident)
+        except KeyError:raise HTTPException(404,'Request unavailable')
+    @app.post('/v1/lead-requests/{ident}/advance')
+    def request_advance(ident:str,u=Depends(demand_role)):
+        try:
+            demand.step(store,u['sub'],ident)
+            return demand.status(store,u['sub'],ident)
+        except KeyError:raise HTTPException(404,'Request unavailable')
+    @app.post('/v1/lead-requests/{ident}/{action}')
+    def request_change(ident:str,action:Literal['cancel','resume'],u=Depends(demand_role)):
+        try:
+            demand.change(store,u['sub'],ident,action)
+            return demand.status(store,u['sub'],ident)
+        except KeyError:raise HTTPException(404,'Request unavailable')
+        except ValueError:raise HTTPException(409,'Invalid state transition')
     static=Path(__file__).parent/'static';app.mount('/assets',StaticFiles(directory=static),name='assets')
     @app.get('/')
     def index():return FileResponse(static/'index.html')
