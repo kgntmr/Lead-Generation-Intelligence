@@ -73,7 +73,7 @@ def retire_role(store,role_id,departure_id,reviewer):
         if (old['subject_id'],old['object_id'])!=(departure['subject_id'],departure['object_id']):raise PermissionError('Departure identity mismatch')
         value=json.loads(departure['value_json'])
         if not isinstance(value,dict) or value.get('explicit_departure') is not True:raise PermissionError('No confirmed departure')
-        c.execute(update(claims).where(claims.c.subject_id==old['subject_id'],claims.c.object_id==old['object_id'],claims.c.predicate.in_(ALLOWED),claims.c.status=='accepted').values(status='retracted',valid_to=now(),reviewed_at=now()))
+        c.execute(update(claims).where(claims.c.subject_id==old['subject_id'],claims.c.object_id==old['object_id'],claims.c.predicate.in_(ALLOWED-{'professional_departure'}),claims.c.status=='accepted').values(status='retracted',valid_to=now(),reviewed_at=now()))
         audit_event(c,reviewer,'professional_departure',role_id)
 
 def main():
