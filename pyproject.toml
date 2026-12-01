@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "komodoworks-lead-intelligence"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["SQLAlchemy>=2.0,<2.1", "networkx>=3.3,<4", "beautifulsoup4>=4.12,<5", "pypdf>=5,<7", "email-validator>=2.2,<3", "dnspython>=2.6,<3"]
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2,<4"]
+web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
+test = ["pytest>=8,<10", "httpx>=0.27,<1"]
+[project.scripts]
+kw-leads = "lead_engine.cli:main"
+[tool.setuptools.packages.find]
+where = ["src"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

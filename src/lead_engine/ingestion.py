@@ -1,0 +1,71 @@
+from __future__ import annotations
+import csv, hashlib, io, re, zipfile, json
+from pathlib import Path
+from contextlib import contextmanager
+from sqlalchemy import select, update, insert, func
+from .store import Store, entities, claims, snapshots, runs, key, now, digest
+
+@contextmanager
+def csv_input(path):
+    path=Path(path)
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as z:
+            names=[n for n in z.namelist() if n.lower().endswith('.csv') and not n.endswith('/')]
+            if len(names)!=1: raise ValueError('ZIP must contain exactly one CSV')
+            with z.open(names[0]) as raw, io.TextIOWrapper(raw,encoding='utf-8-sig',newline='') as f: yield csv.DictReader(f)
+    else:
+        with path.open(encoding='utf-8-sig',newline='') as f: yield csv.DictReader(f)
+
+def sha_file(path):
+    with open(path,'rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+def sector(code):
+    match=re.match(r'^\s*(\d{2})(?:\D|$|\d)',code or '')
+    if not match:return None
+    n=int(match.group(1));return 'manufacturing' if 10<=n<=33 else 'wholesale' if n==46 else None
+
+def import_cro(store,path):
+    sha=sha_file(path); started=now(); stats={'rows':0,'normal':0,'modern_sector_candidates':0,'missing_modern_code':0,'candidate_rows':0,'invalid_registration':0}
+    with store.engine.begin() as c:
+        store.source(c,'S01','Companies Registration Office','https://opendata.cro.ie/dataset/companies',True,'CRO-company-register')
+        snap=store.snapshot(c,'S01',sha)
+        existing=c.execute(select(runs.c.result_json).where(runs.c.snapshot_id==snap)).scalar_one_or_none()
+        if existing:return {**json.loads(existing),'replayed':True}
+        with csv_input(path) as reader:
+            if not {'company_num','company_name','company_status','nace_v2_code'}<=set(reader.fieldnames or []):raise ValueError('Unexpected CRO schema')
+            for i,r in enumerate(reader,2):
+                stats['rows']+=1; state=r['company_status'].strip();normal=state.casefold()=='normal';stats['normal']+=normal
+                code=r['nace_v2_code'].strip();category=sector(code);stats['missing_modern_code']+=not bool(code)
+                # Stage only modern NACE candidates; no naive legacy mapping or full historical registry import.
+                if not category or not normal:continue
+                stats['modern_sector_candidates']+=1
+                number=r['company_num'].strip();name=r['company_name'].strip()
+                if not number.isdigit() or not name:stats['invalid_registration']+=1;continue
+                entity=store.entity(c,'legal_entity','CRO:'+number,name)
+                if store.blocked(c,entity):continue
+                store.claim(c,entity,'registry_observation',{'registration':number,'legal_name':name,'status':state,'nace_rev2':code,'sector_candidate':category,'operating_country':None},snap,f'CSV row {i}',status='observed')
+                stats['candidate_rows']+=1
+        c.execute(update(snapshots).where(snapshots.c.id==snap).values(record_count=stats['rows']))
+        c.execute(insert(runs),dict(id=key('run',snap),source_id='S01',snapshot_id=snap,started_at=started,finished_at=now(),result_json=json.dumps(stats)))
+    return stats
+
+def import_filings(store,path):
+    sha=sha_file(path);started=now();stats={'rows':0,'linked':0,'not_in_candidate_store':0}
+    with store.engine.begin() as c:
+        store.source(c,'S02','Companies Registration Office','https://opendata.cro.ie/dataset/financial-statements',True,'CRO-filing-index')
+        snap=store.snapshot(c,'S02',sha)
+        existing=c.execute(select(runs.c.result_json).where(runs.c.snapshot_id==snap)).scalar_one_or_none()
+        if existing:return {**json.loads(existing),'replayed':True}
+        lookup={r.native_id.removeprefix('CRO:'):r.id for r in c.execute(select(entities.c.native_id,entities.c.id).where(entities.c.kind=='legal_entity'))}
+        with csv_input(path) as reader:
+            if not {'company_num','submission_num','submissions_accounts_to_date','file_name'}<=set(reader.fieldnames or []):raise ValueError('Unexpected filings schema')
+            for i,r in enumerate(reader,2):
+                stats['rows']+=1;company=lookup.get(r['company_num'].strip())
+                if not company or store.blocked(c,company):stats['not_in_candidate_store']+=1;continue
+                ref=r['submission_num'].strip() or r['file_name'].strip()
+                if not ref:continue
+                filing=store.entity(c,'filing',r['company_num']+':'+ref,ref)
+                store.claim(c,company,'has_filing',{'period_end':r['submissions_accounts_to_date'],'file_name':r['file_name'],'submission_num':r['submission_num'],'metadata_only':True},snap,f'CSV row {i}',object_id=filing,status='observed')
+                stats['linked']+=1
+        c.execute(update(snapshots).where(snapshots.c.id==snap).values(record_count=stats['rows']))
+        c.execute(insert(runs),dict(id=key('run',snap),source_id='S02',snapshot_id=snap,started_at=started,finished_at=now(),result_json=json.dumps(stats)))
+    return stats
