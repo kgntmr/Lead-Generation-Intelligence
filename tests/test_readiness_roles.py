@@ -41,4 +41,11 @@ def test_runtime_role_isolation(monkeypatch):
             c.execute(text("UPDATE claims SET status='accepted' WHERE id=:id"),{'id':safe})
         with pytest.raises(DBAPIError),c.begin_nested():
             store.entity(c,'person','role:new','Forbidden Person')
+        # The production worker can use COPY staging without broad grants on suppression.
+        from lead_engine.bulk import lock_import, write_batch
+        from lead_engine.store import entities, key, legal_name
+        lock_import(c)
+        ident=key('legal_entity','role:worker-copy')
+        write_batch(c,entities,[dict(id=ident,kind='legal_entity',native_id='role:worker-copy',label='Synthetic Worker Company',name_key=legal_name('Synthetic Worker Company'))])
+        assert c.execute(text('SELECT COUNT(*) FROM entities WHERE id=:id'),{'id':ident}).scalar_one()==1
     store.engine.dispose()

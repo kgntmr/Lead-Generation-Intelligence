@@ -125,3 +125,19 @@ def verify_once(store,claim_id,approval,*,transport=None,api_key=None):
         with store.engine.begin() as c:
             c.execute(text("UPDATE verification_requests SET state='review_required' WHERE id=:id AND state='reserved'"),{'id':rid})
         raise RuntimeError('Provider result unavailable; no automatic retry') from None
+
+
+def main():
+    import argparse
+    from pathlib import Path
+    from .store import Store
+    parser=argparse.ArgumentParser(description='Explicit approved controlled mailbox verification')
+    parser.add_argument('--approval',required=True,type=Path)
+    parser.add_argument('--claim-id',required=True)
+    parser.add_argument('--live',action='store_true')
+    args=parser.parse_args()
+    if not args.live:raise PermissionError('Explicit live flag required')
+    approval=Approval(**json.loads(args.approval.read_text()))
+    print(json.dumps(verify_once(Store(create_schema=False),args.claim_id,approval)))
+
+if __name__=='__main__':main()

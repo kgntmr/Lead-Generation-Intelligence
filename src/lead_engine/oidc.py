@@ -104,7 +104,7 @@ class Sessions:
             if not roles:raise ValueError('No application role')
             expiry=min(float(identity['exp']),float(access['exp']),time.time()+900)
         except Exception as exc:
-            logging.getLogger(__name__).warning('OIDC login rejected at %s (%s)',phase,type(exc).__name__)
+            logging.getLogger(__name__).warning('OIDC login rejected at %s (%s; claim=%s)',phase,type(exc).__name__,exc.claim if isinstance(exc,jwt.MissingRequiredClaimError) and exc.claim in {'exp','iat','sub','iss','aud'} else '-')
             raise HTTPException(401,'Identity provider login failed') from None
         with self.lock:
             self.prune()

@@ -50,6 +50,13 @@ def upgrade():
           DELETE FROM public.company_search_documents WHERE entity_id IN (old_id,new_id);
           RETURN NULL;
         END $$""")
+        c.exec_driver_sql("""CREATE FUNCTION kw_lock_suppression() RETURNS trigger
+          LANGUAGE plpgsql SET search_path = pg_catalog, public AS $
+          BEGIN
+            PERFORM pg_advisory_xact_lock(726104018);
+            RETURN NEW;
+          END $""")
+        c.exec_driver_sql("CREATE TRIGGER kw_lock_suppressions BEFORE INSERT OR UPDATE ON suppressions FOR EACH ROW EXECUTE FUNCTION kw_lock_suppression()")
         # Insert of a previously unseen entity cannot invalidate a projection.
         c.exec_driver_sql("CREATE TRIGGER kw_invalidate_entities AFTER UPDATE OR DELETE ON entities FOR EACH ROW EXECUTE FUNCTION kw_invalidate_company()")
         c.exec_driver_sql("CREATE TRIGGER kw_invalidate_claims AFTER INSERT OR UPDATE OR DELETE ON claims FOR EACH ROW EXECUTE FUNCTION kw_invalidate_company()")

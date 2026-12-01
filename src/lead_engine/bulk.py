@@ -8,7 +8,7 @@ from .store import entities, claims, snapshots, sources, suppressions, key, lega
 def lock_import(c):
     if c.dialect.name == 'postgresql':
         c.execute(text('SELECT pg_advisory_xact_lock(726104018)'))
-        c.execute(text('LOCK TABLE suppressions IN SHARE MODE'))
+        # Suppression inserts take the same transaction lock via the v0.3 trigger.
     elif c.dialect.name == 'sqlite':
         c.exec_driver_sql('BEGIN IMMEDIATE')
     else:
