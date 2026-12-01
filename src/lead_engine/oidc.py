@@ -1,5 +1,5 @@
 """Single-instance OIDC BFF with server-side sessions and fixed Keycloak realm."""
-import base64, hashlib, os, secrets, time, threading
+import base64, hashlib, os, secrets, time, threading, logging
 from urllib.parse import urlsplit, urlencode
 from dataclasses import dataclass
 import httpx, jwt
@@ -86,19 +86,25 @@ class Sessions:
         with self.lock:
             self.prune();pending=self.pending.pop(state,None)
         if not pending:raise HTTPException(401,'Login expired')
+        phase='token_exchange'
         try:
             res=self.client.post(self.endpoint('token'),data={'grant_type':'authorization_code','code':code,'redirect_uri':self.config.redirect_uri,'client_id':self.config.client_id,'client_secret':self.config.secret,'code_verifier':pending['verifier']})
             res.raise_for_status()
             if len(res.content)>128000:raise ValueError('Oversize token response')
             tokens=res.json()
+            phase='id_token'
             identity=self.decode(tokens['id_token'],self.config.client_id,'id')
+            phase='access_token'
             access=self.decode(tokens['access_token'],self.config.client_id,'access')
+            phase='association'
             if identity.get('nonce')!=pending['nonce'] or identity['sub']!=access['sub']:raise ValueError('Token association mismatch')
+            phase='role_mapping'
             role_claim=access.get('realm_access',{}).get('roles',[])
             roles=sorted({r[3:] for r in role_claim if isinstance(r,str) and r.startswith('kw-')}&ROLES)
             if not roles:raise ValueError('No application role')
             expiry=min(float(identity['exp']),float(access['exp']),time.time()+900)
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).warning('OIDC login rejected at %s (%s)',phase,type(exc).__name__)
             raise HTTPException(401,'Identity provider login failed') from None
         with self.lock:
             self.prune()
