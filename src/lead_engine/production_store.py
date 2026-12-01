@@ -50,7 +50,9 @@ def insert_once(c, table, row):
     builder = {'postgresql': pg_insert, 'sqlite': sqlite_insert}.get(c.dialect.name)
     if builder is None:
         raise RuntimeError('Unsupported database')
-    return c.execute(builder(table).values(**row).on_conflict_do_nothing()).rowcount
+    pk = list(table.primary_key.columns)[0]
+    statement = builder(table).values(**row).on_conflict_do_nothing().returning(pk)
+    return int(c.execute(statement).scalar_one_or_none() is not None)
 
 
 def schedule(c, now=None):
