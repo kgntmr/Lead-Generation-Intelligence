@@ -1,0 +1,18 @@
+competitor,reference_url,documented_feature,design_adoption,boundary
+Clay,https://university.clay.com/docs/building-a-data-waterfall,Conditional waterfalls and custom signals,"Field-level research planner, yield metrics, schedule",Proprietary provider network unavailable
+BetterContact,https://bettercontact.rocks/services/,Multi-provider waterfall and verification,Separate discovery and verification; cost-aware fallback,No access to vendor dataset; no equivalence claim
+Apollo,https://www.apollo.io/data-enrichment,"Firmographics, enrichment, intent","ICP filters, role taxonomy, account priority",Subscription data and coverage not reproduced
+Ocean.io,https://app.ocean.io/docs,Company/people lookalike search,"Hybrid company search, filter and explain similarity",Global index and proprietary model unavailable
+Common Room,https://www.commonroom.io/docs/using-common-room/contacts/,Merged identities and connected signals,Temporal entity links and event histories,Connected first-party data not public
+Leadfeeder,https://www.leadfeeder.com/dealfront/,Account engagement and intent,Watchlists and lead priority,No tracking of third-party visitors
+Hunter,https://hunter.io/api-documentation/v2,Domain search sources and email verification,Evidence and outcome schema; optional independent verifier,"API keys, terms and budget; catch-all inconclusive"
+ZeroBounce,https://www.zerobounce.net/docs/email-validation-api-quickstart/v2-status-codes,Detailed verification statuses,Typed verifier outcomes; preserve unknown and catch-all,Optional commercial service; no guaranteed validity
+BuiltWith,https://api.builtwith.com/domain-api,Web technology inventory,Versioned web technology claims,Website technology not internal ERP
+Wappalyzer,https://www.wappalyzer.com/docs/api/v2/lookup/,Technology lookup,Observable technology fingerprints,Licensed service; avoid treating historical forks as current
+6sense,https://support.6sense.com/docs/intent-model,Account activity and intent model,"Separate fit, signal strength, freshness and prioritisation",Proprietary behavioral signals unavailable
+Bombora,https://bombora.com/intent/,Content consumption and baseline-relative signals,Time-aware event relevance; baseline comparison,Private data cooperative cannot be reproduced from public news
+Vision-net / CRIF,https://www.crif.ie/business/services/platforms/vision-net/,"Irish legal, financial and monitoring intelligence","CRO identity, fiscal period, change alerts",Commercial data; no background checking needed
+Creditsafe,https://www.creditsafe.com/ie/en/enterprise/integrations/company-data-api.html,Company information API and monitoring,"Company dossier, update events and optional qualification fallback",Contract/rights and paid scope; avoid credit profiling
+Kompass,https://ie.kompass.com/x/producer/,Industrial product and supplier directories,Product/sector taxonomy and company expansion,Directory permissions; no automatic harvesting
+Twenty,https://github.com/twentyhq/twenty,Open CRM building blocks,Optional downstream reviewed CRM integration,"Separate licence review, not graph truth"
+OpenOutbound,https://github.com/xyluxx/openoutbound,Pluggable research/signal/lead providers,Reference architecture only: plugin interfaces,Early release; no outreach or account automation imported

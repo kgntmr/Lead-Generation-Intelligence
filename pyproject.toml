@@ -3,17 +3,23 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "komodoworks-lead-intelligence"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.11"
-dependencies = ["SQLAlchemy>=2.0,<2.1", "networkx>=3.3,<4", "beautifulsoup4>=4.12,<5", "pypdf>=5,<7", "email-validator>=2.2,<3", "dnspython>=2.6,<3"]
+dependencies = ["SQLAlchemy>=2.0,<2.1", "networkx>=3.3,<4", "beautifulsoup4>=4.12,<5", "pypdf>=5,<7", "email-validator>=2.2,<3", "dnspython>=2.6,<3", "alembic>=1.13,<2"]
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.2,<4"]
-web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
-test = ["pytest>=8,<10", "httpx>=0.27,<1"]
+web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "PyJWT[crypto]>=2.8,<3"]
+test = ["pytest>=8,<10", "httpx>=0.27,<1", "playwright>=1.48,<2"]
+semantic = ["sentence-transformers>=3.3,<6"]
 [project.scripts]
 kw-leads = "lead_engine.cli:main"
+kw-worker = "lead_engine.worker:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = ["e2e: real browser end-to-end", "perf: performance regression", "postgres: real PostgreSQL integration"]
+
+[tool.setuptools.package-data]
+lead_engine = ["static/*"]

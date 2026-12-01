@@ -20,3 +20,14 @@ output/
 *.graphml
 *.parquet
 *.pdf
+*.pem
+*.key
+*.sqlite*
+*.xml
+*.log
+local-*/
+dist/
+build/
+config/private/
+!config/COMPETITOR-RESEARCH.csv
+!config/TECHNOLOGY-REGISTRY.csv

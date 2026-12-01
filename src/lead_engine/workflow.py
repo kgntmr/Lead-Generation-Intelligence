@@ -6,6 +6,7 @@ from .store import entities, claims, sources, snapshots
 from .enrichment import mine_document, document_candidates, infer_candidates, waterfall, rank_candidates
 from .qualification import assessment_for
 from .ingestion import sha_file
+from .intelligence import current
 
 
 def require_entity(c, ident, kind=None):
@@ -33,9 +34,9 @@ def contact_research(store, person_id, company_id, first, last, domain, document
         require_entity(c, company_id, 'legal_entity')
         if store.blocked(c, person_id, company_id):
             raise PermissionError('Suppressed identity')
-        role = c.execute(select(claims.c.id).where(claims.c.subject_id == person_id, claims.c.object_id == company_id, claims.c.predicate == 'works_at', claims.c.status == 'accepted')).first()
-        domain_claim = c.execute(select(claims.c.id).where(claims.c.subject_id == company_id, claims.c.predicate == 'mail_domain', claims.c.value_json == json.dumps(domain.lower()), claims.c.status == 'accepted')).first()
-        if not role or not domain_claim:
+        role = c.execute(select(claims).where(claims.c.subject_id == person_id, claims.c.object_id == company_id, claims.c.predicate == 'works_at', claims.c.status == 'accepted')).mappings().all()
+        domain_claim = c.execute(select(claims).where(claims.c.subject_id == company_id, claims.c.predicate == 'mail_domain', claims.c.value_json == json.dumps(domain.lower()), claims.c.status == 'accepted')).mappings().all()
+        if not any(map(current,role)) or not any(map(current,domain_claim)):
             raise PermissionError('Reviewed employer and mail-domain evidence required')
         source_map = {}
         tasks = []
@@ -58,6 +59,9 @@ def contact_research(store, person_id, company_id, first, last, domain, document
     with store.engine.begin() as c:
         if store.blocked(c, person_id, company_id):
             raise PermissionError('Suppressed identity')
+        role_now=c.execute(select(claims).where(claims.c.subject_id==person_id,claims.c.object_id==company_id,claims.c.predicate=='works_at')).mappings().all()
+        domain_now=c.execute(select(claims).where(claims.c.subject_id==company_id,claims.c.predicate=='mail_domain',claims.c.value_json==json.dumps(domain.lower()))).mappings().all()
+        if not any(map(current,role_now)) or not any(map(current,domain_now)):raise PermissionError('Role or domain no longer current')
         for entry in results:
             if entry['status'] != 'completed':
                 continue

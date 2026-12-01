@@ -24,6 +24,8 @@ def assess(record, as_of=None):
 def assessment_for(store,c,entity_id):
     if store.blocked(c,entity_id):return {'status':'suppressed','reasons':['suppressed']}
     observations=list(c.execute(select(claims).where(claims.c.subject_id==entity_id,claims.c.predicate=='qualification_evidence',claims.c.status=='accepted')).mappings())
+    from .intelligence import current
+    observations=[r for r in observations if current(r)]
     if not observations:return {'status':'provisional','reasons':['no accepted qualification evidence']}
     values={r['value_json'] for r in observations}
     if len(values)!=1:return {'status':'provisional','reasons':['conflicting accepted qualification observations']}

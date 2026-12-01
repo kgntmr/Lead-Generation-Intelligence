@@ -1,17 +1,105 @@
-name: Offline tests
+name: Lead intelligence CI/CD validation
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: lead-ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  test:
+  unit-contract-security:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -e '.[test]'
-      - run: python -m pytest -q
+      - run: python -m pip install -e '.[test,web]'
+      - run: python -m compileall -q src migrations
+      - run: python -m pytest -q -m 'not e2e and not perf and not postgres' --junitxml=unit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-results
+          path: unit.xml
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      db:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci_test
+          POSTGRES_PASSWORD: ci_test_only
+          POSTGRES_DB: lead_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci_test -d lead_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      KW_TEST_POSTGRES_URL: postgresql+psycopg://ci_test:ci_test_only@127.0.0.1:5432/lead_ci
+      KW_REQUIRE_POSTGRES: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[test,web,postgres]'
+      - run: python -m pytest -q -m postgres --junitxml=postgres.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: postgres-results
+          path: postgres.xml
+  browser-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[test,web]'
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q -m e2e --junitxml=e2e.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-results
+          path: e2e.xml
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[test,web]'
+      - run: python -m pytest -q -s -m perf --junitxml=perf.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-results
+          path: perf.xml
+  package:
+    needs: [unit-contract-security, postgres, browser-e2e, performance]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install build
+      - run: python -m build
+      - run: docker build -f deploy/Dockerfile -t kw-leads:ci .
+      - run: docker run --rm --entrypoint python kw-leads:ci -c 'from lead_engine.api import create_app; print("image import OK")'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate
+          path: dist/*

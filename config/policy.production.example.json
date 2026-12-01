@@ -1,0 +1,156 @@
+{
+  "schema_version": "production-proposed-2",
+  "purpose": "private KomodoWorks B2B prospect research",
+  "live_execution_enabled": false,
+  "personal_contact_collection_enabled": false,
+  "source_default": "deny_until_approved",
+  "approved_source_ids": [],
+  "icp": {
+    "operating_country": "IE",
+    "sectors": [
+      "manufacturing",
+      "wholesale",
+      "distribution"
+    ],
+    "employees_min": 20,
+    "employees_max": 249,
+    "annual_turnover_eur_min": 5000000,
+    "require_compatible_reporting_scope": true,
+    "prefer_independent": true,
+    "missing_financials": "provisional"
+  },
+  "budget": {
+    "paid_eur_max": 0,
+    "paid_requests_max": 0,
+    "require_approval_for_purchase": true,
+    "daily_fetch_limit_proposed": 200,
+    "per_account_fetch_limit_proposed": 20
+  },
+  "network": {
+    "default_deny": true,
+    "max_concurrency": 6,
+    "max_per_host": 1,
+    "honour_source_limits": true,
+    "deny_private_destinations": true,
+    "validate_and_pin_dns": true,
+    "max_redirects": 3,
+    "max_document_bytes": 10000000,
+    "max_attempts_transient": 3,
+    "stop_on_access_denial": true
+  },
+  "contact": {
+    "roles": [
+      "finance_director",
+      "cfo",
+      "managing_director",
+      "owner",
+      "financial_controller",
+      "head_of_finance",
+      "operations_director",
+      "supply_chain_director"
+    ],
+    "max_named_contacts_per_account": 3,
+    "preferred_primary_contacts": 1,
+    "max_candidates_per_person": 3,
+    "min_distinct_named_pattern_examples": 2,
+    "private_mobile_collection": false,
+    "personal_email_collection": false,
+    "smtp_probing": false,
+    "test_messages": false,
+    "mailbox_verifier_enabled": false,
+    "catch_all_is_verified": false,
+    "inferred_address_outreach_export": false,
+    "automatic_outreach": false
+  },
+  "freshness_days_proposed": {
+    "cro_poll": 1,
+    "financial_catalogue_poll": 7,
+    "directory_review": 30,
+    "role_review": 90,
+    "contact_review": 90,
+    "financial_review": 365,
+    "financial_period_stale": 730,
+    "employee_review": 365,
+    "mailbox_review": 30,
+    "licence_review": 90,
+    "unengaged_personal_data_review_or_delete": 180
+  },
+  "graph": {
+    "max_expansion_depth": 2,
+    "max_new_neighbours_per_account_per_run": 10,
+    "expand_company_relationships_only": true,
+    "predicted_edges_require_review": true
+  },
+  "commercial_priority_weights": {
+    "operational_relevance": 30,
+    "recent_change": 25,
+    "technology_fit": 20,
+    "operational_complexity": 15,
+    "buying_role_relevance": 10
+  },
+  "benchmark": {
+    "evaluator_isolated": true,
+    "prior_47_regression_only": true,
+    "report_top1_and_topk_separately": true,
+    "vendor_match_is_not_verification": true,
+    "fresh_holdout_target": 100,
+    "new_candidate_target": 500
+  },
+  "export": {
+    "require_review": true,
+    "recheck_suppression": true,
+    "include_source_and_dates": true,
+    "separate_provisional": true,
+    "allow_automatic_crm_sync": false
+  },
+  "deployment": {
+    "environment": "local_private_pilot",
+    "auto_deploy": false,
+    "public_api": false,
+    "database": "postgresql",
+    "migration_required": true,
+    "oidc_required": true,
+    "private_contact_storage": true
+  },
+  "jobs": {
+    "lease_seconds_proposed": 120,
+    "max_attempts": 3,
+    "dedup_key_required": true,
+    "fencing_token_required": true,
+    "checkpoint_atomic": true,
+    "recheck_policy_and_suppression_before_commit": true
+  },
+  "semantic": {
+    "enabled": false,
+    "company_only": true,
+    "model_version_required": true,
+    "source_claim_ids_required": true,
+    "hybrid_baseline_required": true
+  },
+  "verification": {
+    "dns_enabled": false,
+    "provider_enabled": false,
+    "provider_name": null,
+    "owned_mailbox_test_only": true,
+    "third_party_smtp_enabled": false,
+    "catch_all_policy": "inconclusive",
+    "paid_calls_max": 0
+  },
+  "security": {
+    "strict_source_access": true,
+    "egress_gateway_required": true,
+    "browser_subresources_checked": true,
+    "raw_evidence_private": true,
+    "logs_redacted": true,
+    "require_rbac": true,
+    "separate_evaluator": true
+  },
+  "source_policy_review": {
+    "required": true,
+    "default": "deny",
+    "record_licence": true,
+    "record_purpose": true,
+    "record_allowed_fields": true,
+    "record_approval_actor_and_expiry": true
+  }
+}

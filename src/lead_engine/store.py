@@ -25,7 +25,7 @@ suppressions = Table('suppressions', m, Column('entity_id', ForeignKey('entities
 runs = Table('runs', m, Column('id', String(80), primary_key=True), Column('source_id', ForeignKey('sources.id'), nullable=False), Column('snapshot_id', ForeignKey('snapshots.id'), nullable=False), Column('started_at', String(40), nullable=False), Column('finished_at', String(40), nullable=False), Column('result_json', Text, nullable=False))
 
 class Store:
-    def __init__(self, url=None):
+    def __init__(self, url=None, *, create_schema=True):
         url = url or os.environ.get('KW_DATABASE_URL','sqlite:///local/lead-intelligence.db')
         if url.startswith('sqlite:///') and url != 'sqlite:///:memory:':
             Path(url.removeprefix('sqlite:///')).parent.mkdir(parents=True, exist_ok=True)
@@ -33,12 +33,17 @@ class Store:
         if self.engine.dialect.name == 'sqlite':
             @event.listens_for(self.engine, 'connect')
             def fk(dbapi, _): dbapi.execute('PRAGMA foreign_keys=ON')
-        m.create_all(self.engine)
+        if create_schema: m.create_all(self.engine)
     def put(self, c, table, row):
         # Portable deterministic inserts. Single writer for this release.
         pk = list(table.primary_key.columns)[0]
-        if c.execute(select(pk).where(pk == row[pk.name])).first() is None:
-            c.execute(insert(table), row)
+        if c.dialect.name == 'postgresql':
+            from sqlalchemy.dialects.postgresql import insert as upsert
+            c.execute(upsert(table).values(**row).on_conflict_do_nothing(index_elements=[pk]))
+        elif c.dialect.name == 'sqlite':
+            from sqlalchemy.dialects.sqlite import insert as upsert
+            c.execute(upsert(table).values(**row).on_conflict_do_nothing(index_elements=[pk]))
+        else: raise RuntimeError('Unsupported database')
     def source(self,c,sid,publisher,url,approved_local=False,origin_family=None):
         self.put(c,sources,dict(id=sid,publisher=publisher,url=url,approved_local=int(approved_local),origin_family=origin_family or sid))
     def snapshot(self,c,sid,sha,count=0):
