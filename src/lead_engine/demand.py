@@ -36,6 +36,8 @@ class LeadRequest(BaseModel):
     title_ids:list[str]=Field(default_factory=lambda:list(DEFAULT_TITLES),max_length=29)
     custom_titles:list[str]=Field(default_factory=list,max_length=10)
     match_mode:Literal['exact','equivalent','related']='equivalent'
+    contacts_per_company:int=Field(default=2,ge=1,le=3)
+    account_ids:list[str]=Field(default_factory=list,max_length=100)
     only_new:bool=True
     include_provisional:bool=True
     request_key:str=Field(min_length=8,max_length=80,pattern=r'^[A-Za-z0-9_-]+$')
@@ -43,6 +45,7 @@ class LeadRequest(BaseModel):
     def valid(self):
         if not all(t in CONCEPTS for t in self.title_ids) or any(not 1<=len(t.strip())<=100 for t in self.custom_titles):
             raise ValueError('Invalid title selection')
+        if any(not isinstance(i,str) or not re.fullmatch(r'[a-z_]+:[a-f0-9]{32}',i) for i in self.account_ids):raise ValueError('Invalid account ID')
         if not self.title_ids and not self.custom_titles:raise ValueError('Select a target title')
         self.sectors=sorted(set(self.sectors)); self.title_ids=sorted(set(self.title_ids));self.custom_titles=sorted(set(t.strip() for t in self.custom_titles))
         return self
@@ -134,6 +137,7 @@ def step(store,actor,ident):
             counts[kind]+=1
             c.execute(results.update().where(results.c.request_id==ident,results.c.entity_id==eid).values(status_at_discovery=kind))
         q=select(entities).where(entities.c.kind.in_(ACCOUNT_KINDS),entities.c.id>r['cursor'],~entities.c.id.in_(select(suppressions.c.entity_id)))
+        if body.account_ids:q=q.where(entities.c.id.in_(body.account_ids))
         if body.only_new:
             previous=select(results.c.entity_id).join(requests,requests.c.id==results.c.request_id).where(requests.c.actor==actor,requests.c.id!=ident)
             q=q.where(~entities.c.id.in_(previous))

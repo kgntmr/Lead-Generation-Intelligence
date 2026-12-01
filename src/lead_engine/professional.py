@@ -18,6 +18,14 @@ def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,
     if store.blocked(c,company_id):return []
     roles=c.execute(select(claims,entities.c.label).join(entities,entities.c.id==claims.c.subject_id).where(
         claims.c.object_id==company_id,claims.c.predicate=='works_at',claims.c.status=='accepted',entities.c.kind=='person')).mappings()
+    from .contact_policy import claim_allowed
+    role_groups={}
+    for r in roles:
+        if fresh(r) and claim_allowed(c,r):role_groups.setdefault(r['subject_id'],[]).append(r)
+    roles=[]
+    for group in role_groups.values():
+        vals=[json.loads(r['value_json']) for r in group]
+        if all(isinstance(v,dict) and isinstance(v.get('title'),str) for v in vals) and len({v['title'] for v in vals})==1:roles.append(group[0])
     out={}
     for role in roles:
         if not fresh(role) or store.blocked(c,role['subject_id'],company_id):continue
@@ -27,7 +35,7 @@ def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,
         if not match:continue
         profiles=[]
         for r in c.execute(select(claims).where(claims.c.subject_id==role['subject_id'],claims.c.object_id==company_id,claims.c.predicate=='professional_profile',claims.c.status=='accepted')).mappings():
-            if not fresh(r):continue
+            if not fresh(r) or not claim_allowed(c,r):continue
             val=json.loads(r['value_json'])
             if not isinstance(val,dict) or val.get('identity_reviewed') is not True:continue
             link=linkedin_reference(val.get('url'))

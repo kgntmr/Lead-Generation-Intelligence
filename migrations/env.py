@@ -2,6 +2,7 @@ import os
 from alembic import context
 from sqlalchemy import create_engine
 from lead_engine.store import m
+import lead_engine.contact_queue
 import lead_engine.demand
 import lead_engine.production_store  # register operational tables
 config=context.config

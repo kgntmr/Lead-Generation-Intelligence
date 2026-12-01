@@ -57,7 +57,7 @@ def insert_once(c, table, row):
 
 def schedule(c, now=None):
     now = now or utcnow()
-    q = select(source_policies).where(source_policies.c.enabled.is_(True),
+    q = select(source_policies).where(source_policies.c.enabled.is_(True),source_policies.c.adapter!='professional_page',
         source_policies.c.expires_at > now, source_policies.c.next_due <= now).order_by(source_policies.c.next_due).limit(200)
     if c.dialect.name == 'postgresql':
         q = q.with_for_update(skip_locked=True)
@@ -69,10 +69,15 @@ def schedule(c, now=None):
     return count
 
 
-def lease(c, now=None, seconds=120):
+def lease(c, now=None, seconds=120, *, professional=False, job_ids=None):
     now = now or utcnow()
-    c.execute(update(jobs).where(jobs.c.state=='running',jobs.c.lease_until<=now,jobs.c.attempts>=3).values(state='failed',error_code='lease_exhausted',token=None))
+    scope=select(source_policies.c.id).where(source_policies.c.adapter=='professional_page' if professional else source_policies.c.adapter!='professional_page')
+    stale=and_(jobs.c.state=='running',jobs.c.lease_until<=now,jobs.c.attempts>=3,jobs.c.policy_id.in_(scope))
+    if job_ids is not None:stale=and_(stale,jobs.c.id.in_(job_ids))
+    c.execute(update(jobs).where(stale).values(state='failed',error_code='lease_exhausted',token=None))
     eligible = or_(and_(jobs.c.state=='queued', jobs.c.due_at<=now), and_(jobs.c.state=='running',jobs.c.lease_until<=now))
+    eligible=and_(eligible,jobs.c.policy_id.in_(scope))
+    if job_ids is not None:eligible=and_(eligible,jobs.c.id.in_(job_ids))
     q = select(jobs).where(eligible,jobs.c.attempts<3).order_by(jobs.c.due_at,jobs.c.id).limit(1)
     if c.dialect.name=='postgresql': q=q.with_for_update(skip_locked=True)
     row = c.execute(q).mappings().first()

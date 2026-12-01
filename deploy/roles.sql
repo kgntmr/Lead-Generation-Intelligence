@@ -76,3 +76,124 @@ CREATE POLICY kw_worker_index ON company_search_documents FOR ALL TO kw_worker
 -- Job records contain only request parameters and company IDs. API enforces actor ownership.
 GRANT SELECT,INSERT,UPDATE ON lead_requests TO kw_api;
 GRANT SELECT,INSERT,UPDATE,DELETE ON lead_request_results TO kw_api;
+
+-- Separate owner-approved contact projection; do not broaden kw_api.
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_contact_reader') THEN CREATE ROLE kw_contact_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; END IF;
+END $$;
+ALTER ROLE kw_contact_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+GRANT USAGE ON SCHEMA public TO kw_contact_reader;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM kw_contact_reader;
+GRANT SELECT ON entities,claims,sources,snapshots TO kw_contact_reader;
+GRANT SELECT(entity_id) ON suppressions TO kw_contact_reader;
+DROP POLICY IF EXISTS kw_contact_entities ON entities;
+CREATE POLICY kw_contact_entities ON entities FOR SELECT TO kw_contact_reader USING (
+ kind IN ('legal_entity','trading_business','buying_account','person')
+ AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE s.entity_id=entities.id));
+DROP POLICY IF EXISTS kw_contact_claims ON claims;
+CREATE POLICY kw_contact_claims ON claims FOR SELECT TO kw_contact_reader USING (
+ status='accepted' AND origin_status<>'inferred'
+ AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','registry_observation','qualification_evidence','mail_domain','description','company_profile','company_type','business_address','company_industry','business_channel')
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
+ AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id)));
+
+-- Separate credentials for collection, review, and independent verification.
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_contact_worker') THEN CREATE ROLE kw_contact_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_contact_reviewer') THEN CREATE ROLE kw_contact_reviewer NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_contact_verifier') THEN CREATE ROLE kw_contact_verifier NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; END IF;
+END $$;
+ALTER ROLE kw_contact_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+ALTER ROLE kw_contact_reviewer NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+ALTER ROLE kw_contact_verifier NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+GRANT USAGE ON SCHEMA public TO kw_contact_worker,kw_contact_reviewer,kw_contact_verifier;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM kw_contact_worker,kw_contact_reviewer,kw_contact_verifier;
+GRANT SELECT ON entities,claims,sources,snapshots,source_policies,professional_source_bindings TO kw_contact_worker,kw_contact_reviewer,kw_contact_verifier;
+GRANT SELECT(entity_id) ON suppressions TO kw_contact_worker,kw_contact_reviewer,kw_contact_verifier;
+GRANT SELECT ON source_policies,professional_source_bindings,verification_results TO kw_contact_reader;
+GRANT SELECT,INSERT ON professional_wakes TO kw_api;
+GRANT SELECT ON professional_request_jobs TO kw_api;
+GRANT SELECT(result) ON research_jobs TO kw_api;
+GRANT SELECT ON lead_requests,lead_request_results TO kw_contact_worker;
+GRANT SELECT,UPDATE ON professional_wakes TO kw_contact_worker;
+GRANT SELECT,INSERT ON professional_request_jobs TO kw_contact_worker;
+GRANT SELECT,INSERT,UPDATE ON professional_host_quotas,daily_quotas,fetch_reservations,research_jobs TO kw_contact_worker;
+GRANT INSERT ON entities,claims,snapshots TO kw_contact_worker;
+GRANT INSERT ON claims,audit_events TO kw_contact_reviewer;
+GRANT UPDATE(status,reviewed_at,supersedes_id,valid_to) ON claims TO kw_contact_reviewer;
+GRANT SELECT,INSERT,UPDATE ON verification_requests TO kw_contact_verifier;
+GRANT SELECT,INSERT ON verification_results TO kw_contact_verifier;
+ALTER TABLE source_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE research_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE verification_results ENABLE ROW LEVEL SECURITY;
+ALTER TABLE verification_requests ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_policy_api ON source_policies;
+CREATE POLICY kw_policy_api ON source_policies FOR SELECT TO kw_api USING (true);
+DROP POLICY IF EXISTS kw_policy_company ON source_policies;
+CREATE POLICY kw_policy_company ON source_policies FOR ALL TO kw_worker USING (adapter<>'professional_page') WITH CHECK (adapter<>'professional_page');
+DROP POLICY IF EXISTS kw_policy_contact ON source_policies;
+CREATE POLICY kw_policy_contact ON source_policies FOR SELECT TO kw_contact_worker,kw_contact_reader,kw_contact_reviewer,kw_contact_verifier USING (adapter='professional_page');
+DROP POLICY IF EXISTS kw_jobs_api ON research_jobs;
+CREATE POLICY kw_jobs_api ON research_jobs FOR SELECT TO kw_api USING (true);
+DROP POLICY IF EXISTS kw_jobs_company ON research_jobs;
+CREATE POLICY kw_jobs_company ON research_jobs FOR ALL TO kw_worker
+ USING (EXISTS(SELECT 1 FROM source_policies p WHERE p.id=policy_id AND p.adapter<>'professional_page'))
+ WITH CHECK (EXISTS(SELECT 1 FROM source_policies p WHERE p.id=policy_id AND p.adapter<>'professional_page'));
+DROP POLICY IF EXISTS kw_jobs_contact ON research_jobs;
+CREATE POLICY kw_jobs_contact ON research_jobs FOR ALL TO kw_contact_worker
+ USING (EXISTS(SELECT 1 FROM source_policies p WHERE p.id=policy_id AND p.adapter='professional_page'))
+ WITH CHECK (EXISTS(SELECT 1 FROM source_policies p WHERE p.id=policy_id AND p.adapter='professional_page'));
+DROP POLICY IF EXISTS kw_contact_operator_entities ON entities;
+CREATE POLICY kw_contact_operator_entities ON entities FOR SELECT TO kw_contact_worker,kw_contact_reviewer,kw_contact_verifier
+ USING (kind IN ('legal_entity','trading_business','buying_account','person') AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE s.entity_id=entities.id));
+DROP POLICY IF EXISTS kw_contact_worker_insert_entity ON entities;
+CREATE POLICY kw_contact_worker_insert_entity ON entities FOR INSERT TO kw_contact_worker
+ WITH CHECK (kind='person' AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE s.entity_id=entities.id));
+DROP POLICY IF EXISTS kw_contact_operator_claims ON claims;
+CREATE POLICY kw_contact_operator_claims ON claims FOR SELECT TO kw_contact_worker,kw_contact_reviewer,kw_contact_verifier USING (
+ predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure','registry_observation','qualification_evidence','mail_domain','description','company_profile','company_type','business_address','company_industry','business_channel')
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
+ AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id)));
+DROP POLICY IF EXISTS kw_contact_worker_insert_claim ON claims;
+CREATE POLICY kw_contact_worker_insert_claim ON claims FOR INSERT TO kw_contact_worker WITH CHECK (
+ status='pending' AND origin_status='pending'
+ AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone')
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='person')
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id AND e.kind='legal_entity'));
+DROP POLICY IF EXISTS kw_contact_reviewer_insert_claim ON claims;
+CREATE POLICY kw_contact_reviewer_insert_claim ON claims FOR INSERT TO kw_contact_reviewer WITH CHECK (
+ status='accepted' AND origin_status<>'inferred'
+ AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure')
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='person')
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id AND e.kind='legal_entity'));
+DROP POLICY IF EXISTS kw_contact_reviewer_update_claim ON claims;
+CREATE POLICY kw_contact_reviewer_update_claim ON claims FOR UPDATE TO kw_contact_reviewer USING (
+ predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure')
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='person')
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id AND e.kind='legal_entity'))
+ WITH CHECK (status IN ('accepted','rejected','retracted') AND (origin_status<>'inferred' OR status<>'accepted')
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='person')
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id AND e.kind='legal_entity'));
+DROP POLICY IF EXISTS kw_contact_verify_read ON verification_results;
+CREATE POLICY kw_contact_verify_read ON verification_results FOR SELECT TO kw_contact_reader,kw_contact_verifier
+ USING (EXISTS(SELECT 1 FROM claims c WHERE c.id=candidate_claim AND c.status='accepted' AND c.predicate='professional_email_candidate'));
+DROP POLICY IF EXISTS kw_contact_verify_write ON verification_results;
+CREATE POLICY kw_contact_verify_write ON verification_results FOR INSERT TO kw_contact_verifier
+ WITH CHECK (EXISTS(SELECT 1 FROM claims c WHERE c.id=candidate_claim AND c.status='accepted' AND c.predicate='professional_email_candidate'));
+DROP POLICY IF EXISTS kw_contact_verify_ledger ON verification_requests;
+CREATE POLICY kw_contact_verify_ledger ON verification_requests FOR ALL TO kw_contact_verifier
+ USING (EXISTS(SELECT 1 FROM claims c WHERE c.id=candidate_claim AND c.status='accepted' AND c.predicate='professional_email_candidate'))
+ WITH CHECK (EXISTS(SELECT 1 FROM claims c WHERE c.id=candidate_claim AND c.status='accepted' AND c.predicate='professional_email_candidate'));
+
+GRANT SELECT,INSERT,UPDATE ON professional_watchlists TO kw_api;
+
+DROP POLICY IF EXISTS kw_company_contact_worker_insert ON claims;
+CREATE POLICY kw_company_contact_worker_insert ON claims FOR INSERT TO kw_contact_worker WITH CHECK (
+ status='pending' AND origin_status='pending' AND predicate IN ('business_channel','company_profile')
+ AND object_id IS NULL AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'));
+DROP POLICY IF EXISTS kw_company_contact_reviewer_update ON claims;
+CREATE POLICY kw_company_contact_reviewer_update ON claims FOR UPDATE TO kw_contact_reviewer USING (
+ predicate IN ('business_channel','company_profile') AND object_id IS NULL
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'))
+ WITH CHECK (status IN ('accepted','rejected','retracted') AND (origin_status<>'inferred' OR status<>'accepted')
+ AND object_id IS NULL AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'));

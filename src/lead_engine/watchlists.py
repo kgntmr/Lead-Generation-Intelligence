@@ -1,0 +1,79 @@
+"""Explicit, expiring business-role subscriptions; finite check-now / due runs."""
+from datetime import datetime,timedelta,timezone
+import json
+from sqlalchemy import Table,Column,String,Text,Integer,DateTime,ForeignKey,select,update
+from .store import m,key,now
+from .demand import requests,results,find_request,LeadRequest,submit,step,lock
+from .production_store import utcnow,aware
+from .contact_queue import request_wake
+
+subscriptions=Table('professional_watchlists',m,
+    Column('id',String(80),primary_key=True),Column('actor',String(200),nullable=False),
+    Column('base_request',ForeignKey('lead_requests.id'),nullable=False),
+    Column('scope_json',Text,nullable=False),Column('state',String(20),nullable=False),
+    Column('interval_days',Integer,nullable=False),Column('expires_at',DateTime(timezone=True),nullable=False),
+    Column('next_due',DateTime(timezone=True)),Column('last_request',String(80)),
+    Column('created_at',DateTime(timezone=True),nullable=False))
+
+def create(store,actor,base_request,account_ids,person_id=None,*,interval_days=0,lifetime_days=60):
+    if not 1<=len(account_ids)<=100 or type(interval_days) is not int or interval_days not in (0,7,14,30) or not 1<=lifetime_days<=90:raise ValueError('Invalid watch scope')
+    with store.engine.begin() as c:
+        lock(c,actor);base=find_request(c,actor,base_request)
+        allowed=set(c.execute(select(results.c.entity_id).where(results.c.request_id==base_request)).scalars())
+        if not set(account_ids)<=allowed or any(store.blocked(c,x) for x in account_ids):raise PermissionError('Accounts must belong to the selected request')
+        if person_id and len(account_ids)!=1:raise ValueError('Professional watch requires one account')
+        scope={'account_ids':sorted(set(account_ids)),'person_id':person_id}
+        ident=key('watch',[actor,base_request,scope,interval_days,lifetime_days])
+        prior=c.execute(select(subscriptions.c.id).where(subscriptions.c.id==ident)).scalar_one_or_none()
+        if prior:return ident
+        c.execute(subscriptions.insert().values(id=ident,actor=actor,base_request=base_request,scope_json=json.dumps(scope),state='enabled',interval_days=interval_days,expires_at=utcnow()+timedelta(days=lifetime_days),next_due=utcnow()+timedelta(days=interval_days) if interval_days else None,created_at=utcnow()))
+        return ident
+
+def list_watches(store,actor):
+    with store.engine.connect() as c:return [dict(r) for r in c.execute(select(subscriptions).where(subscriptions.c.actor==actor).order_by(subscriptions.c.created_at.desc()).limit(100)).mappings()]
+def get(c,actor,ident):
+    row=c.execute(select(subscriptions).where(subscriptions.c.actor==actor,subscriptions.c.id==ident)).mappings().first()
+    if not row:raise KeyError('Watch unavailable')
+    return dict(row)
+def pause(store,actor,ident):
+    with store.engine.begin() as c:
+        lock(c,actor);get(c,actor,ident)
+        c.execute(update(subscriptions).where(subscriptions.c.id==ident).values(state='paused',next_due=None))
+def check_now(store,actor,ident,request_key):
+    with store.engine.connect() as c:
+        watch=get(c,actor,ident)
+        if watch['state']!='enabled' or aware(watch['expires_at'])<=utcnow():raise PermissionError('Watch not active')
+        base=find_request(c,actor,watch['base_request']);scope=json.loads(watch['scope_json'])
+        ids=[x for x in scope['account_ids'] if not store.blocked(c,x)]
+        if not ids:raise PermissionError('No unsuppressed accounts')
+    body=LeadRequest.model_validate_json(base['request_json']).model_copy(update={'account_ids':ids,'only_new':False,'request_key':key('watchrun',[ident,request_key]).replace(':','_'),'count':len(ids),'include_provisional':True,'query':''})
+    # Explicit account scope from the saved watch; no unrelated discovery.
+    rid=submit(store,actor,body);step(store,actor,rid)
+    request_wake(store,actor,rid)
+    with store.engine.begin() as c:
+        lock(c,actor);current=get(c,actor,ident)
+        if current['state']!='enabled':raise PermissionError('Watch paused')
+        c.execute(update(subscriptions).where(subscriptions.c.id==ident).values(last_request=rid,next_due=utcnow()+timedelta(days=current['interval_days']) if current['interval_days'] else None))
+    return rid
+
+def due(store,dispatch,limit=20):
+    """Finite operator/cron invocation, only subscriptions explicitly scheduled."""
+    if not 1<=limit<=20:raise ValueError('Invalid watch budget')
+    with store.engine.connect() as c:
+        rows=list(c.execute(select(subscriptions).where(subscriptions.c.state=='enabled',subscriptions.c.interval_days>0,subscriptions.c.expires_at>utcnow(),subscriptions.c.next_due<=utcnow()).order_by(subscriptions.c.next_due).limit(limit)).mappings())
+    out=[]
+    for r in rows:
+        try:
+            rid=check_now(store,r['actor'],r['id'],aware(r['next_due']).isoformat());dispatch(rid)
+            out.append({'watch':r['id'],'request':rid,'state':'dispatched'})
+        except Exception as exc:out.append({'watch':r['id'],'state':'blocked','reason':type(exc).__name__})
+    return out
+
+def main():
+    import argparse
+    from .store import Store
+    from .wake import dispatch
+    p=argparse.ArgumentParser();p.add_argument('--due',action='store_true');args=p.parse_args()
+    if not args.due:raise ValueError('Explicit finite due check required')
+    print(json.dumps(due(Store(create_schema=False),dispatch)))
+if __name__=='__main__':main()

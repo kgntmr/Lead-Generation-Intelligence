@@ -23,7 +23,7 @@ def test_postgres_migration_and_concurrent_leases(monkeypatch):
     store=Store(url,create_schema=False);assert store.engine.dialect.name=='postgresql'
     with store.engine.begin() as c:
         assert c.execute(text('select version()')).scalar_one().startswith('PostgreSQL')
-        assert c.execute(text('select version_num from alembic_version')).scalar_one()=='0004_demand'
+        assert c.execute(text('select version_num from alembic_version')).scalar_one()=='0005_contact_queue'
     with ThreadPoolExecutor(max_workers=4) as pool:
         def write(_):
             with store.engine.begin() as c:return store.entity(c,'legal_entity','postgres:fixture','PostgreSQL synthetic')

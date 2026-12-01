@@ -1,0 +1,85 @@
+"""Explicit reviewer acceptance creates a new reviewed claim without rewriting evidence."""
+import json
+from sqlalchemy import select,text,update
+from .store import claims,entities,now
+from .titles import linkedin_reference
+from .contact_export import fixed_line,company_profile
+from .enrichment import named_email
+from .professional import fresh
+from .production_store import audit_event
+
+ALLOWED={'works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure'}
+COMPANY_ALLOWED={'business_channel','company_profile'}
+def accept(store,claim_id,reviewer):
+    if not reviewer:raise ValueError('Reviewer required')
+    with store.engine.begin() as c:
+        if c.dialect.name=='postgresql':c.execute(text('SELECT pg_advisory_xact_lock(726104018)'))
+        q=select(claims).where(claims.c.id==claim_id)
+        if c.dialect.name=='postgresql':q=q.with_for_update()
+        r=c.execute(q).mappings().one()
+        if r['status']!='pending' or r['origin_status']=='inferred' or r['predicate'] not in ALLOWED|COMPANY_ALLOWED or store.blocked(c,r['subject_id'],r['object_id']):raise PermissionError('Claim not reviewable')
+        from .contact_policy import claim_allowed
+        from datetime import datetime,timezone
+        if not claim_allowed(c,r) or not 0<=(datetime.now(timezone.utc)-datetime.fromisoformat(r['observed_at'])).days<=60:raise PermissionError('Stale or revoked evidence')
+        v=json.loads(r['value_json'])
+        if r['predicate'] in COMPANY_ALLOWED:
+            if r['object_id'] is not None:raise PermissionError('Invalid company association')
+            if r['predicate']=='company_profile' and not company_profile(v):raise ValueError('Invalid company profile')
+            if r['predicate']=='business_channel':
+                if not isinstance(v,dict) or v.get('owner')!='company' or v.get('published') is not True:raise PermissionError('Unreviewed company channel')
+                if v.get('kind')=='switchboard':
+                    if not fixed_line(v.get('value')):raise ValueError('Invalid fixed business line')
+                elif v.get('kind')=='general_email':
+                    import re
+                    if not re.fullmatch(r'(?:finance|accounts|operations|info|sales|reception|office|contact|enquiries)@[A-Za-z0-9.-]+\.[A-Za-z]{2,}',v.get('value','')):raise ValueError('Invalid company inbox')
+                else:raise ValueError('Invalid company channel')
+            store.review(c,claim_id,'accepted');audit_event(c,reviewer,'company_contact_review',claim_id)
+            return claim_id
+        if r['predicate']!='works_at':
+            roles=c.execute(select(claims).where(claims.c.subject_id==r['subject_id'],claims.c.object_id==r['object_id'],claims.c.predicate=='works_at')).mappings()
+            if not any(map(fresh,roles)):raise PermissionError('Review current role first')
+        if r['predicate']=='professional_profile':
+            if not linkedin_reference(v.get('url')):raise ValueError('Invalid profile')
+            v['identity_reviewed']=True
+        elif r['predicate']=='professional_email_candidate':
+            domains=c.execute(select(claims).where(claims.c.subject_id==r['object_id'],claims.c.predicate=='mail_domain')).mappings()
+            if not any(fresh(d) and named_email(v.get('email',''),json.loads(d['value_json'])) for d in domains):raise PermissionError('Work domain not established')
+            if v.get('origin') not in {'published','approved_provider'}:raise PermissionError('Unobserved channel')
+            v['association_reviewed']=True
+        elif r['predicate']=='professional_phone':
+            if not fixed_line(v.get('value')) or v.get('owner')!='person' or v.get('published') is not True:raise PermissionError('Direct business line not established')
+            v['association_reviewed']=True
+        elif r['predicate']=='professional_departure':
+            if v.get('explicit_departure') is not True:raise PermissionError('Explicit confirmed departure required')
+        elif not isinstance(v.get('title'),str):raise ValueError('Missing role')
+        # Original snapshot/time preserved; reviewer explicitly confirms association.
+        new=store.claim(c,r['subject_id'],r['predicate'],v,r['snapshot_id'],r['locator'],object_id=r['object_id'],status='accepted',valid_from=r['valid_from'],valid_to=r['valid_to'])
+        if new==claim_id:store.review(c,claim_id,'accepted')
+        else:
+            c.execute(update(claims).where(claims.c.id==new).values(supersedes_id=claim_id))
+            store.review(c,claim_id,'retracted')
+        audit_event(c,reviewer,'professional_review',new)
+        return new
+
+def retire_role(store,role_id,departure_id,reviewer):
+    """Only explicit reviewed departure evidence can end a relationship."""
+    from .contact_policy import claim_allowed
+    if not reviewer:raise ValueError('Reviewer required')
+    with store.engine.begin() as c:
+        if c.dialect.name=='postgresql':c.execute(text('SELECT pg_advisory_xact_lock(726104018)'))
+        old=c.execute(select(claims).where(claims.c.id==role_id,claims.c.predicate=='works_at')).mappings().one()
+        departure=c.execute(select(claims).where(claims.c.id==departure_id,claims.c.predicate=='professional_departure')).mappings().one()
+        if not fresh(old) or not fresh(departure) or not claim_allowed(c,departure) or store.blocked(c,old['subject_id'],old['object_id']):raise PermissionError('Explicit current departure evidence required')
+        if (old['subject_id'],old['object_id'])!=(departure['subject_id'],departure['object_id']):raise PermissionError('Departure identity mismatch')
+        value=json.loads(departure['value_json'])
+        if not isinstance(value,dict) or value.get('explicit_departure') is not True:raise PermissionError('No confirmed departure')
+        c.execute(update(claims).where(claims.c.subject_id==old['subject_id'],claims.c.object_id==old['object_id'],claims.c.predicate.in_(ALLOWED),claims.c.status=='accepted').values(status='retracted',valid_to=now(),reviewed_at=now()))
+        audit_event(c,reviewer,'professional_departure',role_id)
+
+def main():
+    import argparse
+    from .store import Store
+    p=argparse.ArgumentParser(description='Accept one independently reviewed professional claim')
+    p.add_argument('--claim-id',required=True);p.add_argument('--reviewer',required=True)
+    a=p.parse_args();print(accept(Store(create_schema=False),a.claim_id,a.reviewer))
+if __name__=='__main__':main()

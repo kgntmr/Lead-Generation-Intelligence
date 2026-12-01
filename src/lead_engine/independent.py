@@ -26,6 +26,8 @@ class Approval:
     enabled: bool=False
     controlled_only: bool=True
     controlled_addresses: tuple=()
+    business_claim_ids: tuple=()
+    processing_approval_ref: str=''
 
     def validate(self):
         exp=datetime.fromisoformat(self.expires_at)
@@ -35,8 +37,8 @@ class Approval:
             raise PermissionError('Explicit positive provider budget required')
         # Until the contact data-processing/privacy gate is passed, only authorised
         # controlled addresses can reach an external provider.
-        if not self.controlled_only or not self.controlled_addresses:
-            raise PermissionError('Controlled mailbox pilot only')
+        if self.controlled_only and not self.controlled_addresses:raise PermissionError('Controlled address allowlist required')
+        if not self.controlled_only and (not self.processing_approval_ref or not self.business_claim_ids or len(self.business_claim_ids)>100):raise PermissionError('Reviewed business-contact approval and explicit claim allowlist required')
 
 def normalize_response(raw,address,*,mode='contract'):
     if not isinstance(raw,dict) or normalize_email(str(raw.get('address','')))!=address:
@@ -56,7 +58,7 @@ def normalize_response(raw,address,*,mode='contract'):
         mailbox='unknown';catch_state='no' if catch is False else 'unknown'
     # Never retain extra enrichment fields returned by the verifier.
     return {'mailbox':mailbox,'catch_all':catch_state,'provider_status':status,
-            'mode':mode,'independent':mode=='external_controlled','checked_at':now(),
+            'mode':mode,'independent':mode in {'external_controlled','external_approved_business'},'checked_at':now(),
             'expires_at':(datetime.now(timezone.utc)+timedelta(days=30)).isoformat()}
 
 def post(address,api_key):
@@ -81,11 +83,18 @@ def eligible(store,c,claim_id,approval):
     p=c.execute(select(entities.c.kind).where(entities.c.id==r['subject_id'])).scalar_one()
     if p!='person':raise PermissionError('Invalid contact identity')
     address=normalize_email(json.loads(r['value_json'])['email'])
-    if not address or address not in approval.controlled_addresses:
-        raise PermissionError('Controlled address not approved')
+    if not address:raise PermissionError('Invalid address')
+    if approval.controlled_only:
+        if address not in approval.controlled_addresses:raise PermissionError('Controlled address not approved')
+    else:
+        from .professional import fresh
+        from .contact_policy import claim_allowed
+        v=json.loads(r['value_json'])
+        if claim_id not in approval.business_claim_ids or not fresh(r) or not claim_allowed(c,r) or v.get('origin')!='published' or v.get('association_reviewed') is not True:raise PermissionError('Business contact not approved for independent assessment')
     # Require current accepted employment and mail-domain association.
     links=c.execute(select(claims).where(claims.c.subject_id==r['subject_id'],claims.c.object_id==r['object_id'],claims.c.predicate=='works_at')).mappings()
-    if not any(current(x) for x in links):raise PermissionError('Current employer not established')
+    from .professional import fresh
+    if not any(fresh(x) for x in links):raise PermissionError('Current employer not established')
     domains=c.execute(select(claims).where(claims.c.subject_id==r['object_id'],claims.c.predicate=='mail_domain')).mappings()
     if not any(current(x) and json.loads(x['value_json'])==address.rsplit('@',1)[1] for x in domains):raise PermissionError('Mail domain not established')
     return address
@@ -114,12 +123,14 @@ def verify_once(store,claim_id,approval,*,transport=None,api_key=None):
         with store.engine.begin() as c:
             if eligible(store,c,claim_id,approval)!=address:raise PermissionError('Candidate changed')
         raw=(transport or post)(address,api_key or os.environ.get('KW_ZEROBOUNCE_API_KEY'))
-        result=normalize_response(raw,address,mode='contract' if transport else 'external_controlled')
+        result=normalize_response(raw,address,mode='contract' if transport else 'external_controlled' if approval.controlled_only else 'external_approved_business')
         result['response_sha256']=hashlib.sha256(json.dumps(raw,sort_keys=True).encode()).hexdigest()
         approval.validate()
         with store.engine.begin() as c:
             if eligible(store,c,claim_id,approval)!=address:raise PermissionError('Candidate changed')
             c.execute(text("UPDATE verification_requests SET state='completed',result_json=:result WHERE id=:id AND state='reserved'"),{'id':rid,'result':json.dumps(result)})
+            from .production_store import verification_results,insert_once,utcnow
+            checked=utcnow();insert_once(c,verification_results,dict(id=rid,candidate_claim=claim_id,provider=PROVIDER,result=json.dumps(result),checked_at=checked,expires_at=checked+timedelta(days=30)))
         return result
     except Exception:
         with store.engine.begin() as c:
