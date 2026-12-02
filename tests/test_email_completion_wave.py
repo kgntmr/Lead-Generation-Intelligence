@@ -105,3 +105,18 @@ def test_unknown_predictions_not_false_positives():
     r=evaluate(prediction,truth)
     assert r['metrics']['top1_accuracy']['rate']==0
     assert r['metrics']['false_positive_rate_on_adjudicated_candidate_universe']['rate']==.5
+
+def test_typed_graph_preserves_inferred_and_source_provenance(prod_store,seeded):
+    from lead_engine.email_evidence_graph import build as graph
+    store=prod_store;company,ident,_,body=fixture(store,seeded)
+    target,a,b=build(store,company)
+    with store.engine.connect() as c:
+        view=project(store,c,company,body)
+        result=graph(store,c,view,ident)
+        kinds={n['kind'] for n in result['nodes']}
+        assert {'Professional','Company','Domain','EmailAddress','EmailPattern','SourceDocument','Evidence','ResearchRun'}<=kinds
+        relations={e['relationship'] for e in result['edges']}
+        assert {'WORKS_FOR','USES_DOMAIN','HAS_INFERRED_CANDIDATE','FOLLOWS_PATTERN','PUBLISHED_IN','SUPPORTED_BY'}<=relations
+        assert 'HAS_OBSERVED_EMAIL' not in relations
+        assert result['inferences_persisted_as_facts'] is False
+        assert not c.execute(select(claims).where(claims.c.subject_id==target,claims.c.predicate=='professional_email_candidate')).first()

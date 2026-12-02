@@ -9,7 +9,7 @@ from .professional import fresh
 from .production_store import audit_event
 
 ALLOWED={'works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure'}
-COMPANY_ALLOWED={'business_channel','company_profile','mail_domain','company_identity_observation'}
+COMPANY_ALLOWED={'business_channel','company_profile','mail_domain','company_identity_observation','company_redirect_candidate'}
 def accept(store,claim_id,reviewer):
     if not reviewer:raise ValueError('Reviewer required')
     with store.engine.begin() as c:
@@ -27,6 +27,10 @@ def accept(store,claim_id,reviewer):
             if not 0<=(date.today()-date.fromisoformat(v['published_on'])).days<=365:raise PermissionError('Historical publication requires fresh role evidence')
         if r['predicate'] in COMPANY_ALLOWED:
             if r['object_id'] is not None:raise PermissionError('Invalid company association')
+            if r['predicate']=='company_redirect_candidate':
+                from .discovery_scope import clean_url
+                if not isinstance(v,dict) or set(v)!={'status','target_url'} or v['status'] not in {301,302,303,307,308}:raise ValueError('Invalid redirect metadata')
+                clean_url(v['target_url'])
             if r['predicate']=='company_identity_observation':
                 from .company_identity import validate_observation
                 company=c.execute(select(entities).where(entities.c.id==r['subject_id'],entities.c.kind=='legal_entity')).mappings().one()

@@ -92,8 +92,8 @@ CREATE POLICY kw_contact_entities ON entities FOR SELECT TO kw_contact_reader US
  AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE s.entity_id=entities.id));
 DROP POLICY IF EXISTS kw_contact_claims ON claims;
 CREATE POLICY kw_contact_claims ON claims FOR SELECT TO kw_contact_reader USING (
- status='accepted' AND origin_status<>'inferred'
- AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','registry_observation','qualification_evidence','mail_domain','website_domain','description','company_profile','company_type','business_address','company_industry','business_channel','company_identity_observation')
+ (status='accepted' OR (predicate='works_at' AND status='retracted' AND valid_to IS NOT NULL)) AND origin_status<>'inferred'
+ AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure','registry_observation','qualification_evidence','mail_domain','website_domain','description','company_profile','company_type','business_address','company_industry','business_channel','company_identity_observation','company_redirect_candidate')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
  AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id)));
 
@@ -151,7 +151,7 @@ CREATE POLICY kw_contact_worker_insert_entity ON entities FOR INSERT TO kw_conta
  WITH CHECK (kind='person' AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE s.entity_id=entities.id));
 DROP POLICY IF EXISTS kw_contact_operator_claims ON claims;
 CREATE POLICY kw_contact_operator_claims ON claims FOR SELECT TO kw_contact_worker,kw_contact_reviewer,kw_contact_verifier USING (
- predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure','registry_observation','qualification_evidence','mail_domain','website_domain','description','company_profile','company_type','business_address','company_industry','business_channel','company_identity_observation')
+ predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure','registry_observation','qualification_evidence','mail_domain','website_domain','description','company_profile','company_type','business_address','company_industry','business_channel','company_identity_observation','company_redirect_candidate')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
  AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id)));
 DROP POLICY IF EXISTS kw_contact_worker_insert_claim ON claims;
@@ -189,11 +189,11 @@ GRANT SELECT,INSERT,UPDATE ON professional_watchlists TO kw_api;
 
 DROP POLICY IF EXISTS kw_company_contact_worker_insert ON claims;
 CREATE POLICY kw_company_contact_worker_insert ON claims FOR INSERT TO kw_contact_worker WITH CHECK (
- status='pending' AND origin_status='pending' AND predicate IN ('business_channel','company_profile','mail_domain','company_identity_observation')
+ status='pending' AND origin_status='pending' AND predicate IN ('business_channel','company_profile','mail_domain','company_identity_observation','company_redirect_candidate')
  AND object_id IS NULL AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'));
 DROP POLICY IF EXISTS kw_company_contact_reviewer_update ON claims;
 CREATE POLICY kw_company_contact_reviewer_update ON claims FOR UPDATE TO kw_contact_reviewer USING (
- predicate IN ('business_channel','company_profile','mail_domain','company_identity_observation') AND object_id IS NULL
+ predicate IN ('business_channel','company_profile','mail_domain','company_identity_observation','company_redirect_candidate') AND object_id IS NULL
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'))
  WITH CHECK (status IN ('accepted','rejected','retracted') AND (origin_status<>'inferred' OR status<>'accepted')
  AND object_id IS NULL AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'));

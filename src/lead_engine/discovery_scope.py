@@ -152,5 +152,5 @@ def reviewed_websites(c,company_id):
     q=select(claims,sources.c.approved_local).join(snapshots,snapshots.c.id==claims.c.snapshot_id).join(sources,sources.c.id==snapshots.c.source_id).where(claims.c.subject_id==company_id,claims.c.object_id.is_(None),claims.c.predicate=='website_domain',claims.c.status=='accepted').limit(20)
     sites={d for r in c.execute(q).mappings() if fresh(r) and r['approved_local'] and (d:=valid_domain(json.loads(r['value_json'])))}
     from .company_identity import reviewed_observations
-    sites.update(v['website_domain'] for v,_ in reviewed_observations(c,company_id) if v.get('website_domain'))
+    sites.update(v['website_domain'] for v,_ in reviewed_observations(c,company_id) if v.get('website_domain') and v['identity_basis']=='registration_and_name')
     return sites

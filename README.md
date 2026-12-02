@@ -242,3 +242,23 @@ denominators; unavailable truth is not scored as a failure.
 Reapply deploy/roles.sql after alembic upgrade head. Live reverse discovery,
 OCR quality, broader corporate group/alias discovery, true cold-start live
 acquisition and mailbox verification are not established by synthetic tests.
+
+
+#### Corporate identity and typed evidence graph (migration 0010)
+
+Use the isolated company_identity_discovery source field before the mail
+domain is known. A separately reviewed corporate observation with explicit
+matching registration and company name can establish website and alias
+evidence. Name-only observations remain contextual. Parent/subsidiary
+evidence never transfers mail-domain ownership. Canonical-domain conflicts
+and HTTP redirect targets are recorded without following or trusting them.
+Document evidence records the actual request, publisher category, extraction
+method, publication date where available, hash and expiry.
+The owner-only email-intelligence route accepts ?include_graph=true for a
+typed view of canonical relational evidence and separately classified
+read-time hypotheses. Historical employment requires explicit departure
+evidence. No inferred address becomes a canonical observed fact.
+
+Apply migration 0010_document_evidence and reapply deploy/roles.sql before
+running the updated services. Independent live acquisition and benchmark
+gates remain mandatory.

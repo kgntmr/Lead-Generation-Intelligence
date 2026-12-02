@@ -261,8 +261,9 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         except KeyError:raise HTTPException(404,'Request unavailable')
         except ValueError:raise HTTPException(409,'Invalid state transition')
     @app.get('/v1/lead-requests/{ident}/email-intelligence')
-    def email_research(ident:str,u=Depends(owner)):
+    def email_research(ident:str,include_graph:bool=False,u=Depends(owner)):
         from .email_intelligence import enabled,project,locked
+        from .email_evidence_graph import build
         if not enabled() or contact_reader is None:raise HTTPException(503,'Private email research unavailable')
         with store.engine.connect() as c:
             try:record=demand.find_request(c,u['sub'],ident)
@@ -273,7 +274,10 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             locked(c)
             items=[]
             for eid in ids:
-                try:items.append(project(contact_reader,c,eid,body,include_mailbox=True))
+                try:
+                    item=project(contact_reader,c,eid,body,include_mailbox=True)
+                    if include_graph:item['evidence_graph']=build(contact_reader,c,item,ident)
+                    items.append(item)
                 except ValueError:items.append({'company_id':eid,'status':'evidence_budget_exhausted','people':[]})
         return {'items':items,'mode':'reviewed_graph_research','inferences_are_not_contact_addresses':True}
     @app.get('/v1/lead-requests/{ident}/contacts')

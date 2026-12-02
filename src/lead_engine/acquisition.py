@@ -75,6 +75,18 @@ def fetch(p,runtime,*,resolver=socket.getaddrinfo,connection=PinnedHTTPS):
         client.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers=h)
         response=client.getresponse();meta={'etag':response.getheader('ETag'),'modified':response.getheader('Last-Modified')}
         if response.status==304:return None,meta
+        if response.status in (301,302,303,307,308) and p.get('record_redirect') is True:
+            from urllib.parse import urljoin
+            from .discovery_scope import clean_url
+            location=response.getheader('Location')
+            if not location:raise PermissionError('Missing redirect target')
+            target=clean_url(urljoin(p['url'],location))
+            host=checked_url(target).hostname
+            try:ipaddress.ip_address(host)
+            except ValueError:pass
+            else:raise PermissionError('Non-domain redirect target')
+            if host.endswith(('.internal','.local','.localhost','.invalid')):raise PermissionError('Non-public redirect target')
+            return None,{**meta,'redirect_target':target,'redirect_status':response.status}
         if response.status in (401,403,429) or 300<=response.status<400:raise PermissionError('Access denied, rate limited or redirect')
         if response.status!=200:raise IOError('Source HTTP failure')
         if response.getheader('Content-Encoding','identity').lower()!='identity':raise ValueError('Compressed payload rejected')

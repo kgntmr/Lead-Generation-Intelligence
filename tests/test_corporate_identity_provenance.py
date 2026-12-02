@@ -81,3 +81,27 @@ def test_new_company_identity_then_mail_domain_then_contact(prod_store,seeded):
 def test_identity_conflict_not_accepted():
     assert not identity_observations(html(organization('900999')),'Synthetic Industrial Foods Ltd','900001')
 
+
+
+def test_canonical_conflict_does_not_authorize_website():
+    raw=b'<link rel="canonical" href="https://other.example.net/about">'+html(organization())
+    result=identity_observations(raw,'Synthetic Industrial Foods Ltd','900001')
+    assert result[0][1]['website_domain'] is None
+    assert result[0][1]['website_conflict_candidate']=='https://website.example.com/'
+
+def test_redirect_observation_is_not_website_or_mail_domain(prod_store,seeded):
+    store=prod_store;company,ident,_,_=fixture(store,seeded)
+    register(store,manifest(company,'identity-redirect','https://website.example.com/about','website.example.com',['company_identity_discovery']))
+    def fetch(p,_):
+        if p['url'].endswith('/about'):
+            assert p['record_redirect'] is True
+            return None,{'redirect_status':302,'redirect_target':'https://other.example.net/about'}
+        return b'<html>No records</html>',{}
+    r=run_request(store,ident,fetcher=fetch)
+    assert r['jobs']=={'completed':2}
+    with store.engine.connect() as c:
+        row=c.execute(select(claims).where(claims.c.predicate=='company_redirect_candidate')).mappings().one()
+        assert row['status']=='pending'
+        assert json.loads(row['value_json'])=={'status':302,'target_url':'https://other.example.net/about'}
+        assert not reviewed_websites(c,company)
+        assert set(domains(store,c,company))=={'example.org'}

@@ -161,6 +161,7 @@ def collect(store,job,*,fetcher=fetch):
     with store.engine.begin() as c:
         fenced(c,job)
         company_name,native_id,aliases=check(c)
+    redirects=[]
     def get(url):
         # /robots.txt is the sole non-content control document, on the same host.
         robots='https://'+checked_url(seed).hostname+'/robots.txt'
@@ -171,7 +172,11 @@ def collect(store,job,*,fetcher=fetch):
             if check(c)!=(company_name,native_id,aliases):raise PermissionError('Corporate identity changed')
             reserve_fetch(c,job,200,resource=url);reserve_host(c,origin)
         policy={'enabled':True,'expires_at':exp,'adapter':'company_page','approved_by':manifest['approved_by'],'licence':manifest['licence'],'purpose':manifest['purpose'],'allowed_fields':'["company_name"]','interval_seconds':3600,'url':url}
-        return fetcher(policy,RuntimePolicy(live=True))
+        if allowed=={'company_identity_discovery'} and url!=robots:policy['record_redirect']=True
+        raw,meta=fetcher(policy,RuntimePolicy(live=True))
+        if allowed=={'company_identity_discovery'} and meta.get('redirect_target'):
+            redirects.append((url,{'status':meta['redirect_status'],'target_url':meta['redirect_target']}))
+        return raw,meta
     docs,failures=crawl(seed,scope,get)
     mode='live' if fetcher is fetch else 'contract_fixture'
     from .document_evidence import record,prune
@@ -239,8 +244,21 @@ def collect(store,job,*,fetcher=fetch):
                     store.claim(c,pid,'professional_email_candidate',{'email':item['email'],'origin':'published','association_reviewed':False,**({'published_on':published} if published else {})},snap,loc,object_id=company_id,status='pending')
                 if 'phone' in allowed and item['phone']:store.claim(c,pid,'professional_phone',{'value':item['phone'],'owner':'person','published':True,'association_reviewed':False},snap,loc,object_id=company_id,status='pending')
                 count+=1
+    for url,value in redirects:
+        with store.engine.begin() as c:
+            if c.dialect.name=='postgresql':c.execute(text('SELECT pg_advisory_xact_lock(726104018)'))
+            fenced(c,job)
+            if manifest_for(c,job,lock_policy=True)!=manifest or not in_scope(seed,scope,url):raise PermissionError('Source changed')
+            if check(c)!=(company_name,native_id,aliases):raise PermissionError('Corporate identity changed')
+            raw_receipt=json.dumps({'kind':'http_redirect_metadata','url':url,**value},sort_keys=True).encode()
+            sha=hashlib.sha256(raw_receipt).hexdigest()
+            snap=store.snapshot(c,manifest['source_id'],sha,1)
+            doc_id=record(c,job,company_id,snap,url,sha,'identity_only',None,'http_redirect_metadata',mode,1)
+            store.claim(c,company_id,'company_redirect_candidate',value,snap,document_locator(url,'HTTP Location response header; not followed'),status='pending')
+            receipts.append({'url':url,'sha256':sha,'snapshot_id':snap,'document_evidence_id':doc_id,'method':'http_redirect_metadata','observations':1})
+            company_count+=1
     # Result metadata is deliberately free of names/contact channels.
-    result={'candidates':count,'documents':len(receipts),'retrieved':len(docs),'duplicates':duplicates,'published_emails':published_emails,'company_observations':company_count,'document_failures':failures,'mode':mode,'document_receipts':receipts}
+    result={'candidates':count,'documents':len(receipts),'retrieved':len(docs)+len(redirects),'duplicates':duplicates,'published_emails':published_emails,'company_observations':company_count,'document_failures':failures,'mode':mode,'document_receipts':receipts}
     with store.engine.begin() as c:
         if manifest_for(c,job,lock_policy=True)!=manifest:raise PermissionError('Source changed')
         prune(c)

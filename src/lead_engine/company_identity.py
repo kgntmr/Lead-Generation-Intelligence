@@ -58,6 +58,9 @@ def identity_observations(raw,company_name,registration=None):
         if isinstance(o.get('url'),str):
             try:site=clean_url(o['url'])
             except (ValueError,PermissionError):pass
+        conflict_url=None
+        if site and canonical and any(urlsplit(x).hostname.removeprefix('www.')!=urlsplit(site).hostname.removeprefix('www.') for x in canonical):
+            conflict_url=site;site=None
         relations=[]
         for field,kind in [('parentOrganization','subsidiary_of'),('subOrganization','parent_of')]:
             vals=o.get(field,[]);vals=vals[:10] if isinstance(vals,list) else [vals]
@@ -70,7 +73,7 @@ def identity_observations(raw,company_name,registration=None):
         value={'identity_basis':'registration_and_name' if registration and number==registration else 'exact_name',
                'registered_name':company_name,'cro_registration':number,'aliases':aliases,
                'website_url':site,'website_domain':urlsplit(site).hostname.removeprefix('www.') if site else None,
-               'canonical_url':next(iter(canonical)) if len(canonical)==1 else None,'relationships':relations}
+               'canonical_url':next(iter(canonical)) if len(canonical)==1 else None,'website_conflict_candidate':conflict_url,'relationships':relations}
         out.append(('company_identity_observation',value,loc))
     return out[:10]
 
@@ -86,6 +89,7 @@ def validate_observation(value,company):
         if valid_domain(host)!=host or host!=value.get('website_domain'):raise ValueError('Website evidence mismatch')
     elif value.get('website_domain'):raise ValueError('Website URL evidence required')
     if value.get('canonical_url'):clean_url(value['canonical_url'])
+    if value.get('website_conflict_candidate'):clean_url(value['website_conflict_candidate'])
     aliases=value.get('aliases',[])
     if not isinstance(aliases,list) or len(aliases)>12 or any(not isinstance(x,str) or not 2<=len(x)<=200 or re.search(r'[\r\n<>@]',x) for x in aliases):raise ValueError('Invalid corporate aliases')
     rels=value.get('relationships',[])
@@ -109,7 +113,11 @@ def reviewed_observations(c,company_id):
     return out
 
 def reviewed_aliases(c,company_id):
-    return sorted({alias for v,_ in reviewed_observations(c,company_id) for alias in v['aliases']})
+    out=[]
+    for alias in sorted({alias for v,_ in reviewed_observations(c,company_id) if v['identity_basis']=='registration_and_name' for alias in v['aliases']}):
+        if c.execute(select(entities.c.id).where(entities.c.kind=='legal_entity',entities.c.id!=company_id,entities.c.name_key==legal_name(alias))).first():continue
+        out.append(alias)
+    return out
 
 def corporate_context(store,c,company_id):
     from .email_intelligence import evidence
