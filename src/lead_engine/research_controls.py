@@ -27,3 +27,14 @@ def projection_methods():
     projection={'pattern','generation','reverse','ranking','dns_cache'}
     mapping={'pattern_analysis':'pattern','candidate_generation':'generation','reverse_discovery':'reverse','evidence_ranking':'ranking','domain_validation':'dns_cache'}
     return projection-{v for k,v in mapping.items() if not active(k)}
+
+
+# Fixture DNS is private to the explicitly isolated replay process. Production
+# projections and caches never accept synthetic resolver receipts by default.
+_fixture_dns=ContextVar('kw_fixture_dns',default=False)
+def fixture_dns():return _fixture_dns.get()
+@contextmanager
+def allow_fixture_dns():
+    token=_fixture_dns.set(True)
+    try:yield
+    finally:_fixture_dns.reset(token)

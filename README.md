@@ -301,3 +301,29 @@ mailbox calls occur during replay. Domain-validation live ablation still
 requires a controlled live run; replay is not live acquisition accuracy.
 Source permissions, truth labels, and independently reviewed decisions must
 be supplied privately, never committed to the repository.
+
+
+#### Engineering completion extensions
+
+- Explicit dated corporate email-domain migrations create separate pending
+  predecessor/successor evidence; graph validity and published intervals
+  intersect. Company-wide retirement also blocks scoped reuse unless an
+  explicit later effective date restores the association.
+- Approved source collection supports HTML, PDF/OCR, UTF-8 text, explicit
+  CSV headers and bounded DOCX/PPTX Open XML text. No macro execution,
+  external entity resolution, or embedded objects. No arbitrary legacy
+  binary Office formats. All observations still require review.
+- Owner source registration may use --defer-prerequisites. This stores an
+  exact preapproval, not domain/identity ownership. The scheduler and
+  collector revalidate real evidence before every fetch. Review and source
+  authorization cannot be bypassed by autonomous scheduling.
+- Acquisition experiments execute the baseline, full and all nine ablation
+  variants independently. Optional dns_responses in the replay corpus use
+  mx/null_mx/nxdomain/blocked/timeout/implicit_a/no_route fixture responses
+  via the real DNS adapter. Fixture cache rows are not visible to production.
+- The advance command also supports --live with a separate corpus config
+  {"mode":"live_acquisition"}, KW_LIVE_ACQUISITION_EXPERIMENT_APPROVED=1
+  and KW_CONTACT_PROCESSING_APPROVED=1. Standard provider credentials,
+  budgets and source approvals still apply. Live and replay rounds cannot
+  be mixed; external cost remains unknown until provider billing is
+  independently reconciled. No live benchmarks are implied by fixture tests.

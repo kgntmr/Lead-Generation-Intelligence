@@ -4,7 +4,7 @@ Legacy string claims remain company-wide. Explicit region/unit observations
 are not inherited by unrelated subsidiaries or unknown-scope professionals.
 A retired domain is context, not a basis for a new address.
 """
-from datetime import date
+from datetime import date,datetime
 import json,re,unicodedata
 from sqlalchemy import select
 from .store import claims
@@ -51,7 +51,16 @@ def observations(store,c,company_id):
     out=[]
     for r in rows:
         if r['origin_status']=='inferred' or not claim_allowed(c,r):continue
-        try:v=parse(json.loads(r['value_json']))
+        try:
+            raw=json.loads(r['value_json'])
+            raw={'domain':raw} if isinstance(raw,str) else dict(raw)
+            # Canonical graph validity is also authoritative. Intersect the
+            # claim's validity with its published effective dates.
+            for k,choose in [('valid_from',max),('valid_to',min)]:
+                if r[k]:
+                    value=datetime.fromisoformat(r[k]).date().isoformat()
+                    raw[k]=choose(raw[k],value) if raw.get(k) else value
+            v=parse(raw)
         except (ValueError,TypeError):continue
         if v['temporal_status']=='current' and not usable(c,r):v['temporal_status']='stale'
         out.append({**v,'evidence':evidence(c,r)})
@@ -63,10 +72,11 @@ def eligible(records,target=None):
     Historical associations veto equally scoped current claims unless an
     explicitly later start date establishes a renewed association.
     """
+    target=scope(target) if target is not None else None
     result={}
     for r in records:
         if r['temporal_status']!='current' or (target is not None and not matches_scope(r,target)):continue
-        historical=[x for x in records if x['domain']==r['domain'] and x['temporal_status']=='historical' and all(x.get(k)==r.get(k) for k in ('region','business_unit'))]
+        historical=[x for x in records if x['domain']==r['domain'] and x['temporal_status']=='historical' and (matches_scope(x,r) if target is None else matches_scope(x,target))]
         if historical and any(not r.get('valid_from') or r['valid_from']<=x.get('valid_to','9999-12-31') for x in historical):continue
         result.setdefault(r['domain'],[]).append({**r['evidence'],'domain_scope':{k:r[k] for k in ('business_unit','region')},'valid_from':r.get('valid_from'),'valid_to':r.get('valid_to')})
     return result

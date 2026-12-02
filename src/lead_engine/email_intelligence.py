@@ -274,14 +274,15 @@ def locked(c):
         c.execute(text('SELECT pg_advisory_xact_lock(726104018)'))
         c.execute(text('SELECT pg_advisory_xact_lock(726104022)'))
 
-def refresh_request(store,request_id,*,dns_enabled=None):
+def refresh_request(store,request_id,*,dns_enabled=None,dns_resolver=None):
     """Finite production worker stage; cache actual DNS only and persist aggregate
     receipts. No provider calls; no inferred addresses or raw contact logs.
     """
     from .demand import requests,results,LeadRequest
     from .contact_queue import wakes
     start=time.monotonic()
-    from .research_controls import active
+    from .research_controls import active,fixture_dns
+    if dns_resolver is not None and not fixture_dns():raise PermissionError('Fixture DNS requires isolated replay context')
     if dns_enabled is None:dns_enabled=os.environ.get('KW_EMAIL_DNS_ENABLED')=='1'
     dns_enabled=dns_enabled and active('domain_validation')
     def active(c,lock=False):
@@ -307,7 +308,7 @@ def refresh_request(store,request_id,*,dns_enabled=None):
             batch=[d for d in missing[offset:offset+4][:20-offset] if d in still_allowed]
             if not batch:continue
             with ThreadPoolExecutor(max_workers=4) as pool:
-                answers=list(pool.map(lambda d:mail_routing.check_with_policy(d,enabled=True,supplementary=os.environ.get('KW_EMAIL_DNS_POLICY_SIGNALS')=='1'),batch))
+                answers=list(pool.map(lambda d:mail_routing.check_with_policy(d,enabled=True,resolver=dns_resolver,supplementary=os.environ.get('KW_EMAIL_DNS_POLICY_SIGNALS')=='1'),batch))
             checks.update(zip(batch,answers))
     counts=Counter()
     for cid in ids:

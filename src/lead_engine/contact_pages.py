@@ -18,6 +18,7 @@ from .contact_export import fixed_line,company_profile
 from .discovery_scope import crawl,validate_fields as validate_scope,family,in_scope,document_locator,reviewed_websites
 from .contact_documents import parse_visible,company_channels
 from .domain_context import label as scope_label
+from .public_document import kind as document_kind,blocks as document_blocks
 from . import research_controls
 
 def publication_date(raw):
@@ -99,6 +100,8 @@ def extract_domain_observations(raw,company_name,aliases=()):
     """
     from .enrichment import normalize_email,FREE_DOMAINS
     from .mail_routing import valid_domain
+    from .domain_migration import migration_observations
+    if document_kind(raw)!='html':return migration_observations(document_blocks(raw),company_name,aliases)
     soup=BeautifulSoup(raw,'html.parser');out=[];names={legal_name(x) for x in (company_name,*aliases)}
     for i,tag in enumerate(soup.select('script[type="application/ld+json"]')[:30]):
         try:doc=json.loads(tag.string or tag.get_text())
@@ -152,6 +155,10 @@ def extract_domain_observations(raw,company_name,aliases=()):
             local,dom=email.rsplit('@',1)
             if local in generic and dom not in FREE_DOMAINS and valid_domain(dom):
                 out.append(('mail_domain',dom,f'HTML company contact block {i+1}, generic inbox'))
+    for t in soup(['script','style','noscript','template','iframe','svg']):t.decompose()
+    for t in soup.select('[hidden],[aria-hidden="true"]'):t.decompose()
+    text_blocks=[(f'HTML migration paragraph {i+1}',p.get_text(' ',strip=True)) for i,p in enumerate(soup.select('p,li')[:800])]
+    out.extend(migration_observations(text_blocks,company_name,aliases))
     return list({(p,json.dumps(v,sort_keys=True),loc):(p,v,loc) for p,v,loc in out}.values())[:10]
 
 def collect(store,job,*,fetcher=fetch):
@@ -216,20 +223,20 @@ def collect(store,job,*,fetcher=fetch):
         try:
             title_ids=list(CONCEPTS) if 'pattern_examples' in allowed and {'role','email'}<=allowed else manifest['title_ids']
             args=(domain,company_name,title_ids,manifest['match_mode'],manifest['custom_titles'])
-            published=publication_date(raw) if research_controls.active('document_mining') else None
+            published=publication_date(raw) if research_controls.active('document_mining') and document_kind(raw)=='html' else None
             obs=[]
             if 'role' in allowed:
-                if not raw.startswith(b'%PDF-'):obs=parse_people(raw,*args,aliases=aliases)
+                if document_kind(raw)=='html':obs=parse_people(raw,*args,aliases=aliases)
                 visible=parse_visible(raw,*args,first_party=first_party,aliases=aliases) if research_controls.active('document_mining') else []
                 seen={(x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) for x in obs}
                 obs.extend(x for x in visible if (x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) not in seen)
             company_obs=[]
-            if allowed=={'mail_domain_discovery'} and not raw.startswith(b'%PDF-'):company_obs=extract_domain_observations(raw,company_name,aliases)
-            if allowed=={'company_identity_discovery'}:
+            if allowed=={'mail_domain_discovery'}:company_obs=extract_domain_observations(raw,company_name,aliases)
+            if allowed=={'company_identity_discovery'} and document_kind(raw)=='html':
                 from .company_identity import identity_observations
                 registration=native_id[4:] if native_id and native_id.startswith('CRO:') else None
                 company_obs=identity_observations(raw,company_name,registration)
-            if allowed&{'company_channel','company_profile'} and not raw.startswith(b'%PDF-'):
+            if allowed&{'company_channel','company_profile'} and document_kind(raw)=='html':
                 company_obs=parse_company(raw,domain,company_name)+company_channels(raw,domain,company_name,first_party)
         except (ValueError,TypeError,TimeoutError):
             failures+=1;continue
@@ -247,7 +254,7 @@ def collect(store,job,*,fetcher=fetch):
             if source['url']!=seed or source['origin_family']!=origin or not source['approved_local']:raise PermissionError('Source binding mismatch')
             snap=store.snapshot(c,sid,sha,len(obs)+len(company_obs))
             category='identity_only' if allowed=={'company_identity_discovery'} else 'first_party' if first_party else 'third_party'
-            method='pdf_ocr' if raw.startswith(b'%PDF-') and any('(OCR' in x['locator'] for x in obs) else 'pdf_text' if raw.startswith(b'%PDF-') else 'html_jsonld_visible'
+            method='pdf_ocr' if raw.startswith(b'%PDF-') and any('(OCR' in x['locator'] for x in obs) else 'pdf_text' if raw.startswith(b'%PDF-') else 'html_jsonld_visible' if document_kind(raw)=='html' else document_kind(raw)
             doc_id=record(c,job,company_id,snap,url,sha,category,published,method,mode,len(obs)+len(company_obs))
             receipts.append({'url':url,'sha256':sha,'snapshot_id':snap,'document_evidence_id':doc_id,'method':method,'observations':len(obs)+len(company_obs)})
             for pred,val,loc in company_obs:

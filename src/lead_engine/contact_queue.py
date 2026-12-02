@@ -31,7 +31,7 @@ host_quotas=Table('professional_host_quotas',m,
     Column('id',String(80),primary_key=True),Column('used',Integer,nullable=False))
 NEW_TABLES=(bindings,tasks,wakes,host_quotas)
 
-def register(store,manifest):
+def register(store,manifest,*,defer_prerequisites=False):
     required={'company_id','source_id','url','approved_by','licence','purpose','expires_at','allowed_fields','domain','permission_ref','version'}
     if set(manifest)-{'scope'}!=required:raise ValueError('Invalid professional approval fields')
     if manifest['purpose']!='professional business contact research' or not all(isinstance(manifest[k],str) and manifest[k].strip() for k in ('approved_by','licence','permission_ref','source_id')):raise PermissionError('Missing permission evidence')
@@ -49,12 +49,18 @@ def register(store,manifest):
         company=c.execute(select(entities).where(entities.c.id==manifest['company_id'],entities.c.kind=='legal_entity')).mappings().one()
         if store.blocked(c,company['id']):raise PermissionError('Company suppressed')
         websites=reviewed_websites(c,company['id'])
-        scope=validate_scope(manifest['url'],manifest.get('scope'),domain,websites,fields)
+        # An owner may pre-authorize an exact locator while its evidence
+        # prerequisite is still pending. This is permission, not identity.
+        # Both scheduler and collector revalidate actual reviewed ownership.
+        tentative=websites
+        if defer_prerequisites and fields!={'company_identity_discovery'} and (manifest.get('scope') is None or manifest['scope'].get('publisher_kind')=='first_party'):
+            tentative=websites|{u.hostname.removeprefix('www.')}
+        scope=validate_scope(manifest['url'],manifest.get('scope'),domain,tentative,fields)
         from .email_intelligence import domains as current_domains
         established=domain in current_domains(store,c,company['id'])
-        if 'mail_domain_discovery' in fields and (fields!={'mail_domain_discovery'} or domain not in websites or u.hostname not in {domain,'www.'+domain}):
+        if 'mail_domain_discovery' in fields and (fields!={'mail_domain_discovery'} or (domain not in websites and not defer_prerequisites) or u.hostname not in {domain,'www.'+domain}):
             raise PermissionError('Domain discovery requires a separately reviewed official website and isolated scope')
-        if not established and fields not in ({'mail_domain_discovery'},{'company_identity_discovery'}):raise PermissionError('Reviewed official mail domain required')
+        if not defer_prerequisites and not established and fields not in ({'mail_domain_discovery'},{'company_identity_discovery'}):raise PermissionError('Reviewed official mail domain required')
         sid=manifest['source_id']
         prior=c.execute(select(sources).where(sources.c.id==sid)).mappings().first()
         if prior and (prior['url']!=manifest['url'] or prior['origin_family']!=origin or not prior['approved_local']):raise PermissionError('Source binding mismatch')
@@ -119,7 +125,11 @@ def enqueue(store,request_id):
             websites,mail=readiness[p['company_id']]
             stage=policy_stage(p['allowed_fields'])
             if stage=='domain' and not research_controls.active('domain_resolution'):return False
-            return stage=='identity' or (stage=='domain' and p['domain'] in websites) or (stage=='contact' and p['domain'] in mail)
+            prerequisite=stage=='identity' or (stage=='domain' and p['domain'] in websites) or (stage=='contact' and p['domain'] in mail)
+            if not prerequisite:return False
+            try:validate_scope(p['url'],read_scope(c,p['policy_id']),p['domain'],websites,set(json.loads(p['allowed_fields'])))
+            except (ValueError,TypeError,PermissionError):return False
+            return True
         def quality(p):
             return c.execute(select(func.count()).select_from(claims.join(snapshots,claims.c.snapshot_id==snapshots.c.id)).where(snapshots.c.source_id==p['source_id'],claims.c.predicate=='works_at',claims.c.status=='accepted')).scalar_one()
         ranked=sorted((p for p in candidates if ready(p)),key=lambda p:({'identity':0,'domain':1,'contact':2}[policy_stage(p['allowed_fields'])],-quality(p),p['policy_id']))
@@ -189,7 +199,7 @@ def collect_job(store,job,fetcher):
             except PermissionError:return 'lease_lost'
         return outcome
 
-def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=None,searcher=None,reverse_approval=None,reverse_searcher=None):
+def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=None,searcher=None,reverse_approval=None,reverse_searcher=None,dns_resolver=None):
     from .contact_pages import collect
     from .acquisition import fetch
     if not 1<=max_jobs<=200:raise ValueError('Invalid finite execution budget')
@@ -227,7 +237,7 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=Non
         try:reverse_publisher_discovery.discover(store,request_id,reverse_approval,searcher=reverse_searcher)
         except PermissionError:pass  # cancellation/expired disclosure remains fail-closed
     if email_intelligence.enabled():
-        try:email_intelligence.refresh_request(store,request_id,dns_enabled=False if fetcher is not None else None)
+        try:email_intelligence.refresh_request(store,request_id,dns_enabled=(dns_resolver is not None) if fetcher is not None else None,dns_resolver=dns_resolver)
         except Exception as exc:
             # Do not log addresses or exception payloads; retain explicit stage failure.
             import logging
@@ -265,9 +275,9 @@ def main():
     from pathlib import Path
     from .store import Store
     p=argparse.ArgumentParser(description='Review a source or run a finite approved request')
-    g=p.add_mutually_exclusive_group(required=True);g.add_argument('--approve-source',type=Path);g.add_argument('--request');g.add_argument('--cancel')
+    g=p.add_mutually_exclusive_group(required=True);g.add_argument('--approve-source',type=Path);g.add_argument('--request');g.add_argument('--cancel');p.add_argument('--defer-prerequisites',action='store_true')
     a=p.parse_args();store=Store(create_schema=False)
-    if a.approve_source:print(register(store,json.loads(a.approve_source.read_text())))
+    if a.approve_source:print(register(store,json.loads(a.approve_source.read_text()),defer_prerequisites=a.defer_prerequisites))
     elif a.cancel:cancel(store,a.cancel)
     else:print(json.dumps(run_request(store,a.request)))
 if __name__=='__main__':main()

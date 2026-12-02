@@ -99,11 +99,13 @@ def cached(c,domain):
     row=c.execute(select(cache).where(cache.c.domain==domain,cache.c.expires_at>utcnow())).mappings().first()
     if not row:return None
     v=json.loads(row['result_json'])
-    if v.get('mode')!='live' or v.get('status') not in STATES:return None
+    from .research_controls import fixture_dns
+    if (v.get('mode')!='live' and not (v.get('mode')=='fixture' and fixture_dns())) or v.get('status') not in STATES:return None
     return v
 
 def save(c,domain,result):
-    if result['mode']!='live':return
+    from .research_controls import fixture_dns
+    if result['mode']!='live' and not (result['mode']=='fixture' and fixture_dns()):return
     builder=None
     if c.dialect.name=='postgresql':
         from sqlalchemy.dialects.postgresql import insert as builder

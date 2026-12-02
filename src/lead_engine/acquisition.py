@@ -67,7 +67,7 @@ class PinnedHTTPS(http.client.HTTPSConnection):
 
 def fetch(p,runtime,*,resolver=socket.getaddrinfo,connection=PinnedHTTPS):
     validate_policy(p,runtime);u=checked_url(p['url']);ip=public_ips(u.hostname,resolver)[0]
-    h={'User-Agent':'KomodoWorks-Research/0.2 (approved source polling)','Accept-Encoding':'identity','Accept':'application/json, application/xml, text/html, text/xml, application/pdf'}
+    h={'User-Agent':'KomodoWorks-Research/0.2 (approved source polling)','Accept-Encoding':'identity','Accept':'application/json, application/xml, text/html, text/xml, application/pdf, text/plain, text/csv, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.openxmlformats-officedocument.presentationml.presentation'}
     if p.get('etag'):h['If-None-Match']=p['etag']
     if p.get('modified'):h['If-Modified-Since']=p['modified']
     client=connection(u.hostname,ip)

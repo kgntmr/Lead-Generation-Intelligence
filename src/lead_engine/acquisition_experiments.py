@@ -17,7 +17,8 @@ from .production_store import source_policies,jobs
 from .contact_benchmark import read_json,write_private,sha
 from .email_intelligence import project
 from .contact_export import project_company
-from .research_controls import METHODS,experiment_without
+from .research_controls import METHODS,experiment_without,allow_fixture_dns
+from contextlib import nullcontext
 from .titles import CONCEPTS
 from .discovery_scope import clean_url
 from .email_patterns import person_token
@@ -81,7 +82,7 @@ def initialize(root,manifest,cold_seed,*,warm_seed=None,exclude=None):
 
 def replay_fetcher(corpus_path):
     p=Path(corpus_path);obj=read_json(p)
-    if set(obj)-{'search_responses','search_approval','reverse_approval'}!={'documents'} or not isinstance(obj['documents'],list) or len(obj['documents'])>2000:raise ValueError('Invalid replay corpus')
+    if set(obj)-{'search_responses','search_approval','reverse_approval','dns_responses'}!={'documents'} or not isinstance(obj['documents'],list) or len(obj['documents'])>2000:raise ValueError('Invalid replay corpus')
     documents={}
     for d in obj['documents']:
         if set(d)!={'url','file','sha256'}:raise ValueError('Replay document contract')
@@ -109,7 +110,21 @@ def replay_fetcher(corpus_path):
     if obj.get('reverse_approval'):
         r=obj['reverse_approval']
         reverse=ReverseApproval(Approval(**r['search']),r['permission_ref'],r['max_per_wake']).validate()
-    return fetch,search,reverse,searcher
+    dns_data=obj.get('dns_responses',{})
+    from .mail_routing import valid_domain
+    if not isinstance(dns_data,dict) or len(dns_data)>500 or any(valid_domain(d)!=d or v not in {'mx','null_mx','nxdomain','blocked','timeout','implicit_a','no_route'} for d,v in dns_data.items()):raise ValueError('Invalid fixture DNS response')
+    class FixtureResolver:
+        def resolve(self,domain,rr):
+            from types import SimpleNamespace
+            import dns.resolver,dns.exception
+            status=dns_data.get(domain)
+            if status=='nxdomain':raise dns.resolver.NXDOMAIN()
+            if status=='blocked' or status is None:raise PermissionError('No permitted frozen DNS receipt')
+            if status=='timeout':raise dns.exception.Timeout()
+            if rr=='MX' and status in {'mx','null_mx'}:return [SimpleNamespace(exchange='mx.'+domain+'.' if status=='mx' else '.')]
+            if rr=='A' and status=='implicit_a':return [SimpleNamespace(address='192.0.2.1')]
+            raise dns.resolver.NoAnswer()
+    return fetch,search,reverse,searcher,FixtureResolver() if dns_data else None
 
 def open_variant(root,mode,variant):
     if mode not in {'cold','warm'} or variant not in VARIANTS:raise ValueError('Invalid experiment variant')
@@ -125,20 +140,33 @@ def request_ids(store,manifest,variant,mode):
         request_wake(store,ACTOR,rid);out[r['id']]=(rid,body)
     return out
 
-def advance(root,mode,variant,corpus_path,approvals,review_ids=()):
+def advance(root,mode,variant,corpus_path,approvals,review_ids=(),*,live=False):
     manifest=read_json(Path(root)/'manifest.json');validate_manifest(manifest)
     folder,store=open_variant(root,mode,variant)
     if (folder/'predictions.json').exists():raise PermissionError('Frozen experiment cannot be advanced')
     rounds=sorted(folder.glob('round-*.json'))
     if len(rounds)>=manifest['max_rounds']:raise PermissionError('Round budget exhausted')
+    if live and os.environ.get('KW_LIVE_ACQUISITION_EXPERIMENT_APPROVED')!='1':raise PermissionError('Explicit live experiment approval required')
+    execution_mode='live_acquisition' if live else 'source_replay'
     corpus_digest=sha(corpus_path)
     if rounds and read_json(rounds[0])['corpus_sha256']!=corpus_digest:raise PermissionError('Corpus changed between rounds')
-    fetcher,search,reverse,searcher=replay_fetcher(corpus_path)
+    if rounds and read_json(rounds[0])['mode']!=execution_mode:raise PermissionError('Cannot mix live and replay rounds')
+    if live:
+        # No fallback to replay and no live provider call without the normal
+        # source policy, search budget, processing approval and credentials.
+        if os.environ.get('KW_CONTACT_PROCESSING_APPROVED')!='1':raise PermissionError('Professional data processing approval required')
+        config=read_json(corpus_path)
+        if config!={'mode':'live_acquisition'}:raise ValueError('Live manifest must not contain replay evidence')
+        from .publisher_discovery import Approval
+        from .reverse_publisher_discovery import ReverseApproval
+        search=Approval.from_env();reverse=ReverseApproval.from_env()
+        fetcher=searcher=dns_resolver=None
+    else:fetcher,search,reverse,searcher,dns_resolver=replay_fetcher(corpus_path)
     company_ids={x['company_id'] for x in manifest['items']}
     approvals_digest=hashlib.sha256(json.dumps(approvals,sort_keys=True).encode()).hexdigest()
     if rounds and read_json(rounds[0])['approvals_sha256']!=approvals_digest:raise PermissionError('Approval plan changed between rounds')
     started=time.monotonic();registered=0;deferred=0;reviewed=0
-    with experiment_without(VARIANTS[variant]):
+    with experiment_without(VARIANTS[variant]), (nullcontext() if live else allow_fixture_dns()):
         # A human reviewer may accept only pending evidence already produced
         # inside this variant; a hidden answer list is not an allowed input.
         for ident in review_ids:
@@ -151,12 +179,12 @@ def advance(root,mode,variant,corpus_path,approvals,review_ids=()):
             with store.engine.connect() as c:
                 prior=c.execute(select(source_policies.c.id).where(source_policies.c.source_id==approval['source_id'],source_policies.c.version==approval['version'])).first()
             if prior:continue
-            try:register(store,approval);registered+=1
+            try:register(store,approval,defer_prerequisites=True);registered+=1
             except PermissionError:deferred+=1
         reqs=request_ids(store,manifest,variant,mode);summary={}
         for ident,(rid,body) in reqs.items():
-            summary[ident]=run_request(store,rid,fetcher=fetcher,max_jobs=manifest['max_jobs_per_wake'],search_approval=search,searcher=searcher,reverse_approval=reverse,reverse_searcher=searcher)
-    receipt={'round':len(rounds)+1,'corpus_sha256':corpus_digest,'approvals_sha256':approvals_digest,'registered_sources':registered,'deferred_sources':deferred,'reviewed_claims':reviewed,'elapsed_seconds':round(time.monotonic()-started,6),'external_cost_cents':0,'mode':'source_replay','requests':summary}
+            summary[ident]=run_request(store,rid,fetcher=fetcher,max_jobs=manifest['max_jobs_per_wake'],search_approval=search,searcher=searcher,reverse_approval=reverse,reverse_searcher=searcher,dns_resolver=dns_resolver)
+    receipt={'round':len(rounds)+1,'corpus_sha256':corpus_digest,'approvals_sha256':approvals_digest,'registered_sources':registered,'deferred_sources':deferred,'reviewed_claims':reviewed,'elapsed_seconds':round(time.monotonic()-started,6),'external_cost_cents':None if live else 0,'mode':execution_mode,'requests':summary}
     write_private(folder/('round-%02d.json'%receipt['round']),receipt)
     store.engine.dispose()
     return receipt
@@ -183,7 +211,10 @@ def freeze(root,mode,variant):
                     matched=[x for x in p['people'] if person_token(x['professional_name'])==person_token(r['professional_name'])]
                     if len(matched)==1:candidates=matched[0]['ranked_candidates']
                 rows.append({'id':r['id'],'ranked_candidates':candidates,'research_state':st['state'],'projection_seconds':round(time.monotonic()-start,6)})
-    out={'cohort':manifest['cohort'],'mode':'source_replay','start_condition':mode,'experiment':variant,'disabled_methods':sorted(VARIANTS[variant]),'input_sha256':sha(Path(root)/'manifest.json'),'items':rows,'round_receipts':[{'file':p.name,'sha256':sha(p)} for p in sorted(folder.glob('round-*.json'))]}
+    mode_receipts=[read_json(p) for p in sorted(folder.glob('round-*.json'))]
+    execution_mode=mode_receipts[0]['mode']
+    if any(r['mode']!=execution_mode for r in mode_receipts):raise ValueError('Mixed experiment modes')
+    out={'cohort':manifest['cohort'],'mode':execution_mode,'start_condition':mode,'experiment':variant,'disabled_methods':sorted(VARIANTS[variant]),'input_sha256':sha(Path(root)/'manifest.json'),'items':rows,'round_receipts':[{'file':p.name,'sha256':sha(p)} for p in sorted(folder.glob('round-*.json'))]}
     write_private(folder/'predictions.json',out);write_private(folder/'freeze.json',{'predictions_sha256':sha(folder/'predictions.json')})
     store.engine.dispose();return out
 
@@ -192,12 +223,12 @@ def main():
     p=argparse.ArgumentParser(description='Private isolated acquisition-stage source-replay experiment')
     sub=p.add_subparsers(dest='command',required=True)
     i=sub.add_parser('init');i.add_argument('root');i.add_argument('manifest');i.add_argument('cold_seed');i.add_argument('--warm-seed');i.add_argument('--exclude')
-    a=sub.add_parser('advance');a.add_argument('root');a.add_argument('mode');a.add_argument('variant');a.add_argument('corpus');a.add_argument('approvals');a.add_argument('--review-ids')
+    a=sub.add_parser('advance');a.add_argument('root');a.add_argument('mode');a.add_argument('variant');a.add_argument('corpus');a.add_argument('approvals');a.add_argument('--review-ids');a.add_argument('--live',action='store_true')
     f=sub.add_parser('freeze');f.add_argument('root');f.add_argument('mode');f.add_argument('variant')
     args=p.parse_args()
     if args.command=='init':initialize(args.root,read_json(args.manifest),args.cold_seed,warm_seed=args.warm_seed,exclude=read_json(args.exclude) if args.exclude else None)
     elif args.command=='advance':
-        r=advance(args.root,args.mode,args.variant,args.corpus,read_json(args.approvals),read_json(args.review_ids) if args.review_ids else [])
+        r=advance(args.root,args.mode,args.variant,args.corpus,read_json(args.approvals),read_json(args.review_ids) if args.review_ids else [],live=args.live)
         print(json.dumps({k:v for k,v in r.items() if k!='requests'}))
     else:
         r=freeze(args.root,args.mode,args.variant);print(json.dumps({'mode':r['mode'],'targets':len(r['items']),'experiment':r['experiment']}))

@@ -92,7 +92,7 @@ def test_replay_isolation_and_real_document_ablation(tmp_path):
     for i,(url,data) in enumerate(pages.items()):
         p=tmp_path/('doc'+str(i)+'.html');p.write_bytes(data)
         docs.append({'url':url,'file':p.name,'sha256':hashlib.sha256(data).hexdigest()})
-    corpus=tmp_path/'corpus.json';corpus.write_text(json.dumps({'documents':docs}))
+    corpus=tmp_path/'corpus.json';corpus.write_text(json.dumps({'documents':docs,'dns_responses':{'example.org':'mx'}}))
     approvals=[approval(cid,'acq-identity','https://example.org/about','example.org',['company_identity_discovery']),
         approval(cid,'acq-domain','https://example.org/contact','example.org',['mail_domain_discovery']),
         approval(cid,'acq-contact','https://example.org/team','example.org',['role','email'])]
@@ -100,15 +100,72 @@ def test_replay_isolation_and_real_document_ablation(tmp_path):
         _,s=open_variant(root,'cold',variant)
         with s.engine.connect() as c:ids=c.execute(select(claims.c.id).where(claims.c.predicate==pred,claims.c.status=='pending')).scalars().all()
         s.engine.dispose();return ids
-    for v in ('full','without_document_mining'):
+    for v in VARIANTS:
         advance(root,'cold',v,corpus,approvals)
         advance(root,'cold',v,corpus,approvals,pending(v,'company_identity_observation'))
         advance(root,'cold',v,corpus,approvals,pending(v,'mail_domain'))
         advance(root,'cold',v,corpus,approvals,pending(v,'works_at')+pending(v,'professional_email_candidate'))
         out=freeze(root,'cold',v)
-        assert bool(out['items'][0]['ranked_candidates'])==(v=='full')
+        assert bool(out['items'][0]['ranked_candidates'])==(v not in {'without_document_mining','without_domain_resolution'})
+        if v=='full':assert out['items'][0]['ranked_candidates'][0]['domain_validation']['mode']=='fixture'
+        if v=='without_domain_validation':assert out['items'][0]['ranked_candidates'][0]['domain_validation']['status']=='NOT_CHECKED'
         assert out['mode']=='source_replay'
     assert active('document_mining')
     with experiment_without({'document_mining'}):assert not active('document_mining')
     assert active('document_mining')
     with pytest.raises(ValueError):initialize(tmp_path/'contaminated',spec,root/'cold_full'/'graph.db')
+
+
+def test_public_document_formats_and_migration():
+    import io,zipfile
+    from xml.sax.saxutils import escape
+    from lead_engine.public_document import W,A,P,office_blocks
+    company='Synthetic Industrial Foods Ltd'
+    narrative='Alice Example is CFO of '+company+'. Email: alice@example.org.'
+    def package(path,xml):
+        b=io.BytesIO()
+        with zipfile.ZipFile(b,'w') as z:
+            z.writestr('[Content_Types].xml','<Types/>')
+            z.writestr(path,xml)
+        return b.getvalue()
+    doc=package('word/document.xml',f'<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>{escape(narrative)}</w:t></w:r></w:p></w:body></w:document>')
+    slides=package('ppt/slides/slide1.xml',f'<p:sld xmlns:p="{P}" xmlns:a="{A}"><p:cSld><p:spTree><p:sp><a:p><a:r><a:t>{escape(narrative)}</a:t></a:r></a:p></p:sp></p:spTree></p:cSld></p:sld>')
+    csv=('name,title,company,work_email,business_unit,region\nAlice Example,CFO,'+company+',alice@example.org,Finance,IE\n').encode()
+    for raw in (doc,slides,csv,narrative.encode()):
+        rows=parse_visible(raw,'example.org',company,['finance.cfo'])
+        assert len(rows)==1 and rows[0]['email']=='alice@example.org'
+    malicious=package('word/document.xml','<!DOCTYPE x [<!ENTITY x "bad">]><x>&x;</x>')
+    with pytest.raises(ValueError):office_blocks(malicious)
+    migration=company+' has changed its email domain from old.example.org to new.example.org effective 2024-01-01.'
+    obs=extract_domain_observations(migration.encode(),company)
+    assert len(obs)==2 and parse(obs[0][1])['temporal_status']=='historical'
+    assert obs[1][1]['valid_from']=='2024-01-01'
+    assert not extract_domain_observations(migration.replace(company,'Another Ltd').encode(),company)
+
+def test_deferred_source_does_not_run_before_review(prod_store,seeded):
+    store=prod_store;cid,rid,_,body=fixture(store,seeded)
+    source=approval(cid,'deferred-contact','https://unreviewed.example.net/team','regional.example.net',['role','email'])
+    with pytest.raises(PermissionError):register(store,source)
+    register(store,source,defer_prerequisites=True)
+    fetched=[]
+    def fetch(p,_):
+        fetched.append(p['url'])
+        return b'<html>No records</html>',{}
+    run_request(store,rid,fetcher=fetch)
+    assert source['url'] not in fetched
+    with store.engine.begin() as c:
+        store.claim(c,cid,'mail_domain','regional.example.net',seeded['snap'],'reviewed mail domain',status='accepted')
+    run_request(store,rid,fetcher=fetch)
+    assert source['url'] not in fetched # publisher identity still missing
+    with store.engine.begin() as c:
+        store.claim(c,cid,'website_domain','unreviewed.example.net',seeded['snap'],'reviewed official website',status='accepted')
+    run_request(store,rid,fetcher=fetch)
+    assert fetched.count(source['url'])==1
+
+def test_global_retirement_blocks_scoped_current():
+    rows=[domain({'domain':'example.org','valid_to':'2024-01-01'},'old'),
+          domain({'domain':'example.org','region':'IE'},'regional')]
+    assert not eligible(rows,{'region':'IE'})
+    assert not eligible(rows)
+    rows.append(domain({'domain':'example.org','region':'IE','valid_from':'2024-02-01'},'renewed'))
+    assert 'example.org' in eligible(rows,{'region':'IE'})

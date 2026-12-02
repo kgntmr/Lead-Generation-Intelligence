@@ -86,8 +86,19 @@ def parse_text_records(blocks,domain,company,target_ids,mode,custom,aliases=()):
     return out
 
 def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),first_party=False,aliases=()):
-    if raw.startswith(b'%PDF-'):
-        return parse_text_records(pdf_blocks(raw),domain,company,target_ids,mode,custom,aliases)
+    from .public_document import kind,blocks,csv_records
+    if kind(raw)!='html':
+        data=blocks(raw)
+        out=parse_text_records(data,domain,company,target_ids,mode,custom,aliases)
+        if kind(raw)=='text':
+            for i,r in csv_records(data[0][1]):
+                if not matched(r['name'],r['title'],r['company'],company,target_ids,mode,custom,False,aliases):continue
+                links=['mailto:'+r['work_email']] if r.get('work_email') and business_email(r['work_email'],domain) else []
+                obs=item(r['name'],r['title'],'',links,domain,f'CSV row {i}')
+                obs.update(business_unit=scope_label(r.get('business_unit')),region=scope_label(r.get('region')))
+                out.append(obs)
+                if len(out)>=20:break
+        return out[:20]
     soup=BeautifulSoup(raw,'html.parser')
     for t in soup(['script','style','noscript','template','iframe','svg']):t.decompose()
     for t in soup.select('[hidden],[aria-hidden="true"]'):t.decompose()
@@ -124,7 +135,8 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
         employer=next(iter(employers)) if employers else None
         add(next(iter(names)),next(iter(roles)),employer,card,f'HTML professional card {i+1}',leadership)
     # Explicit name | title | employer records in ordinary body text.
-    for i,p in enumerate(soup.select('p,li')[:800]):
+    for i,p in enumerate(soup.select('p,li,div,blockquote,dd')[:800]):
+        if p.name in {'div','blockquote','dd'} and p.find(['p','li','div','blockquote','dd','article','table']):continue
         fields=[clean(x) for x in DELIMITER.split(p.get_text(' ',strip=True))]
         if len(fields)==3:add(*fields,p,f'HTML text record {i+1}')
         if len(out)>=20:break

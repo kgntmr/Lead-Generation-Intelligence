@@ -14,7 +14,7 @@ scopes=Table('professional_discovery_scopes',m,
     Column('scope_json',Text,nullable=False))
 USER_AGENT='KomodoWorks-Research'
 BLOCKED_SEGMENTS={'login','signin','sign-in','account','accounts','auth','oauth','private','admin','wp-admin','checkout','cart','search','api','user','users','members','register'}
-RELEVANT=re.compile(r'leadership|management|executive|director|team|about|appointment|annual|report|news|media|contact|company|sitemap|\.pdf$',re.I)
+RELEVANT=re.compile(r'leadership|management|executive|director|team|about|appointment|annual|report|news|media|contact|company|sitemap|\.(?:pdf|docx|pptx|csv|txt)$',re.I)
 
 def clean_url(value):
     p=checked_url(value)
@@ -86,7 +86,8 @@ def split_locator(locator):
 def permitted_links(raw,seed,scope,base):
     """Read only visible hyperlink and sitemap references; no browser execution."""
     from bs4 import BeautifulSoup
-    if len(raw)>MAX_BYTES or raw.startswith(b'%PDF-'):return []
+    from .public_document import kind
+    if len(raw)>MAX_BYTES or kind(raw)!='html':return []
     soup=BeautifulSoup(raw,'html.parser')
     links=[]
     for a in soup.select('a[href]')[:1500]:

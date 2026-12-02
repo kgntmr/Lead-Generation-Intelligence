@@ -43,7 +43,7 @@ def evaluate(predictions,truth):
             totals['evidence_complete']+=bool(top.get('domain_evidence') and (top.get('evidence') or top.get('pattern_evidence_ids')))
             totals['dns_completed']+=top.get('domain_validation',{}).get('mode')=='live' and top['domain_validation']['status'] in {'MAIL_ROUTING_PRESENT','NO_MAIL_SERVICE','DOMAIN_NOT_FOUND'}
             assessment=top.get('mailbox_assessment') or {}
-            totals['independent_mailbox_positive']+=bool(predictions.get('mode') not in {'fixture','contract','synthetic'} and is_observed and top.get('mailbox_verification')=='deliverable' and assessment.get('contact_mailbox_provider') and assessment.get('contact_mailbox_checked_at') and assessment.get('contact_email_catch_all')=='no')
+            totals['independent_mailbox_positive']+=bool(predictions.get('mode') not in {'fixture','contract','synthetic','source_replay'} and is_observed and top.get('mailbox_verification')=='deliverable' and assessment.get('contact_mailbox_provider') and assessment.get('contact_mailbox_checked_at') and assessment.get('contact_email_catch_all')=='no')
             if correct is not None:
                 totals['evaluable_top1']+=1;totals['evaluable_returned']+=1;totals['top1_correct']+=correct
                 if is_inferred:totals['inference_evaluable']+=1;totals['inference_correct']+=correct

@@ -24,7 +24,12 @@ def accept(store,claim_id,reviewer):
         v=json.loads(r['value_json'])
         if isinstance(v,dict) and v.get('published_on'):
             from datetime import date
-            if not 0<=(date.today()-date.fromisoformat(v['published_on'])).days<=365:raise PermissionError('Historical publication requires fresh role evidence')
+            age=(date.today()-date.fromisoformat(v['published_on'])).days
+            historical_domain=False
+            if r['predicate']=='mail_domain':
+                from .domain_context import parse
+                historical_domain=parse(v)['temporal_status']=='historical'
+            if age<0 or (age>365 and not historical_domain):raise PermissionError('Historical publication requires fresh role evidence')
         if r['predicate'] in COMPANY_ALLOWED:
             if r['object_id'] is not None:raise PermissionError('Invalid company association')
             if r['predicate']=='company_redirect_candidate':
