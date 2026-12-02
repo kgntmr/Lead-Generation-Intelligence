@@ -6,7 +6,7 @@ not merged across publishers. Existing source fetcher provides DNS/TLS pinning.
 from datetime import datetime,timezone
 from urllib.parse import urlsplit
 from pathlib import Path
-import hashlib,json,re
+import hashlib,json,re,subprocess
 from bs4 import BeautifulSoup
 from sqlalchemy import select
 from .store import Store,entities,claims,key,legal_name
@@ -15,6 +15,8 @@ from .professional import fresh
 from .titles import linkedin_reference,match_title
 from .enrichment import named_email
 from .contact_export import fixed_line,company_profile
+from .discovery_scope import crawl,validate as validate_scope,family,in_scope,document_locator
+from .contact_documents import parse_visible,company_channels
 
 def parse_people(raw,domain,company_name,target_ids,mode='equivalent',custom=()):
     """Bounded JSON-LD Person extraction, explicit employer only; candidates."""
@@ -78,22 +80,22 @@ def parse_company(raw,domain,company_name):
     return out[:20]
 
 def collect(store,job,*,fetcher=fetch):
-    """Operator-approved exact first-party URL, single finite call; no idle worker."""
+    """Research one approved publisher scope; persist exact document provenance."""
     from .contact_queue import manifest_for,reserve_host
     from .production_store import reserve_fetch,fenced,finish
+    from sqlalchemy import text
     with store.engine.begin() as c:
         fenced(c,job);manifest=manifest_for(c,job,lock_policy=True)
-        reserve_fetch(c,job,200);reserve_host(c,manifest['domain'])
-    required={'company_id','source_id','url','approved_by','licence','purpose','expires_at','allowed_fields','domain','title_ids','match_mode','custom_titles'}
+    required={'company_id','source_id','url','approved_by','licence','purpose','expires_at','allowed_fields','domain','title_ids','match_mode','custom_titles','scope'}
     if set(manifest)!=required:raise ValueError('Invalid source manifest')
     if manifest['purpose']!='professional business contact research' or not manifest['approved_by'] or not manifest['licence']:raise PermissionError('Missing source permission')
     exp=datetime.fromisoformat(manifest['expires_at'])
     if exp.tzinfo is None or exp<=datetime.now(timezone.utc):raise PermissionError('Expired approval')
     allowed=set(manifest['allowed_fields'])
     if not allowed or not allowed<={'role','profile','email','phone','company_channel','company_profile'}:raise PermissionError('Invalid field approval')
-    u=checked_url(manifest['url']);domain=manifest['domain'].lower()
-    if u.hostname not in {domain,'www.'+domain} or domain.endswith('linkedin.com'):raise PermissionError('First-party domain only')
-    company_id=manifest['company_id']
+    domain=manifest['domain'].lower();seed=manifest['url'];scope=validate_scope(seed,manifest['scope'],domain)
+    origin=family(seed);company_id=manifest['company_id']
+    first_party=scope is None or scope['publisher_kind']=='first_party'
     def check(c):
         if store.blocked(c,company_id) or exp<=datetime.now(timezone.utc):raise PermissionError('Suppressed or expired')
         company=c.execute(select(entities).where(entities.c.id==company_id,entities.c.kind=='legal_entity')).mappings().one()
@@ -102,47 +104,69 @@ def collect(store,job,*,fetcher=fetch):
         return company['label']
     with store.engine.begin() as c:
         fenced(c,job)
-        if manifest_for(c,job)!=manifest:raise PermissionError('Source changed')
         company_name=check(c)
-    # The existing transport only permits exact URLs and bounded content.
-    policy={'enabled':True,'expires_at':exp,'adapter':'company_page','approved_by':manifest['approved_by'],'licence':manifest['licence'],'purpose':manifest['purpose'],'allowed_fields':'["company_name"]','interval_seconds':3600,'url':manifest['url']}
-    raw,_=fetcher(policy,RuntimePolicy(live=True))
-    mode='live' if fetcher is fetch else 'contract_fixture'
-    if raw is None:
+    def get(url):
+        # /robots.txt is the sole non-content control document, on the same host.
+        robots='https://'+checked_url(seed).hostname+'/robots.txt'
+        if not in_scope(seed,scope,url) and not (scope is not None and url==robots):raise PermissionError('URL outside approval')
         with store.engine.begin() as c:
+            fenced(c,job)
             if manifest_for(c,job,lock_policy=True)!=manifest:raise PermissionError('Source changed')
-            finish(c,job,'completed',result=json.dumps({'candidates':0,'receipt':'unchanged','mode':mode}))
-        return {'candidates':0,'receipt':'unchanged','mode':mode}
-    observations=parse_people(raw,domain,company_name,manifest['title_ids'],manifest['match_mode'],manifest['custom_titles']) if 'role' in allowed else []
-    company_observations=parse_company(raw,domain,company_name) if allowed&{'company_channel','company_profile'} else []
-    sha=hashlib.sha256(raw).hexdigest()
+            check(c)
+            reserve_fetch(c,job,200,resource=url);reserve_host(c,origin)
+        policy={'enabled':True,'expires_at':exp,'adapter':'company_page','approved_by':manifest['approved_by'],'licence':manifest['licence'],'purpose':manifest['purpose'],'allowed_fields':'["company_name"]','interval_seconds':3600,'url':url}
+        return fetcher(policy,RuntimePolicy(live=True))
+    docs,failures=crawl(seed,scope,get)
+    mode='live' if fetcher is fetch else 'contract_fixture'
+    count=0;receipts=[]
+    for url,raw in docs:
+        try:
+            args=(domain,company_name,manifest['title_ids'],manifest['match_mode'],manifest['custom_titles'])
+            obs=[]
+            if 'role' in allowed:
+                if not raw.startswith(b'%PDF-'):obs=parse_people(raw,*args)
+                visible=parse_visible(raw,*args,first_party=first_party)
+                seen={(x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) for x in obs}
+                obs.extend(x for x in visible if (x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) not in seen)
+            company_obs=[]
+            if allowed&{'company_channel','company_profile'} and not raw.startswith(b'%PDF-'):
+                company_obs=parse_company(raw,domain,company_name)+company_channels(raw,domain,company_name,first_party)
+        except (ValueError,TypeError,TimeoutError):
+            failures+=1;continue
+        except subprocess.TimeoutExpired:
+            failures+=1;continue
+        sha=hashlib.sha256(raw).hexdigest()
+        with store.engine.begin() as c:
+            if c.dialect.name=='postgresql':c.execute(text('SELECT pg_advisory_xact_lock(726104018)'))
+            fenced(c,job)
+            if manifest_for(c,job,lock_policy=True)!=manifest or not in_scope(seed,scope,url):raise PermissionError('Source changed')
+            check(c)
+            sid=manifest['source_id']
+            from .store import sources
+            source=c.execute(select(sources).where(sources.c.id==sid)).mappings().one()
+            if source['url']!=seed or source['origin_family']!=origin or not source['approved_local']:raise PermissionError('Source binding mismatch')
+            snap=store.snapshot(c,sid,sha,len(obs));receipts.append({'url':url,'sha256':sha,'snapshot_id':snap})
+            for pred,val,loc in company_obs:
+                if (pred=='business_channel' and 'company_channel' in allowed) or (pred=='company_profile' and 'company_profile' in allowed):
+                    store.claim(c,company_id,pred,val,snap,document_locator(url,loc),status='pending')
+            for item in obs[:40]:
+                native=sid+':'+key('candidate',[company_id,item['name'].casefold(),item['title'].casefold()])
+                # Check the deterministic ID before attempting an INSERT (RLS
+                # intentionally hides suppressed identities).
+                if store.blocked(c,key('person',native),company_id):continue
+                pid=store.entity(c,'person',native,item['name'])
+                role={'title':item['title']}
+                for k in ('first_name','last_name'):
+                    if item[k]:role[k]=item[k]
+                loc=document_locator(url,item['locator'])
+                store.claim(c,pid,'works_at',role,snap,loc,object_id=company_id,status='pending')
+                if 'profile' in allowed and item['linkedin']:store.claim(c,pid,'professional_profile',{'url':item['linkedin'],'identity_reviewed':False},snap,loc,object_id=company_id,status='pending')
+                if 'email' in allowed and item['email']:store.claim(c,pid,'professional_email_candidate',{'email':item['email'],'origin':'published','association_reviewed':False},snap,loc,object_id=company_id,status='pending')
+                if 'phone' in allowed and item['phone']:store.claim(c,pid,'professional_phone',{'value':item['phone'],'owner':'person','published':True,'association_reviewed':False},snap,loc,object_id=company_id,status='pending')
+                count+=1
+    # Result metadata is deliberately free of names/contact channels.
+    result={'candidates':count,'documents':len(receipts),'document_failures':failures,'mode':mode,'document_receipts':receipts}
     with store.engine.begin() as c:
-        if c.dialect.name=='postgresql':
-            from sqlalchemy import text
-            c.execute(text('SELECT pg_advisory_xact_lock(726104018)'))
-        fenced(c,job)
         if manifest_for(c,job,lock_policy=True)!=manifest:raise PermissionError('Source changed')
-        check(c)
-        sid=manifest['source_id']
-        from .store import sources
-        source=c.execute(select(sources).where(sources.c.id==sid)).mappings().one()
-        if source['url']!=manifest['url'] or source['origin_family']!=domain or not source['approved_local']:raise PermissionError('Source binding mismatch')
-        snap=store.snapshot(c,sid,sha,len(observations))
-        count=0
-        for pred,val,loc in company_observations:
-            if (pred=='business_channel' and 'company_channel' in allowed) or (pred=='company_profile' and 'company_profile' in allowed):
-                store.claim(c,company_id,pred,val,snap,loc,status='pending')
-        for item in observations:
-            pid=store.entity(c,'person',sid+':'+key('candidate',[company_id,item['name'].casefold(),item['title'].casefold()]),item['name'])
-            if store.blocked(c,pid,company_id):continue
-            role={'title':item['title']}
-            for k in ('first_name','last_name'):
-                if item[k]:role[k]=item[k]
-            store.claim(c,pid,'works_at',role,snap,item['locator'],object_id=company_id,status='pending')
-            if 'profile' in allowed and item['linkedin']:store.claim(c,pid,'professional_profile',{'url':item['linkedin'],'identity_reviewed':False},snap,item['locator'],object_id=company_id,status='pending')
-            if 'email' in allowed and item['email']:store.claim(c,pid,'professional_email_candidate',{'email':item['email'],'origin':'published','association_reviewed':False},snap,item['locator'],object_id=company_id,status='pending')
-            if 'phone' in allowed and item['phone']:store.claim(c,pid,'professional_phone',{'value':item['phone'],'owner':'person','published':True,'association_reviewed':False},snap,item['locator'],object_id=company_id,status='pending')
-            count+=1
-        finish(c,job,'completed',result=json.dumps({'candidates':count,'receipt':sha,'snapshot_id':snap,'mode':mode}))
-    return {'candidates':count,'receipt':sha,'snapshot_id':snap,'mode':mode}
-
+        finish(c,job,'completed',result=json.dumps(result))
+    return result

@@ -1,0 +1,132 @@
+"""Conservative document-level professional observations from approved publishers.
+
+These are pending observations, not proof of identity, current employment,
+phone ownership, or deliverability. No inferred email addresses are generated.
+"""
+import json,re,subprocess,sys
+from bs4 import BeautifulSoup
+from .store import legal_name
+from .titles import match_title,linkedin_reference,normalized
+from .enrichment import document_candidates,EMAIL
+from .contact_export import fixed_line,company_profile
+
+DELIMITER=re.compile(r'\s+(?:[—–|]|-)\s+|\s*\|\s*')
+NAME_STOP={'team','management','leadership','executive','director','finance','contact','about','company','chief','officer','staff','board','head','department','report','welcome','former','our','meet','senior','manager','sales','operations'}
+DIRECT=re.compile(r'\b(?:direct(?:\s+(?:line|phone|tel(?:ephone)?))?|office\s+(?:phone|tel(?:ephone)?|line)|extension)\s*[:\-]\s*([+\d(][\d ()\-]{7,24}(?:\s*(?:ext\.?|x)\s*\d{1,6})?)',re.I)
+COMPANY_PHONE=re.compile(r'\b(?:reception|switchboard|company\s+(?:phone|tel(?:ephone)?))\s*[:\-]\s*([+\d(][\d ()\-]{7,24})',re.I)
+GENERIC={'finance','accounts','operations','info','sales','reception','office','contact','enquiries'}
+
+def clean(text):
+    return ' '.join(text.split()) if isinstance(text,str) else ''
+
+def plausible_name(s):
+    parts=s.split()
+    return 2<=len(parts)<=5 and len(s)<=120 and all(re.fullmatch(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*\.?",p,re.UNICODE) for p in parts) and not ({p.casefold().strip('.') for p in parts}&NAME_STOP)
+
+def named_parts(name):
+    parts=name.split()
+    return (parts[0],parts[1]) if len(parts)==2 else (None,None)
+
+def item(name,title,block,links,domain,locator):
+    first,last=named_parts(name)
+    emails=set()
+    if first and last:
+        emails={r['email'] for r in document_candidates([(locator,block)],first,last,domain)}
+    urls={p for link in links if isinstance(link,str) and (p:=linkedin_reference(link))}
+    phones={line for match in DIRECT.finditer(block) if (line:=fixed_line(match.group(1).strip()))}
+    line=next(iter(phones)) if len(phones)==1 else None
+    return {'name':name,'title':title,'first_name':first,'last_name':last,
+        'linkedin':next(iter(urls)) if len(urls)==1 else None,
+        'email':next(iter(emails)) if len(emails)==1 else None,
+        'phone':line[0]+(' ext '+line[1] if line[1] else '') if line else None,
+        'locator':locator}
+
+def matched(name,title,employer,company,target_ids,mode,custom,first_party_context):
+    return plausible_name(name) and bool(match_title(title,target_ids,mode,custom)) and ((employer and legal_name(employer)==legal_name(company)) or (not employer and first_party_context))
+
+def pdf_blocks(raw):
+    proc=subprocess.run([sys.executable,'-m','lead_engine.document_text'],input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=12,check=False)
+    if proc.returncode or len(proc.stdout)>1500000:raise ValueError('PDF extraction rejected')
+    return json.loads(proc.stdout)
+
+def parse_text_records(blocks,domain,company,target_ids,mode,custom):
+    """Explicit employer/name/title lines only. Do not assign page-wide channels."""
+    out=[]
+    for location,content in blocks:
+        lines=content.splitlines()[:3000]
+        for i,line in enumerate(lines):
+            fields=[clean(x) for x in DELIMITER.split(line)]
+            if len(fields)!=3:continue
+            name,title,employer=fields
+            if matched(name,title,employer,company,target_ids,mode,custom,False):
+                # Same record only, no unrelated nearby contact associations.
+                out.append(item(name,title,line,[],domain,f'{location}, line {i+1}'))
+            if len(out)>=20:return out
+    return out
+
+def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),first_party=False):
+    if raw.startswith(b'%PDF-'):
+        return parse_text_records(pdf_blocks(raw),domain,company,target_ids,mode,custom)
+    soup=BeautifulSoup(raw,'html.parser')
+    for t in soup(['script','style','noscript','template','iframe','svg']):t.decompose()
+    for t in soup.select('[hidden],[aria-hidden="true"]'):t.decompose()
+    heading=' '.join(t.get_text(' ',strip=True) for t in soup.select('h1,h2')[:12])
+    # First-party management context only, never infer employer for third parties.
+    leadership=first_party and bool(re.search(r'\b(?:our\s+team|leadership(?:\s+team)?|management\s+team|executive\s+team|board\s+of\s+directors|meet\s+the\s+team)\b',heading,re.I))
+    out=[];seen=set()
+    def add(name,title,employer,tag,loc,implicit=False):
+        if len(out)>=20:return
+        if not matched(name,title,employer,company,target_ids,mode,custom,implicit):return
+        block=tag.get_text(' ',strip=True)
+        if len(block)>1800 or re.search(r'\b(?:former|retired|ex[- ]|previously served as)\b',block,re.I):return
+        links=[a.get('href','') for a in tag.select('a[href]')[:20]]
+        block+=' '+' '.join(u.removeprefix('mailto:').split('?')[0] for u in links if isinstance(u,str) and u.startswith('mailto:'))
+        obs=item(name,title,block,links,domain,loc)
+        sig=(name.casefold(),title.casefold(),obs['email'],obs['linkedin'],obs['phone'])
+        if sig not in seen:out.append(obs);seen.add(sig)
+    for i,row in enumerate(soup.select('tr')[:400]):
+        cells=[clean(c.get_text(' ',strip=True)) for c in row.find_all('td',recursive=False)]
+        if len(cells)>=3 and legal_name(cells[2])==legal_name(company):add(cells[0],cells[1],cells[2],row,f'HTML table row {i+1}')
+        elif len(cells)==2 and leadership:add(cells[0],cells[1],None,row,f'HTML table row {i+1}',True)
+    # Structured cards: one name heading and one unambiguous role, with explicit
+    # employer field unless this is a reviewed first-party leadership directory.
+    cards=soup.select('article,li,[itemtype*="Person"],.team-member,.team-card,.person-card,.profile-card,.executive-card,.bio-card')[:500]
+    for i,card in enumerate(cards):
+        heads=card.select('h2,h3,h4,h5,[itemprop="name"]')
+        names={clean(h.get_text(' ',strip=True)) for h in heads if plausible_name(clean(h.get_text(' ',strip=True)))}
+        if len(names)!=1:continue
+        roles={clean(t.get_text(' ',strip=True)) for t in card.select('[itemprop="jobTitle"],.job-title,.role,.position,p,span')[:50] if match_title(clean(t.get_text(' ',strip=True)),target_ids,mode,custom)}
+        if len(roles)!=1:continue
+        employer_nodes=card.select('[itemprop="worksFor"],.employer,.company-name,.organisation,.organization')
+        employers={clean(t.get_text(' ',strip=True)) for t in employer_nodes if clean(t.get_text(' ',strip=True))}
+        if len(employers)>1:continue
+        employer=next(iter(employers)) if employers else None
+        add(next(iter(names)),next(iter(roles)),employer,card,f'HTML professional card {i+1}',leadership)
+    # Explicit name | title | employer records in ordinary body text.
+    for i,p in enumerate(soup.select('p,li')[:800]):
+        fields=[clean(x) for x in DELIMITER.split(p.get_text(' ',strip=True))]
+        if len(fields)==3:add(*fields,p,f'HTML text record {i+1}')
+    return out
+
+def company_channels(raw,domain,company,first_party):
+    if not first_party or raw.startswith(b'%PDF-'):return []
+    soup=BeautifulSoup(raw,'html.parser')
+    out=[];seen=set()
+    for i,tag in enumerate(soup.select('address,.contact-details,.company-contact,footer')[:40]):
+        block=tag.get_text(' ',strip=True)
+        if len(block)>1800 or not re.search(r'(?<!\w)'+re.escape(legal_name(company))+r'(?!\w)',legal_name(block)):continue
+        vals=[]
+        for m in COMPANY_PHONE.finditer(block):
+            line=fixed_line(m.group(1).strip())
+            if line:vals.append(('business_channel',{'kind':'switchboard','value':line[0],'owner':'company','published':True}))
+        for a in tag.select('a[href]')[:40]:
+            href=a.get('href','')
+            if not isinstance(href,str):continue
+            if href.startswith('mailto:'):
+                email=href[7:].split('?')[0].lower()
+                if '@' in email and email.rsplit('@',1)[1]==domain and email.split('@')[0] in GENERIC:vals.append(('business_channel',{'kind':'general_email','value':email,'owner':'company','published':True}))
+            if url:=company_profile(href):vals.append(('company_profile',url))
+        for pred,val in vals:
+            sig=json.dumps([pred,val],sort_keys=True)
+            if sig not in seen:out.append((pred,val,f'HTML company contact block {i+1}'));seen.add(sig)
+    return out[:20]

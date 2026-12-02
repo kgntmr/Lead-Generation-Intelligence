@@ -43,7 +43,9 @@ def unique(rows):
 
 def provenance(c,r):
     src=c.execute(select(sources.c.url,snapshots.c.retrieved_at).join(snapshots,sources.c.id==snapshots.c.source_id).where(snapshots.c.id==r['snapshot_id'])).mappings().one()
-    return {'claim_id':r['id'],'url':src['url'],'observed_at':r['observed_at'],'locator':r['locator']}
+    from .discovery_scope import split_locator
+    document,locator=split_locator(r['locator'])
+    return {'claim_id':r['id'],'url':document or src['url'],'observed_at':r['observed_at'],'locator':locator}
 
 def project_company(store,c,company_id,body,request_id):
     """No personal field unless explicitly reviewed; conflicts abstain."""

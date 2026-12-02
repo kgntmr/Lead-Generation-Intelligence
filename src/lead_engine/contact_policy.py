@@ -12,7 +12,12 @@ def claim_allowed(c,row):
     policies=list(c.execute(select(source_policies).where(source_policies.c.source_id==s['id'],source_policies.c.adapter=='professional_page')).mappings())
     if not policies:return True # Explicitly approved local evidence intake, separately reviewed.
     from .contact_queue import bindings
+    from .discovery_scope import read_scope,in_scope,split_locator
+    document,_=split_locator(row['locator'])
     for p in policies:
         if not p['enabled'] or aware(p['expires_at'])<=utcnow() or FIELD[row['predicate']] not in json.loads(p['allowed_fields']):continue
-        if c.execute(select(bindings.c.company_id).where(bindings.c.policy_id==p['id'],bindings.c.company_id==(row['object_id'] or row['subject_id']))).first():return True
+        if not c.execute(select(bindings.c.company_id).where(bindings.c.policy_id==p['id'],bindings.c.company_id==(row['object_id'] or row['subject_id']))).first():continue
+        scope=read_scope(c,p['id'])
+        if document is None and scope is not None:continue
+        if in_scope(p['url'],scope,document or p['url']):return True
     return False

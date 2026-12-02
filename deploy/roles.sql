@@ -197,3 +197,6 @@ CREATE POLICY kw_company_contact_reviewer_update ON claims FOR UPDATE TO kw_cont
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'))
  WITH CHECK (status IN ('accepted','rejected','retracted') AND (origin_status<>'inferred' OR status<>'accepted')
  AND object_id IS NULL AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'));
+
+-- Runtime roles may read reviewed scope records but cannot widen them.
+GRANT SELECT ON professional_discovery_scopes TO kw_contact_worker,kw_contact_reader,kw_contact_reviewer,kw_contact_verifier;

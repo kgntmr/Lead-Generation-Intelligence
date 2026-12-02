@@ -11,6 +11,7 @@ from .production_store import source_policies,jobs,insert_once,lease,finish,utcn
 from .demand import requests,results,LeadRequest
 from .acquisition import checked_url
 from .professional import fresh
+from .discovery_scope import scopes,validate as validate_scope,read_scope,family
 
 bindings=Table('professional_source_bindings',m,
     Column('policy_id',ForeignKey('source_policies.id'),primary_key=True),
@@ -30,7 +31,7 @@ NEW_TABLES=(bindings,tasks,wakes,host_quotas)
 
 def register(store,manifest):
     required={'company_id','source_id','url','approved_by','licence','purpose','expires_at','allowed_fields','domain','permission_ref','version'}
-    if set(manifest)!=required:raise ValueError('Invalid professional approval fields')
+    if set(manifest)-{'scope'}!=required:raise ValueError('Invalid professional approval fields')
     if manifest['purpose']!='professional business contact research' or not all(isinstance(manifest[k],str) and manifest[k].strip() for k in ('approved_by','licence','permission_ref','source_id')):raise PermissionError('Missing permission evidence')
     if type(manifest['version']) is not int or manifest['version']<1 or len(manifest['source_id'])>40:raise ValueError('Invalid source version')
     exp=datetime.fromisoformat(manifest['expires_at'])
@@ -39,15 +40,16 @@ def register(store,manifest):
     fields=set(manifest['allowed_fields'])
     if not fields or not fields<={'role','profile','email','phone','company_channel','company_profile'}:raise PermissionError('Unapproved fields')
     domain=manifest['domain'].lower();u=checked_url(manifest['url'])
-    if u.hostname not in {domain,'www.'+domain} or domain.endswith('linkedin.com'):raise PermissionError('First-party URL required')
+    scope=validate_scope(manifest['url'],manifest.get('scope'),domain)
+    origin=family(manifest['url'])
     with store.engine.begin() as c:
         company=c.execute(select(entities).where(entities.c.id==manifest['company_id'],entities.c.kind=='legal_entity')).mappings().one()
         if store.blocked(c,company['id']):raise PermissionError('Company suppressed')
         if not any(fresh(r) and json.loads(r['value_json'])==domain for r in c.execute(select(claims).where(claims.c.subject_id==company['id'],claims.c.predicate=='mail_domain')).mappings()):raise PermissionError('Reviewed official domain required')
         sid=manifest['source_id']
         prior=c.execute(select(sources).where(sources.c.id==sid)).mappings().first()
-        if prior and (prior['url']!=manifest['url'] or prior['origin_family']!=domain or not prior['approved_local']):raise PermissionError('Source binding mismatch')
-        store.source(c,sid,company['label'],manifest['url'],True,origin_family=domain)
+        if prior and (prior['url']!=manifest['url'] or prior['origin_family']!=origin or not prior['approved_local']):raise PermissionError('Source binding mismatch')
+        store.source(c,sid,company['label'],manifest['url'],True,origin_family=origin)
         # Exact URL, versioned permission, no automatic approval of discovered links.
         c.execute(select(sources.c.id).where(sources.c.id==sid).with_for_update() if c.dialect.name=='postgresql' else select(sources.c.id).where(sources.c.id==sid))
         old=c.execute(select(source_policies.c.version).where(source_policies.c.source_id==sid)).scalars().all()
@@ -56,6 +58,7 @@ def register(store,manifest):
         c.execute(update(source_policies).where(source_policies.c.source_id==sid).values(enabled=False))
         c.execute(source_policies.insert().values(id=ident,source_id=sid,version=manifest['version'],url=manifest['url'],adapter='professional_page',approved_by=manifest['approved_by'],licence=manifest['licence'],purpose=manifest['purpose'],allowed_fields=json.dumps(sorted(fields)),expires_at=exp,enabled=True,interval_seconds=86400,next_due=utcnow()))
         c.execute(bindings.insert().values(policy_id=ident,company_id=company['id'],domain=domain,permission_ref=manifest['permission_ref']))
+        if scope is not None:c.execute(scopes.insert().values(policy_id=ident,scope_json=json.dumps(scope,sort_keys=True)))
     return ident
 
 def request_wake(store,actor,request_id):
@@ -78,13 +81,18 @@ def enqueue(store,request_id):
         request=c.execute(select(requests).where(requests.c.id==request_id)).mappings().one()
         if request['state']!='completed':raise PermissionError('Company selection incomplete')
         company_ids=c.execute(select(results.c.entity_id).where(results.c.request_id==request_id)).scalars().all()
-        candidates=c.execute(select(bindings,source_policies.c.id,source_policies.c.source_id).join(source_policies,source_policies.c.id==bindings.c.policy_id).where(bindings.c.company_id.in_(company_ids),source_policies.c.enabled.is_(True),source_policies.c.expires_at>utcnow(),source_policies.c.adapter=='professional_page')).mappings().all()
+        candidates=c.execute(select(bindings,source_policies.c.id,source_policies.c.source_id,source_policies.c.url).join(source_policies,source_policies.c.id==bindings.c.policy_id).where(bindings.c.company_id.in_(company_ids),source_policies.c.enabled.is_(True),source_policies.c.expires_at>utcnow(),source_policies.c.adapter=='professional_page')).mappings().all()
         # Prefer reviewed-role yield, then stable source ID. Bound each account.
         counts={};n=0
         def quality(p):
             return c.execute(select(func.count()).select_from(claims.join(snapshots,claims.c.snapshot_id==snapshots.c.id)).where(snapshots.c.source_id==p['source_id'],claims.c.predicate=='works_at',claims.c.status=='accepted')).scalar_one()
         ranked=sorted(candidates,key=lambda p:(-quality(p),p['policy_id']))
+        # One source per publisher first, then remaining approved alternatives.
+        first=[];rest=[];seen=set()
         for p in ranked:
+            marker=(p['company_id'],family(p['url']))
+            (rest if marker in seen else first).append(p);seen.add(marker)
+        for p in first+rest:
             cid=p['company_id']
             if store.blocked(c,cid) or counts.get(cid,0)>=3 or n>=200:continue
             jid=key('professional_job',[request_id,p['policy_id']])
@@ -103,7 +111,7 @@ def manifest_for(c,job,*,lock_policy=False):
     p=c.execute(q).mappings().one()
     if not p['enabled'] or aware(p['expires_at'])<=utcnow() or p['wake_state']=='cancelled' or p['adapter']!='professional_page':raise PermissionError('Source or request no longer approved')
     body=LeadRequest.model_validate_json(p['request_json'])
-    return {**{k:p[k] for k in ('company_id','source_id','url','approved_by','licence','purpose','domain')},'expires_at':aware(p['expires_at']).isoformat(),'allowed_fields':json.loads(p['allowed_fields']),'title_ids':body.title_ids,'match_mode':body.match_mode,'custom_titles':body.custom_titles}
+    return {**{k:p[k] for k in ('company_id','source_id','url','approved_by','licence','purpose','domain')},'expires_at':aware(p['expires_at']).isoformat(),'allowed_fields':json.loads(p['allowed_fields']),'title_ids':body.title_ids,'match_mode':body.match_mode,'custom_titles':body.custom_titles,'scope':read_scope(c,p['id'])}
 
 def reserve_host(c,domain,limit=10):
     ident=key('professional_host',[utcnow().date().isoformat(),domain])
@@ -118,7 +126,7 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200):
     for _ in range(max_jobs):
         with store.engine.begin() as c:
             ids=c.execute(select(tasks.c.job_id).where(tasks.c.request_id==request_id)).scalars().all()
-            job=lease(c,professional=True,job_ids=ids)
+            job=lease(c,professional=True,job_ids=ids,seconds=300)
         if not job:break
         try:collect(store,job,fetcher=fetcher or fetch)
         except Exception as exc:
@@ -136,8 +144,8 @@ def state(store,request_id):
         receipts=[]
         for value in c.execute(select(jobs.c.result).join(tasks,tasks.c.job_id==jobs.c.id).where(tasks.c.request_id==request_id,jobs.c.state=='completed')).scalars():
             if value:receipts.append(json.loads(value))
-        state='cancelled' if wake=='cancelled' else 'pending' if wake=='pending' else 'running' if counts.get('running') or counts.get('queued') else 'partial' if counts.get('blocked') or counts.get('failed') else 'completed' if counts else 'blocked_no_approved_sources'
-        return {'state':state,'jobs':counts,'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts)}
+        state='cancelled' if wake=='cancelled' else 'pending' if wake=='pending' else 'running' if counts.get('running') or counts.get('queued') else 'partial' if counts.get('blocked') or counts.get('failed') or any(r.get('document_failures') for r in receipts) else 'completed' if counts else 'blocked_no_approved_sources'
+        return {'state':state,'jobs':counts,'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts)}
 
 def cancel(store,request_id):
     with store.engine.begin() as c:

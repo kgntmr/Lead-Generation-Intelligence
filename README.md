@@ -95,3 +95,28 @@ Set KW_KOMOVA_AUTH_ENABLED=1 and KW_KOMOVA_ALLOWED_SUBJECTS to explicitly author
 Taxonomy import accepts pinned ESCO CSV and O*NET TSV files (python -m lead_engine.taxonomy --help); imported labels are selectable custom exact titles, not blanket equivalences. The curated title aliases remain distinct. Independent mailbox calls stay explicitly budget/claim approved; contract fixtures never count as live assessments. Watch checks operate only on selected account scopes; scheduled checks need explicit cadence and a finite operator invocation (python -m lead_engine.watchlists --due). No broad monitoring or outreach.
 
 Release status: a code candidate, not an assertion of live deployment or passing the 60% benchmark. Public CI uses synthetic records. Live source approvals, real data quality, authenticated Railway staging, full taxonomy/model evaluation and independently assessed mailboxes require separate observed acceptance evidence.
+
+
+### Scoped multi-source discovery
+
+Professional source approvals may now contain a `scope` object with
+`publisher_kind` (first_party or third_party), explicit `paths` (no
+whole-site wildcard), and `max_documents` (1–5). The approved seed must
+be within those paths on one HTTPS publisher host. A third-party record
+must explicitly establish the employer. The worker fetches and respects
+robots.txt for scoped discovery, prioritises leadership and publication
+links, and never fetches LinkedIn itself. Every HTTP fetch consumes the
+existing durable quota, including the robots control request. HTML
+structured data, bounded visible management records and text PDFs are
+supported. All newly discovered professional observations remain pending
+review. Each document's URL, hash and locator are retained. Results
+distinguish document failures from full success. Existing exact approvals
+remain single-document operations. No cross-publisher identity merge,
+guessed email, direct mobile, or automatic permission approval is added.
+
+Apply migration 0006_discovery and reapply deploy/roles.sql before using
+the new scope table. Scope and source approval changes invalidate out-of-
+scope export claims. This is a bounded permitted-source discovery engine,
+not an unrestricted search-engine crawler. Live publisher approvals,
+real-world discovery coverage, independent mailbox assessment, and the
+BetterContact benchmark remain separate release gates.

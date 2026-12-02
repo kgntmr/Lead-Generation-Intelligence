@@ -100,9 +100,9 @@ def finish(c, job, state, *, result=None, error=None, now=None):
     c.execute(update(jobs).where(jobs.c.id==job['id']).values(state=state,token=None,lease_until=None,result=result,error_code=error,due_at=now+timedelta(seconds=60*job['attempts']) if state=='queued' else now))
 
 
-def reserve_fetch(c,job,limit,now=None):
+def reserve_fetch(c,job,limit,now=None,*,resource=None):
     now=now or utcnow();fenced(c,job,now)
-    day=now.date().isoformat();rid=key('fetch',[job['id'],job['attempts']])
+    day=now.date().isoformat();rid=key('fetch',[job['id'],job['attempts']] if resource is None else [job['id'],job['attempts'],resource])
     if c.execute(select(fetch_reservations.c.id).where(fetch_reservations.c.id==rid)).first(): raise PermissionError('Attempt already reserved')
     insert_once(c,quotas,dict(day=day,used=0))
     if not c.execute(update(quotas).where(quotas.c.day==day,quotas.c.used<limit).values(used=quotas.c.used+1)).rowcount: raise PermissionError('Fetch budget exhausted')
