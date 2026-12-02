@@ -12,6 +12,7 @@ from .demand import requests,results,LeadRequest
 from .acquisition import checked_url
 from .professional import fresh
 from .discovery_scope import scopes,validate as validate_scope,read_scope,family
+from . import publisher_discovery
 
 bindings=Table('professional_source_bindings',m,
     Column('policy_id',ForeignKey('source_policies.id'),primary_key=True),
@@ -71,19 +72,28 @@ def request_wake(store,actor,request_id):
         if not prior:insert_once(c,wakes,dict(request_id=request_id,state='pending',updated_at=utcnow()))
     return request_id
 
+def begin_discovery(store,request_id):
+    with store.engine.begin() as c:
+        q=select(wakes).where(wakes.c.request_id==request_id)
+        if c.dialect.name=='postgresql':q=q.with_for_update()
+        wake=c.execute(q).mappings().first()
+        if not wake or wake['state']=='cancelled':raise PermissionError('Wake unavailable')
+        c.execute(update(wakes).where(wakes.c.request_id==request_id).values(state='discovering',updated_at=utcnow()))
+
 def enqueue(store,request_id):
     with store.engine.begin() as c:
         q=select(wakes).where(wakes.c.request_id==request_id)
         if c.dialect.name=='postgresql':q=q.with_for_update()
         wake=c.execute(q).mappings().first()
         if not wake or wake['state']=='cancelled':raise PermissionError('Wake unavailable')
-        if wake['state']!='pending':return 0
+        if wake['state'] not in {'pending','queued','discovering'}:return 0
         request=c.execute(select(requests).where(requests.c.id==request_id)).mappings().one()
         if request['state']!='completed':raise PermissionError('Company selection incomplete')
         company_ids=c.execute(select(results.c.entity_id).where(results.c.request_id==request_id)).scalars().all()
         candidates=c.execute(select(bindings,source_policies.c.id,source_policies.c.source_id,source_policies.c.url).join(source_policies,source_policies.c.id==bindings.c.policy_id).where(bindings.c.company_id.in_(company_ids),source_policies.c.enabled.is_(True),source_policies.c.expires_at>utcnow(),source_policies.c.adapter=='professional_page')).mappings().all()
         # Prefer reviewed-role yield, then stable source ID. Bound each account.
-        counts={};n=0
+        prior=c.execute(select(bindings.c.company_id,func.count()).select_from(tasks.join(jobs,jobs.c.id==tasks.c.job_id).join(bindings,bindings.c.policy_id==jobs.c.policy_id)).where(tasks.c.request_id==request_id).group_by(bindings.c.company_id)).all()
+        counts=dict(prior);total=sum(counts.values());n=0
         def quality(p):
             return c.execute(select(func.count()).select_from(claims.join(snapshots,claims.c.snapshot_id==snapshots.c.id)).where(snapshots.c.source_id==p['source_id'],claims.c.predicate=='works_at',claims.c.status=='accepted')).scalar_one()
         ranked=sorted(candidates,key=lambda p:(-quality(p),p['policy_id']))
@@ -94,7 +104,7 @@ def enqueue(store,request_id):
             (rest if marker in seen else first).append(p);seen.add(marker)
         for p in first+rest:
             cid=p['company_id']
-            if store.blocked(c,cid) or counts.get(cid,0)>=3 or n>=200:continue
+            if store.blocked(c,cid) or counts.get(cid,0)>=3 or total+n>=200:continue
             jid=key('professional_job',[request_id,p['policy_id']])
             inserted=insert_once(c,jobs,dict(id=jid,policy_id=p['policy_id'],state='queued',due_at=utcnow(),attempts=0,created_at=utcnow()))
             if inserted:
@@ -118,10 +128,14 @@ def reserve_host(c,domain,limit=10):
     insert_once(c,host_quotas,dict(id=ident,used=0))
     if not c.execute(update(host_quotas).where(host_quotas.c.id==ident,host_quotas.c.used<limit).values(used=host_quotas.c.used+1)).rowcount:raise PermissionError('Host daily quota exhausted')
 
-def run_request(store,request_id,*,fetcher=None,max_jobs=200):
+def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=None,searcher=None):
     from .contact_pages import collect
     from .acquisition import fetch
     if not 1<=max_jobs<=200:raise ValueError('Invalid finite execution budget')
+    if search_approval is None and fetcher is None:search_approval=publisher_discovery.Approval.from_env()
+    if search_approval is not None:
+        begin_discovery(store,request_id)
+        publisher_discovery.discover(store,request_id,search_approval,searcher=searcher)
     enqueue(store,request_id)
     for _ in range(max_jobs):
         with store.engine.begin() as c:
@@ -144,8 +158,11 @@ def state(store,request_id):
         receipts=[]
         for value in c.execute(select(jobs.c.result).join(tasks,tasks.c.job_id==jobs.c.id).where(tasks.c.request_id==request_id,jobs.c.state=='completed')).scalars():
             if value:receipts.append(json.loads(value))
-        state='cancelled' if wake=='cancelled' else 'pending' if wake=='pending' else 'running' if counts.get('running') or counts.get('queued') else 'partial' if counts.get('blocked') or counts.get('failed') or any(r.get('document_failures') for r in receipts) else 'completed' if counts else 'blocked_no_approved_sources'
-        return {'state':state,'jobs':counts,'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts)}
+        state='cancelled' if wake=='cancelled' else 'pending' if wake=='pending' else 'running' if wake=='discovering' or counts.get('running') or counts.get('queued') else 'partial' if counts.get('blocked') or counts.get('failed') or any(r.get('document_failures') for r in receipts) else 'completed' if counts else 'blocked_no_approved_sources'
+        discovery=publisher_discovery.summary(c,request_id)
+        if state=='blocked_no_approved_sources' and discovery['publisher_candidates']:state='source_review_required'
+        elif state=='blocked_no_approved_sources' and discovery['states']:state='source_search_incomplete'
+        return {'state':state,'jobs':counts,'publisher_discovery':discovery,'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts)}
 
 def cancel(store,request_id):
     with store.engine.begin() as c:

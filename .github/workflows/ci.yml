@@ -116,3 +116,30 @@ jobs:
         with:
           name: release-candidate
           path: dist/*
+
+  live-public-cro:
+    # Explicit, temporary PR-body opt-in. Never use private reference files here.
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[validate-public-cro]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      db:
+        image: pgvector/pgvector:0.8.7-pg17-bookworm
+        env:
+          POSTGRES_USER: ci_test
+          POSTGRES_PASSWORD: ci_test_only
+          POSTGRES_DB: lead_public_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci_test -d lead_public_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      KW_DATABASE_URL: postgresql+psycopg://ci_test:ci_test_only@127.0.0.1:5432/lead_public_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[postgres,web]'
+      - run: alembic upgrade head
+      - run: python scripts/live_public_cro_validation.py --confirm-disposable-public-data

@@ -127,10 +127,15 @@ def acquire(store, approval, root, *, enabled=False, downloader=download):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('--approval',required=True,type=Path)
+    selection=parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument('--approval',type=Path)
+    selection.add_argument('--from-env',action='store_true')
     parser.add_argument('--private-root',required=True,type=Path)
     parser.add_argument('--live',action='store_true')
     args=parser.parse_args()
-    approval=Approval(**json.loads(args.approval.read_text()))
-    print(json.dumps(acquire(Store(create_schema=False),approval,args.private_root,enabled=args.live)))
+    if not args.live:raise PermissionError('Explicit live source activation required')
+    approvals=[Approval(**json.loads(os.environ[k])) for k in ('KW_CRO_COMPANIES_APPROVAL','KW_CRO_FILINGS_APPROVAL')] if args.from_env else [Approval(**json.loads(args.approval.read_text()))]
+    for a in approvals:a.validate()
+    store=Store(create_schema=False)
+    for a in approvals:print(json.dumps(acquire(store,a,args.private_root,enabled=True)))
 if __name__=='__main__':main()

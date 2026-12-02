@@ -1,7 +1,7 @@
 """Fail-closed production database checks; no credentials in diagnostics."""
 from sqlalchemy import text
 
-REVISION='0006_discovery'
+REVISION='0007_publisher_search'
 RLS_TABLES=('entities','claims','company_search_documents')
 
 def check_runtime(c):

@@ -15,7 +15,7 @@ from .store import Store, entities, claims
 from .production_store import source_policies,jobs,audit_event
 from .intelligence import accounts,dossier,search,signals,ACCOUNT_KINDS,PUBLIC_FIELDS
 from .graph import company_neighbors
-from . import demand,contact_queue,watchlists
+from . import demand,contact_queue,watchlists,publisher_discovery
 from .titles import CONCEPTS
 
 class SearchRequest(BaseModel):
@@ -191,6 +191,14 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         try:dispatch(ident,'cancel')
         except Exception:raise HTTPException(503,'Worker cancellation unavailable') from None
         return contact_queue.state(store,ident)
+    @app.get('/v1/lead-requests/{ident}/publisher-candidates')
+    def publisher_candidates(ident:str,u=Depends(owner)):
+        with store.engine.connect() as c:
+            try:demand.find_request(c,u['sub'],ident)
+            except KeyError:raise HTTPException(404,'Request unavailable') from None
+        if contact_reader is None:raise HTTPException(503,'Private source reader not configured')
+        with contact_reader.engine.connect() as c:
+            return {'items':publisher_discovery.proposals(contact_reader,c,ident),'collection_requires_source_approval':True}
     @app.get('/v1/watchlists')
     def watches(u=Depends(owner)):return {'items':watchlists.list_watches(store,u['sub'])}
     @app.post('/v1/watchlists',status_code=201)

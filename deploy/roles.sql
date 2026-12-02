@@ -200,3 +200,9 @@ CREATE POLICY kw_company_contact_reviewer_update ON claims FOR UPDATE TO kw_cont
 
 -- Runtime roles may read reviewed scope records but cannot widen them.
 GRANT SELECT ON professional_discovery_scopes TO kw_contact_worker,kw_contact_reader,kw_contact_reviewer,kw_contact_verifier;
+
+-- New-publisher search locators are private; the company API sees counts only.
+GRANT SELECT ON publisher_search_runs TO kw_api;
+GRANT SELECT,INSERT,UPDATE ON publisher_search_runs,publisher_search_quotas TO kw_contact_worker;
+GRANT SELECT,INSERT ON publisher_candidates TO kw_contact_worker;
+GRANT SELECT ON publisher_search_runs,publisher_candidates TO kw_contact_reader;

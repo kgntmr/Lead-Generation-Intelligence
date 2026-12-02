@@ -120,3 +120,39 @@ scope export claims. This is a bounded permitted-source discovery engine,
 not an unrestricted search-engine crawler. Live publisher approvals,
 real-world discovery coverage, independent mailbox assessment, and the
 BetterContact benchmark remain separate release gates.
+
+
+### Open-web publisher discovery and live activation
+
+The optional publisher search stage queries a permitted Brave or Parallel
+search API with selected company names and generic professional-role
+search terms. It is not limited to the existing registry of publishers.
+It persists only stable URL locators, provider, rank and company/request
+association, not result snippets or contact values. Every proposal remains
+unapproved until an operator reviews the actual publisher, permitted paths
+and processing purpose. No access-control bypass, profile scraping, guessed
+contact values or automated permission grant is introduced.
+
+Configure the worker's KW_PUBLISHER_SEARCH_APPROVAL with provider, approved_by,
+permission_ref, expires_at, daily_limit, request_limit, free_credit_only=true,
+provider_cap_confirmed=true. Supply the corresponding KW_BRAVE_SEARCH_API_KEY
+or KW_PARALLEL_API_KEY through the private environment. Confirm the provider
+contract and its free-credit hard cap before enabling. The local ledger limits
+requests; it cannot enforce an external billing plan. No provider is enabled
+by default. The dashboard owner may review discovered publishers using the
+private reader connection, then activate a reviewed proposal with
+python -m lead_engine.publisher_discovery --activate PRIVATE_MANIFEST
+(the file contains candidate_id and the existing explicit source manifest).
+Re-wake the same request to process newly approved bindings within its
+original budget. Source proposals are not professional identity evidence.
+
+Apply migration 0007_publisher_search and reapply roles before starting.
+For the approved company-only CRO imports, the finite operator command
+python -m lead_engine.live_cro --from-env --private-root PRIVATE_DIR --live
+reads the existing KW_CRO_COMPANIES_APPROVAL and KW_CRO_FILINGS_APPROVAL.
+The public-source CI regression can be requested with the temporary
+[validate-public-cro] PR-body marker. It uses a fresh disposable PostgreSQL
+database, actual public catalogue/ZIP/CSV downloads, and only aggregate
+import/replay receipts. It never uses the private BetterContact file.
+The contact benchmark remains a distinct private acceptance test; neither
+publisher locator counts nor company-import tests establish contact accuracy.
