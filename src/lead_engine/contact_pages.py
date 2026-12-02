@@ -17,6 +17,8 @@ from .email_patterns import business_email as named_email
 from .contact_export import fixed_line,company_profile
 from .discovery_scope import crawl,validate_fields as validate_scope,family,in_scope,document_locator,reviewed_websites
 from .contact_documents import parse_visible,company_channels
+from .domain_context import label as scope_label
+from . import research_controls
 
 def publication_date(raw):
     if raw.startswith(b'%PDF-'):return None
@@ -56,7 +58,7 @@ def parse_people(raw,domain,company_name,target_ids,mode='equivalent',custom=(),
             links={u for s in raw_links[:20] if isinstance(s,str) and (u:=linkedin_reference(s))} if isinstance(raw_links,list) else set()
             email=p.get('email');email=named_email(email.removeprefix('mailto:'),domain) if isinstance(email,str) else None
             line=fixed_line(p.get('telephone'))
-            out.append({'name':name,'title':title,'first_name':p.get('givenName') if isinstance(p.get('givenName'),str) else None,'last_name':p.get('familyName') if isinstance(p.get('familyName'),str) else None,'linkedin':next(iter(links)) if len(links)==1 else None,'email':email,'phone':line[0]+(' ext '+line[1] if line[1] else '') if line else None,'locator':f'JSON-LD[{i}].Person[{j}]'})
+            out.append({'name':name,'title':title,'first_name':p.get('givenName') if isinstance(p.get('givenName'),str) else None,'last_name':p.get('familyName') if isinstance(p.get('familyName'),str) else None,'linkedin':next(iter(links)) if len(links)==1 else None,'email':email,'phone':line[0]+(' ext '+line[1] if line[1] else '') if line else None,'business_unit':scope_label(p.get('department')),'region':scope_label(p.get('workLocation',{}).get('address',{}).get('addressCountry')) if isinstance(p.get('workLocation'),dict) and isinstance(p['workLocation'].get('address'),dict) else None,'locator':f'JSON-LD[{i}].Person[{j}]'})
             if len(out)>=20:return out
     return out
 
@@ -107,6 +109,31 @@ def extract_domain_observations(raw,company_name,aliases=()):
             if isinstance(obj,dict) and isinstance(obj.get('@graph'),list):flat.extend(obj['@graph'][:100])
         for j,o in enumerate(flat[:200]):
             if not isinstance(o,dict) or o.get('@type') not in ('Organization','Corporation','LocalBusiness') or not isinstance(o.get('name'),str) or legal_name(o['name']) not in names:continue
+            # ContactPoint supplies explicit service geography; department
+            # supplies a unit label, never a separate legal employer.
+            groups=o.get('department',[]);groups=groups if isinstance(groups,list) else [groups]
+            points=o.get('contactPoint',[]);points=points if isinstance(points,list) else [points]
+            contexts=[(p,None) for p in points[:10] if isinstance(p,dict)]
+            for dep in groups[:10]:
+                if not isinstance(dep,dict) or not scope_label(dep.get('name')):continue
+                if dep.get('legalName') or dep.get('identifier'):continue
+                contexts.append((dep,scope_label(dep['name'])))
+                children=dep.get('contactPoint',[]);children=children if isinstance(children,list) else [children]
+                contexts.extend((p,scope_label(dep['name'])) for p in children[:5] if isinstance(p,dict))
+            for k,(p,unit) in enumerate(contexts[:30]):
+                val=p.get('email');email=normalize_email(val.removeprefix('mailto:')) if isinstance(val,str) else None
+                if not email:continue
+                local,dom=email.rsplit('@',1)
+                if local not in {'finance','accounts','operations','info','sales','reception','office','contact','enquiries'} or dom in FREE_DOMAINS or not valid_domain(dom):continue
+                region=scope_label(p.get('areaServed'))
+                if not unit and not region:continue
+                value={'domain':dom,'business_unit':unit,'region':region}
+                for source_field,target_field in [('validFrom','valid_from'),('validThrough','valid_to')]:
+                    if isinstance(p.get(source_field),str):value[target_field]=p[source_field][:10]
+                from .domain_context import parse
+                try:parse(value)
+                except (ValueError,TypeError):continue
+                out.append(('mail_domain',value,f'JSON-LD[{i}].Organization[{j}].contact scope[{k}]'))
             val=o.get('email')
             email=normalize_email(val.removeprefix('mailto:')) if isinstance(val,str) else None
             if not email:continue
@@ -125,7 +152,7 @@ def extract_domain_observations(raw,company_name,aliases=()):
             local,dom=email.rsplit('@',1)
             if local in generic and dom not in FREE_DOMAINS and valid_domain(dom):
                 out.append(('mail_domain',dom,f'HTML company contact block {i+1}, generic inbox'))
-    return list({(p,v,loc):(p,v,loc) for p,v,loc in out}.values())[:10]
+    return list({(p,json.dumps(v,sort_keys=True),loc):(p,v,loc) for p,v,loc in out}.values())[:10]
 
 def collect(store,job,*,fetcher=fetch):
     """Research one approved publisher scope; persist exact document provenance."""
@@ -157,7 +184,7 @@ def collect(store,job,*,fetcher=fetch):
             from .email_intelligence import domains as current_domains
             if domain not in current_domains(store,c,company_id):raise PermissionError('Reviewed official mail domain required')
         from .company_identity import reviewed_aliases
-        return company['label'],company['native_id'],tuple(reviewed_aliases(c,company_id))
+        return company['label'],company['native_id'],tuple(reviewed_aliases(c,company_id)) if research_controls.active('entity_reconciliation') else ()
     with store.engine.begin() as c:
         fenced(c,job)
         company_name,native_id,aliases=check(c)
@@ -189,11 +216,11 @@ def collect(store,job,*,fetcher=fetch):
         try:
             title_ids=list(CONCEPTS) if 'pattern_examples' in allowed and {'role','email'}<=allowed else manifest['title_ids']
             args=(domain,company_name,title_ids,manifest['match_mode'],manifest['custom_titles'])
-            published=publication_date(raw)
+            published=publication_date(raw) if research_controls.active('document_mining') else None
             obs=[]
             if 'role' in allowed:
                 if not raw.startswith(b'%PDF-'):obs=parse_people(raw,*args,aliases=aliases)
-                visible=parse_visible(raw,*args,first_party=first_party,aliases=aliases)
+                visible=parse_visible(raw,*args,first_party=first_party,aliases=aliases) if research_controls.active('document_mining') else []
                 seen={(x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) for x in obs}
                 obs.extend(x for x in visible if (x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) not in seen)
             company_obs=[]
@@ -234,8 +261,8 @@ def collect(store,job,*,fetcher=fetch):
                 pid=store.entity(c,'person',native,item['name'])
                 role={'title':item['title']}
                 if published:role['published_on']=published
-                for k in ('first_name','last_name'):
-                    if item[k]:role[k]=item[k]
+                for k in ('first_name','last_name','business_unit','region'):
+                    if item.get(k):role[k]=item[k]
                 loc=document_locator(url,item['locator'])
                 store.claim(c,pid,'works_at',role,snap,loc,object_id=company_id,status='pending')
                 if 'profile' in allowed and item['linkedin']:store.claim(c,pid,'professional_profile',{'url':item['linkedin'],'identity_reviewed':False},snap,loc,object_id=company_id,status='pending')

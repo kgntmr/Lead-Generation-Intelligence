@@ -73,10 +73,10 @@ def build(store,c,projection,request_id):
             edge(dn,'VERIFIED_BY',vn,refs=refs,classification='domain_only',at=validation['checked_at'])
     patterns={}
     def add_pattern(p):
-        marker=(p['domain'],p['pattern'])
+        marker=(p['domain'],p['pattern'],p.get('business_unit'),p.get('region'))
         if marker in patterns:return patterns[marker]
         pn=node(key('email_pattern',[cid,*marker]),'EmailPattern',domain=p['domain'],pattern=p['pattern'],
-                confidence=p['confidence'],support_count=p['support_count'],consistency=p['consistency'],
+                business_unit=p.get('business_unit'),region=p.get('region'),confidence=p['confidence'],support_count=p['support_count'],consistency=p['consistency'],
                 independent_origin_families=p['independent_origin_families'])
         patterns[marker]=pn
         refs=claim_refs(p['evidence_ids'])
@@ -125,7 +125,7 @@ def build(store,c,projection,request_id):
             if dom in domain_nodes:
                 drefs=evidence_ids(candidate.get('domain_evidence',[]))
                 edge(person,'ASSOCIATED_WITH_DOMAIN',domain_nodes[dom],refs=drefs,classification=classification)
-            marker=(dom,candidate.get('pattern'))
+            marker=(dom,candidate.get('pattern'),candidate.get('business_unit'),candidate.get('region'))
             if inferred and marker in patterns:edge(en,'FOLLOWS_PATTERN',patterns[marker],refs=refs,classification=classification)
             if not inferred:observed_nodes.append((en,refs))
             assessment=candidate.get('mailbox_assessment')

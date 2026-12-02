@@ -97,7 +97,8 @@ def eligible(store,c,claim_id,approval):
     from .email_intelligence import usable
     if not any(usable(c,x) for x in links):raise PermissionError('Current employer not established')
     domains=c.execute(select(claims).where(claims.c.subject_id==r['object_id'],claims.c.predicate=='mail_domain')).mappings()
-    if not any(usable(c,x) and json.loads(x['value_json'])==address.rsplit('@',1)[1] for x in domains):raise PermissionError('Mail domain not established')
+    from .domain_context import role_domains
+    if address.rsplit('@',1)[1] not in role_domains(store,c,r['object_id'],r['subject_id']):raise PermissionError('Mail domain not established')
     return address
 
 def verify_once(store,claim_id,approval,*,transport=None,api_key=None):

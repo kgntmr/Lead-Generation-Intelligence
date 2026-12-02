@@ -57,13 +57,8 @@ def evidence(c,r):
             'snapshot_hash':s['sha256'],'observed_at':r['observed_at'],'published_on':v.get('published_on') if isinstance(v,dict) else None,
             'origin_status':r['origin_status'],'evidence_status':r['status'],'independence_key':r['origin_family']+':'+s['sha256']}
 def domains(store,c,company_id):
-    if store.blocked(c,company_id):return {}
-    out=defaultdict(list)
-    for r in c.execute(select(claims).where(claims.c.subject_id==company_id,claims.c.object_id.is_(None),claims.c.predicate=='mail_domain',claims.c.status=='accepted').limit(100)).mappings():
-        if not usable(c,r):continue
-        d=mail_routing.valid_domain(json.loads(r['value_json']))
-        if d and d not in FREE_DOMAINS:out[d].append(evidence(c,r))
-    return dict(out)
+    from .domain_context import observations,eligible
+    return eligible(observations(store,c,company_id))
 def company_roles(store,c,company_id):
     q=select(claims,entities.c.label).join(entities,entities.c.id==claims.c.subject_id).where(claims.c.object_id==company_id,claims.c.predicate=='works_at',claims.c.status=='accepted',entities.c.kind=='person').order_by(claims.c.id).limit(2001)
     rows=list(c.execute(q).mappings())
@@ -82,16 +77,29 @@ def company_roles(store,c,company_id):
         first,last=next(iter(parts)) if parts else ('','')
         if first and last and person_token(first+' '+last)!=person_token(rs[0]['label']):conflicts.add(pid);continue
         chosen=next((r for r in rs if json.loads(r['value_json']).get('first_name')==first and json.loads(r['value_json']).get('last_name')==last),rs[0])
-        roles[pid]={'name':rs[0]['label'],'title':vals[0]['title'],'first':first,'last':last,'role_id':chosen['id'],'evidence':evidence(c,chosen)}
+        from .domain_context import scope
+        scopes={tuple(scope(v).items()) for v in vals if any(scope(v).values())}
+        if len(scopes)>1:conflicts.add(pid);continue
+        role_scope=dict(next(iter(scopes))) if scopes else scope({})
+        roles[pid]={**role_scope,'name':rs[0]['label'],'title':vals[0]['title'],'first':first,'last':last,'role_id':chosen['id'],'evidence':evidence(c,chosen)}
     from .identity_reconciliation import groups
+    from . import research_controls
     metadata,identity_conflicts=groups(store,c,company_id,roles)
+    if not research_controls.active('entity_reconciliation'):
+        for pid,m in metadata.items():
+            if len(m['equivalent_person_ids'])>1:identity_conflicts.add(pid)
+        metadata={pid:{'canonical_person_id':pid,'equivalent_person_ids':[pid],'identity_evidence_ids':[],'identity_confidence':'source_scoped_without_reconciliation'} for pid in roles}
     conflicts.update(identity_conflicts)
-    for pid in roles:roles[pid].update(metadata[pid])
+    for pid in roles:
+        roles[pid].update(metadata[pid])
+        if len({(roles[p]['business_unit'],roles[p]['region']) for p in metadata[pid]['equivalent_person_ids']})>1:conflicts.update(metadata[pid]['equivalent_person_ids'])
     return roles,conflicts
 def observed(store,c,company,roles,conflicts,known_domains):
     q=select(claims).where(claims.c.object_id==company,claims.c.predicate=='professional_email_candidate',claims.c.status=='accepted').order_by(claims.c.id).limit(4001)
     rows=list(c.execute(q).mappings())
     if len(rows)>4000:raise ValueError('Company email evidence budget exhausted')
+    from .domain_context import observations as domain_observations,eligible
+    domain_records=domain_observations(store,c,company)
     out=defaultdict(list)
     for r in rows:
         pid=r['subject_id']
@@ -101,14 +109,14 @@ def observed(store,c,company,roles,conflicts,known_domains):
         address=v.get('email','')
         if not isinstance(address,str) or '@' not in address:continue
         domain=mail_routing.valid_domain(address.rsplit('@',1)[1])
-        if domain not in known_domains:continue
+        if domain not in known_domains or domain not in eligible(domain_records,roles[pid]):continue
         address=business_email(address,domain)
         if not address:continue
         ev=evidence(c,r)
         role=roles[pid]
         canonical=role['canonical_person_id']
         out[canonical].append({'person_id':canonical,'source_person_id':pid,'email':address,'domain':domain,'first':role['first'],'last':role['last'],
-                         'role_id':role['role_id'],'origin':v['origin'],**ev})
+                         'role_id':role['role_id'],'origin':v['origin'],'business_unit':role['business_unit'],'region':role['region'],**ev})
     return out
 def reverse_conflict(store,c,address,pid,company,*,equivalent_ids=()):
     # Local reverse lookup only. No inferred address is sent to a search or
@@ -167,22 +175,26 @@ def project(store,c,company_id,body,*,include_mailbox=False,methods=None,target_
     A derived receipt never authorizes reuse; all contributing claims are
     rechecked. Candidate addresses are confined to this private research view.
     """
-    methods=set(methods) if methods is not None else {'pattern','generation','reverse','ranking','dns_cache'}
+    from .research_controls import projection_methods
+    methods=set(methods) if methods is not None else projection_methods()
     if store.blocked(c,company_id):return {'company_id':company_id,'status':'suppressed','people':[],'patterns':[],'domains':[]}
     company=c.execute(select(entities.c.label).where(entities.c.id==company_id)).scalar_one_or_none()
     if not company:return {'company_id':company_id,'status':'unavailable','people':[],'patterns':[],'domains':[]}
     from .discovery_scope import reviewed_websites
     websites=reviewed_websites(c,company_id)
-    known=domains(store,c,company_id)
+    from .domain_context import observations,eligible,patterns as scoped_patterns
+    domain_records=observations(store,c,company_id)
+    known=eligible(domain_records)
     limit=candidate_limit()
     validations={d:(mail_routing.cached(c,d) if 'dns_cache' in methods else None) or {'status':'NOT_CHECKED','mode':'disabled_or_not_cached','mailbox_verification':'NOT_CHECKED'} for d in known}
     roles,conflicts=company_roles(store,c,company_id)
     obs=observed(store,c,company_id,roles,conflicts,known)
+    obs={pid:[r for r in rs if r['domain'] in eligible(domain_records,roles[pid])] for pid,rs in obs.items()}
     examples=[r for pid,rs in obs.items() for r in rs if r['origin']=='published' and r['first'] and r['last']]
     if 'reverse' in methods:
         bad={(r['person_id'],r['email']) for r in examples if reverse_conflict(store,c,r['email'],r['person_id'],company_id,equivalent_ids=roles[r['person_id']]['equivalent_person_ids'])}
         examples=[r for r in examples if (r['person_id'],r['email']) not in bad]
-    full_patterns=[p for d in known for p in learn(examples,d)] if 'pattern' in methods else []
+    full_patterns=[p for d in known for p in scoped_patterns(examples,d)] if 'pattern' in methods else []
     people=reviewed_people(store,c,company_id,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=getattr(body,'contacts_per_company',2),only_person_id=target_person_id)
     weights=scoring_weights()
     outputs=[]
@@ -198,7 +210,10 @@ def project(store,c,company_id,body,*,include_mailbox=False,methods=None,target_
         if requested_pid in conflicts or not role:
             result['unresolved_conflicts'].append('ambiguous professional identity or employment evidence')
             result['final_enrichment_status']='CONFLICTING_EVIDENCE';continue
-        if not known:
+        person_domains=eligible(domain_records,role)
+        result['candidate_company_domains']=sorted(person_domains)
+        result['employment_scope']={k:role[k] for k in ('business_unit','region')}
+        if not person_domains:
             result['final_enrichment_status']='INSUFFICIENT_EVIDENCE';result['failed_or_blocked_methods'].append('reviewed_mail_domain_missing');continue
         by_address=defaultdict(list)
         for r in obs.get(pid,[]):by_address[r['email']].append(r)
@@ -210,10 +225,10 @@ def project(store,c,company_id,body,*,include_mailbox=False,methods=None,target_
         ranked=[]
         for address,records in by_address.items():
             d=records[0]['domain']
-            item={'email':address,'domain':d,'classification':source_tier(records,d,websites),'status':'observed','evidence':records,'domain_evidence':known[d],
+            item={'email':address,'domain':d,'classification':source_tier(records,d,websites),'status':'observed','evidence':records,'domain_evidence':person_domains[d],
                   'origin_families':sorted({x['origin_family'] for x in records}),'mailbox_verification':'NOT_CHECKED','domain_validation':validations[d],
                   'pattern_confidence':'not_applicable','conflicts':[],'recency':recency(records)}
-            if 'reverse' in methods and reverse_conflict(store,c,address,pid,company_id,equivalent_ids=role['equivalent_person_ids']):item['conflicts'].append('other current reviewed identity claims same address')
+            if reverse_conflict(store,c,address,pid,company_id,equivalent_ids=role['equivalent_person_ids']):item['conflicts'].append('other current reviewed identity claims same address')
             if validations[d]['status'] in {'NO_MAIL_SERVICE','DOMAIN_NOT_FOUND'}:item['conflicts'].append('negative mail routing')
             if include_mailbox:
                 from .contact_export import mailbox_assessment
@@ -229,14 +244,14 @@ def project(store,c,company_id,body,*,include_mailbox=False,methods=None,target_
         if result['unresolved_conflicts']:
             result['final_enrichment_status']='CONFLICTING_EVIDENCE';continue
         if not ranked and 'pattern' in methods and 'generation' in methods and role['first'] and role['last']:
-            for d in known:
+            for d in person_domains:
                 if validations[d]['status'] in {'NO_MAIL_SERVICE','DOMAIN_NOT_FOUND'}:continue
-                pats=learn(examples,d,exclude_person=pid)
+                pats=scoped_patterns(examples,d,target=role,exclude_person=pid)
                 result['learned_company_patterns'].extend(pats)
                 occupied={r['email'] for other,rs in obs.items() if other!=pid for r in rs}
                 for item in generate(role['first'],role['last'],d,pats,occupied,limit=limit):
-                    if 'reverse' in methods and reverse_conflict(store,c,item['email'],pid,company_id,equivalent_ids=role['equivalent_person_ids']):continue
-                    item.update(domain=d,domain_evidence=known[d],domain_validation=validations[d],recency=recency([r for r in examples if r['claim_id'] in item['pattern_evidence_ids']]),generation_method='company_specific_reviewed_pattern')
+                    if reverse_conflict(store,c,item['email'],pid,company_id,equivalent_ids=role['equivalent_person_ids']):continue
+                    item.update(domain=d,domain_evidence=person_domains[d],business_unit=role['business_unit'],region=role['region'],domain_validation=validations[d],recency=recency([r for r in examples if r['claim_id'] in item['pattern_evidence_ids']]),generation_method='company_specific_reviewed_pattern')
                     ranked.append(item)
         if 'ranking' in methods:
             ranked=[ranking(x,weights) for x in ranked]
@@ -250,7 +265,7 @@ def project(store,c,company_id,body,*,include_mailbox=False,methods=None,target_
         elif not by_address:result['final_enrichment_status']='INSUFFICIENT_EVIDENCE'
     from .company_identity import corporate_context
     return {'company_id':company_id,'company':company,'status':'evaluated','people':outputs,'reviewed_website_domains':sorted(websites),'corporate_identity_context':corporate_context(store,c,company_id),
-            'patterns':full_patterns,'domains':[{'domain':d,'evidence':ev,'validation':validations[d]} for d,ev in sorted(known.items())],
+            'patterns':full_patterns,'domain_history':domain_records,'domains':[{'domain':d,'evidence':ev,'validation':validations[d]} for d,ev in sorted(known.items())],
             'diagnostics':{'current_reviewed_roles':len(roles),'entity_conflicts':len(conflicts),'reviewed_email_observations':sum(map(len,obs.values())),
                 'patterns_learned':len(full_patterns),'domains_resolved':len(known),'candidate_count':sum(len(p['ranked_candidates']) for p in outputs),'inferred_candidates':sum(len(p['inferred_email_candidates']) for p in outputs),'unresolved_people':sum(not p['ranked_candidates'] for p in outputs)}}
 
@@ -266,7 +281,9 @@ def refresh_request(store,request_id,*,dns_enabled=None):
     from .demand import requests,results,LeadRequest
     from .contact_queue import wakes
     start=time.monotonic()
+    from .research_controls import active
     if dns_enabled is None:dns_enabled=os.environ.get('KW_EMAIL_DNS_ENABLED')=='1'
+    dns_enabled=dns_enabled and active('domain_validation')
     def active(c,lock=False):
         q=select(wakes.c.state).where(wakes.c.request_id==request_id)
         if lock and c.dialect.name=='postgresql':q=q.with_for_update()
@@ -306,7 +323,7 @@ def refresh_request(store,request_id,*,dns_enabled=None):
             c.execute(delete(research_receipts).where(research_receipts.c.request_id==request_id,research_receipts.c.company_id==cid))
             stamp=utcnow();expiry=stamp+timedelta(days=7)
             for pattern in p['patterns']:
-                insert_once(c,pattern_receipts,{'id':key('email_pattern',[cid,pattern['domain'],pattern['pattern']]),'company_id':cid,'domain':pattern['domain'],'pattern':pattern['pattern'],'evidence_json':json.dumps(pattern,sort_keys=True),'computed_at':stamp,'expires_at':expiry})
+                insert_once(c,pattern_receipts,{'id':key('email_pattern',[cid,pattern['domain'],pattern['pattern'],pattern.get('business_unit'),pattern.get('region')]),'company_id':cid,'domain':pattern['domain'],'pattern':pattern['pattern'],'evidence_json':json.dumps(pattern,sort_keys=True),'computed_at':stamp,'expires_at':expiry})
             summary=p.get('diagnostics',{}).copy()
             summary['statuses']=dict(Counter(x['final_enrichment_status'] for x in p['people']))
             summary['dns_statuses']=dict(Counter(x['validation']['status'] for x in p['domains']))

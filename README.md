@@ -262,3 +262,42 @@ evidence. No inferred address becomes a canonical observed fact.
 Apply migration 0010_document_evidence and reapply deploy/roles.sql before
 running the updated services. Independent live acquisition and benchmark
 gates remain mandatory.
+
+
+#### Scoped domains, narrative extraction and acquisition replay
+
+Mail-domain evidence accepts the original string or an explicit object with
+domain, business_unit, region, valid_from and valid_to. The private projection
+shows current, stale, future and historical associations. Historical evidence
+never authorizes candidate generation; conflicting retirement/current claims
+require a later explicit start date. A scoped domain only applies to a
+professional with matching reviewed employment context. No domain is inherited
+from a parent or from an unrelated business unit. Pattern learning is
+partitioned by exact reviewed unit/region (including unknown scope). This is
+conservative: unlabelled scope is not silently assigned to a division.
+
+Existing HTML/JSON-LD/PDF tools are reused. The narrative parser accepts
+bounded explicit name/title/employer sentences and labelled contact records;
+it does not borrow email addresses from other paragraphs. All findings remain
+pending until reviewed. The scheduler now permits up to two identity sources,
+two domain sources and three contact sources per account, subject to the
+unchanged 200-job request and daily fetch ceilings. It checks prerequisites
+between batches. Source and claim approvals remain mandatory; it does not
+autonomously grant itself permission to collect data.
+
+The private acquisition_experiments CLI runs baseline, full and nine
+method-disabled variants through the actual collection worker on independent
+SQLite copies. init ROOT MANIFEST COLD_SEED [--warm-seed WARM_SEED] [--exclude
+DEVELOPMENT_MANIFEST] creates isolated copies. advance ROOT MODE VARIANT CORPUS
+APPROVALS [--review-ids REVIEW_IDS] runs a bounded round against a hash-pinned
+replay corpus. Review IDs must come from pending evidence within that variant.
+freeze ROOT MODE VARIANT produces immutable predictions and hash receipt;
+use email_evaluation to evaluate against separate truth. Cold seed allows
+registry/qualification only; warm seed may contain approved prior evidence.
+The graph-reuse ablation uses the cold seed. All replay source documents must
+be hash-pinned, with exact approved URLs. Optional frozen search receipts use
+query hashes and the existing permission/budget objects. No live DNS or
+mailbox calls occur during replay. Domain-validation live ablation still
+requires a controlled live run; replay is not live acquisition accuracy.
+Source permissions, truth labels, and independently reviewed decisions must
+be supplied privately, never committed to the repository.

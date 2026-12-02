@@ -38,7 +38,8 @@ def accept(store,claim_id,reviewer):
             if r['predicate']=='mail_domain':
                 from .mail_routing import valid_domain
                 from .enrichment import FREE_DOMAINS
-                if not valid_domain(v) or v in FREE_DOMAINS:raise ValueError('Invalid corporate mail-domain proposal')
+                from .domain_context import parse
+                parse(v)
             if r['predicate']=='company_profile' and not company_profile(v):raise ValueError('Invalid company profile')
             if r['predicate']=='business_channel':
                 if not isinstance(v,dict) or v.get('owner')!='company' or v.get('published') is not True:raise PermissionError('Unreviewed company channel')
@@ -59,7 +60,8 @@ def accept(store,claim_id,reviewer):
             v['identity_reviewed']=True
         elif r['predicate']=='professional_email_candidate':
             domains=c.execute(select(claims).where(claims.c.subject_id==r['object_id'],claims.c.predicate=='mail_domain')).mappings()
-            if not any(usable(c,d) and named_email(v.get('email',''),json.loads(d['value_json'])) for d in domains):raise PermissionError('Work domain not established')
+            from .domain_context import role_domains
+            if not any(named_email(v.get('email',''),d) for d in role_domains(store,c,r['object_id'],r['subject_id'])):raise PermissionError('Work domain not established for reviewed employment scope')
             if v.get('origin') not in {'published','approved_provider'}:raise PermissionError('Unobserved channel')
             v['association_reviewed']=True
         elif r['predicate']=='professional_phone':
@@ -68,6 +70,9 @@ def accept(store,claim_id,reviewer):
         elif r['predicate']=='professional_departure':
             if v.get('explicit_departure') is not True:raise PermissionError('Explicit confirmed departure required')
         elif not isinstance(v.get('title'),str):raise ValueError('Missing role')
+        else:
+            from .domain_context import scope
+            if any(v.get(k) is not None and not value for k,value in scope(v).items()):raise ValueError('Invalid employment scope')
         # Original snapshot/time preserved; reviewer explicitly confirms association.
         new=store.claim(c,r['subject_id'],r['predicate'],v,r['snapshot_id'],r['locator'],object_id=r['object_id'],status='accepted',valid_from=r['valid_from'],valid_to=r['valid_to'])
         if new==claim_id:store.review(c,claim_id,'accepted')

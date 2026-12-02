@@ -61,7 +61,8 @@ def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,
     seen=set();unique=[]
     for x in ordered:
         marker=(person_token(x['name']),normalized(x['title']),x['linkedin_url']) if x['linkedin_url'] else None
-        if marker and marker in seen:continue
+        from .research_controls import active
+        if marker and marker in seen and active('entity_reconciliation'):continue
         if marker:seen.add(marker)
         unique.append(x)
     return unique[:limit]

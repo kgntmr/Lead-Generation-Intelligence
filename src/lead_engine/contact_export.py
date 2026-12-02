@@ -62,6 +62,12 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
         if (company['native_id'] or '').startswith('CRO:'):base['company_cro_number']=company['native_id'][4:]
     for pred,col,days in [('mail_domain','company_domain',60),('description','company_description',365),('company_profile','company_linkedin_url',60),('company_type','company_type',365),('business_address','company_business_address',365),('company_industry','company_industry',365)]:
         v,r=unique(accepted(c,company_id,pred,days=days))
+        if pred=='mail_domain':
+            from .email_intelligence import domains
+            current_domains=domains(store,c,company_id)
+            if len(current_domains)==1:
+                v=next(iter(current_domains));r=c.execute(select(claims).where(claims.c.id==current_domains[v][0]['claim_id'])).mappings().one()
+            else:v=None
         if pred=='company_profile':v=company_profile(v)
         if isinstance(v,str):setfield(base,ev,col,v,r)
     a=assessment_for(store,c,company_id)
@@ -109,7 +115,7 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
                     setfield(row,evidence,'contact_email_address',top['email'],er)
                     row['contact_email_origin']=top['evidence'][0]['origin']
                     row['contact_email_address_status']='not_checked'
-                    if not row['company_domain']:
+                    if row['company_domain']!=top['domain']:
                         d=c.execute(select(claims).where(claims.c.id==top['domain_evidence'][0]['claim_id'])).mappings().one()
                         setfield(row,evidence,'company_domain',top['domain'],d)
                     row['best_contact_channel']='direct_work_email'
@@ -117,7 +123,8 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
             else:
                 email,er=unique(accepted(c,pid,'professional_email_candidate',company_id))
                 if isinstance(email,dict) and email.get('association_reviewed') is True and email.get('origin') in {'published','approved_provider'}:
-                    address=named_email(email.get('email',''),row['company_domain']) if row['company_domain'] else None
+                    from .domain_context import role_domains
+                    address=named_email(email.get('email',''),row['company_domain']) if row['company_domain'] and row['company_domain'] in role_domains(store,c,company_id,pid) else None
                     if address:
                         setfield(row,evidence,'contact_email_address',address,er);row['contact_email_origin']=email['origin'];row['contact_email_address_status']='not_checked'
                         row['best_contact_channel']='direct_work_email'

@@ -10,6 +10,8 @@ from .titles import match_title,linkedin_reference,normalized
 from .enrichment import document_candidates,EMAIL
 from .email_patterns import business_email
 from .contact_export import fixed_line,company_profile
+from .narrative_records import records
+from .domain_context import label as scope_label
 
 DELIMITER=re.compile(r'\s+(?:[—–|]|-)\s+|\s*\|\s*')
 NAME_STOP={'team','management','leadership','executive','director','finance','contact','about','company','chief','officer','staff','board','head','department','report','welcome','former','our','meet','senior','manager','sales','operations'}
@@ -73,6 +75,14 @@ def parse_text_records(blocks,domain,company,target_ids,mode,custom,aliases=()):
                     if address:links=['mailto:'+address]
                 out.append(item(name,title,line,links,domain,f'{location}, line {i+1}'))
             if len(out)>=20:return out
+        for rec,start,end,method in records(lines,company,aliases):
+            if not matched(rec['name'],rec['title'],rec['employer'],company,target_ids,mode,custom,False,aliases):continue
+            links=['mailto:'+rec['email']] if rec.get('email') and business_email(rec['email'],domain) else []
+            # Do not use free-text name-pattern matches in prose.
+            obs=item(rec['name'],rec['title'],'',links,domain,f'{location}, lines {start}-{end}, {method}')
+            obs.update(business_unit=scope_label(rec.get('business_unit')),region=scope_label(rec.get('region')))
+            if not any((o['name'],o['title'],o['email'])==(obs['name'],obs['title'],obs['email']) for o in out):out.append(obs)
+            if len(out)>=20:return out
     return out
 
 def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),first_party=False,aliases=()):
@@ -117,6 +127,17 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
     for i,p in enumerate(soup.select('p,li')[:800]):
         fields=[clean(x) for x in DELIMITER.split(p.get_text(' ',strip=True))]
         if len(fields)==3:add(*fields,p,f'HTML text record {i+1}')
+        if len(out)>=20:break
+        # Independently scoped paragraph; never borrow links from sibling records.
+        block=p.get_text('\n',strip=True).splitlines()
+        for rec,start,end,method in records(block,company,aliases):
+            if not matched(rec['name'],rec['title'],rec['employer'],company,target_ids,mode,custom,False,aliases):continue
+            links=['mailto:'+rec['email']] if rec.get('email') and business_email(rec['email'],domain) else []
+            obs=item(rec['name'],rec['title'],'',links,domain,f'HTML paragraph {i+1}, lines {start}-{end}, {method}')
+            obs.update(business_unit=scope_label(rec.get('business_unit')),region=scope_label(rec.get('region')))
+            sig=(obs['name'].casefold(),obs['title'].casefold(),obs['email'],obs['linkedin'],obs['phone'])
+            if sig not in seen:out.append(obs);seen.add(sig)
+            if len(out)>=20:return out
     return out
 
 def company_channels(raw,domain,company,first_party):

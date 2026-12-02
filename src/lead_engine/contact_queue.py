@@ -13,7 +13,7 @@ from .demand import requests,results,LeadRequest
 from .acquisition import checked_url
 from .professional import fresh
 from .discovery_scope import scopes,validate_fields as validate_scope,read_scope,family,reviewed_websites
-from . import publisher_discovery,email_intelligence,reverse_publisher_discovery,document_evidence
+from . import publisher_discovery,email_intelligence,reverse_publisher_discovery,document_evidence,research_controls
 
 bindings=Table('professional_source_bindings',m,
     Column('policy_id',ForeignKey('source_policies.id'),primary_key=True),
@@ -88,6 +88,12 @@ def begin_discovery(store,request_id):
         if not wake or wake['state']=='cancelled':raise PermissionError('Wake unavailable')
         c.execute(update(wakes).where(wakes.c.request_id==request_id).values(state='discovering',updated_at=utcnow()))
 
+def policy_stage(fields):
+    f=set(json.loads(fields) if isinstance(fields,str) else fields)
+    if f=={'company_identity_discovery'}:return 'identity'
+    if f=={'mail_domain_discovery'}:return 'domain'
+    return 'contact'
+
 def enqueue(store,request_id):
     with store.engine.begin() as c:
         q=select(wakes).where(wakes.c.request_id==request_id)
@@ -98,26 +104,38 @@ def enqueue(store,request_id):
         request=c.execute(select(requests).where(requests.c.id==request_id)).mappings().one()
         if request['state']!='completed':raise PermissionError('Company selection incomplete')
         company_ids=c.execute(select(results.c.entity_id).where(results.c.request_id==request_id)).scalars().all()
-        candidates=c.execute(select(bindings,source_policies.c.id,source_policies.c.source_id,source_policies.c.url).join(source_policies,source_policies.c.id==bindings.c.policy_id).where(bindings.c.company_id.in_(company_ids),source_policies.c.enabled.is_(True),source_policies.c.expires_at>utcnow(),source_policies.c.adapter=='professional_page')).mappings().all()
+        candidates=c.execute(select(bindings,source_policies.c.id,source_policies.c.source_id,source_policies.c.url,source_policies.c.allowed_fields).join(source_policies,source_policies.c.id==bindings.c.policy_id).where(bindings.c.company_id.in_(company_ids),source_policies.c.enabled.is_(True),source_policies.c.expires_at>utcnow(),source_policies.c.adapter=='professional_page')).mappings().all()
         # Prefer reviewed-role yield, then stable source ID. Bound each account.
-        prior=c.execute(select(bindings.c.company_id,func.count()).select_from(tasks.join(jobs,jobs.c.id==tasks.c.job_id).join(bindings,bindings.c.policy_id==jobs.c.policy_id)).where(tasks.c.request_id==request_id).group_by(bindings.c.company_id)).all()
-        counts=dict(prior);total=sum(counts.values());n=0
+        prior=c.execute(select(bindings.c.company_id,source_policies.c.allowed_fields,func.count()).select_from(tasks.join(jobs,jobs.c.id==tasks.c.job_id).join(bindings,bindings.c.policy_id==jobs.c.policy_id).join(source_policies,source_policies.c.id==jobs.c.policy_id)).where(tasks.c.request_id==request_id).group_by(bindings.c.company_id,source_policies.c.allowed_fields)).all()
+        from collections import Counter
+        counts=Counter()
+        for cid,fields,n in prior:counts[cid,policy_stage(fields)]+=n
+        total=sum(counts.values());n=0
+        # Independent stage budgets prevent identity lookups from consuming
+        # all contact research slots. The global 200 job ceiling is unchanged.
+        from .email_intelligence import domains as current_domains
+        readiness={cid:(reviewed_websites(c,cid),current_domains(store,c,cid)) for cid in company_ids}
+        def ready(p):
+            websites,mail=readiness[p['company_id']]
+            stage=policy_stage(p['allowed_fields'])
+            if stage=='domain' and not research_controls.active('domain_resolution'):return False
+            return stage=='identity' or (stage=='domain' and p['domain'] in websites) or (stage=='contact' and p['domain'] in mail)
         def quality(p):
             return c.execute(select(func.count()).select_from(claims.join(snapshots,claims.c.snapshot_id==snapshots.c.id)).where(snapshots.c.source_id==p['source_id'],claims.c.predicate=='works_at',claims.c.status=='accepted')).scalar_one()
-        ranked=sorted(candidates,key=lambda p:(-quality(p),p['policy_id']))
+        ranked=sorted((p for p in candidates if ready(p)),key=lambda p:({'identity':0,'domain':1,'contact':2}[policy_stage(p['allowed_fields'])],-quality(p),p['policy_id']))
         # One source per publisher first, then remaining approved alternatives.
         first=[];rest=[];seen=set()
         for p in ranked:
-            marker=(p['company_id'],family(p['url']))
+            marker=(p['company_id'],policy_stage(p['allowed_fields']),family(p['url']))
             (rest if marker in seen else first).append(p);seen.add(marker)
         for p in first+rest:
-            cid=p['company_id']
-            if store.blocked(c,cid) or counts.get(cid,0)>=3 or total+n>=200:continue
+            cid=p['company_id'];stage=policy_stage(p['allowed_fields'])
+            if store.blocked(c,cid) or counts[cid,stage]>={'identity':2,'domain':2,'contact':3}[stage] or total+n>=200:continue
             jid=key('professional_job',[request_id,p['policy_id']])
             inserted=insert_once(c,jobs,dict(id=jid,policy_id=p['policy_id'],state='queued',due_at=utcnow(),attempts=0,created_at=utcnow()))
             if inserted:
                 c.execute(tasks.insert().values(job_id=jid,request_id=request_id));n+=1
-                counts[cid]=counts.get(cid,0)+1
+                counts[cid,stage]+=1
         c.execute(update(wakes).where(wakes.c.request_id==request_id).values(state='queued',updated_at=utcnow()))
         return n
 
@@ -178,28 +196,38 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=Non
     if search_approval is None and fetcher is None:search_approval=publisher_discovery.Approval.from_env()
     if search_approval is not None:
         begin_discovery(store,request_id)
-        publisher_discovery.discover(store,request_id,search_approval,searcher=searcher)
+        try:publisher_discovery.discover(store,request_id,search_approval,searcher=searcher)
+        except PermissionError:
+            if state(store,request_id)['state']=='cancelled':return state(store,request_id)
+            # An expired or unavailable search approval must not stop already
+            # permitted publisher collection.
     enqueue(store,request_id)
     remaining=max_jobs
     width=collection_parallelism(store)
     started=time.monotonic()
     while remaining and time.monotonic()-started<180:
+        # Re-evaluate current stage prerequisites between finite batches.
+        try:enqueue(store,request_id)
+        except PermissionError:
+            if state(store,request_id)['state']=='cancelled':break
+            raise
         batch=lease_batch(store,request_id,min(width,remaining))
         if not batch:break
         remaining-=len(batch)
         if len(batch)==1:collect_job(store,batch[0],fetcher or fetch)
         else:
             with ThreadPoolExecutor(max_workers=len(batch)) as pool:
-                list(pool.map(lambda job:collect_job(store,job,fetcher or fetch),batch))
+                futures=[research_controls.submit_context(pool,collect_job,store,job,fetcher or fetch) for job in batch]
+                for future in futures:future.result()
     # Retryable jobs remain queued with a persisted next-due timestamp.
     # A finite wake never sleeps through a provider outage.
     if reverse_approval is None and fetcher is None:
         reverse_approval=reverse_publisher_discovery.ReverseApproval.from_env()
-    if reverse_approval is not None and state(store,request_id)['state']!='cancelled':
+    if reverse_approval is not None and research_controls.active('reverse_discovery') and state(store,request_id)['state']!='cancelled':
         try:reverse_publisher_discovery.discover(store,request_id,reverse_approval,searcher=reverse_searcher)
         except PermissionError:pass  # cancellation/expired disclosure remains fail-closed
     if email_intelligence.enabled():
-        try:email_intelligence.refresh_request(store,request_id)
+        try:email_intelligence.refresh_request(store,request_id,dns_enabled=False if fetcher is not None else None)
         except Exception as exc:
             # Do not log addresses or exception payloads; retain explicit stage failure.
             import logging

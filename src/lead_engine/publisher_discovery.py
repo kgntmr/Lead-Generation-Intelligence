@@ -136,11 +136,15 @@ def request_accounts(store,c,request_id,lock=False):
     return list(c.execute(select(entities).join(results,results.c.entity_id==entities.c.id).where(results.c.request_id==request_id,entities.c.kind=='legal_entity').order_by(entities.c.id).limit(100)).mappings())
 
 def approved_domain(c,company):
+    from .domain_context import parse
     vals=set()
     for r in c.execute(select(claims).where(claims.c.subject_id==company,claims.c.predicate=='mail_domain',claims.c.status=='accepted')).mappings():
         if fresh(r):
             v=json.loads(r['value_json'])
-            if isinstance(v,str) and re.fullmatch(r'[a-z0-9.-]{3,253}',v):vals.add(v)
+            try:
+                parsed=parse(v)
+                if parsed['temporal_status']=='current' and not parsed['region'] and not parsed['business_unit']:vals.add(parsed['domain'])
+            except (TypeError,ValueError):continue
     return next(iter(vals)) if len(vals)==1 else None
 
 def discover(store,request_id,approval,*,searcher=None):
