@@ -181,3 +181,24 @@ def test_explicit_nonpattern_published_email_and_publication_date():
     assert publication_date(raw)=='2026-01-15'
     rows=parse_text_records([('page 1','Alice Example | CFO | Synthetic Industrial Foods Ltd | alexander@example.org')],'example.org','Synthetic Industrial Foods Ltd',['finance.cfo'],'equivalent',())
     assert rows[0]['email']=='alexander@example.org'
+
+
+def test_projection_baseline_full_ablation_without_label_access(prod_store,seeded):
+    from lead_engine.email_experiments import run,inputs
+    from lead_engine.email_evaluation import evaluate
+    company,_,_,_=fixture(prod_store,seeded);target,_,_=build(prod_store,company)
+    manifest={'cohort':'synthetic-fixture','items':[{'id':'one','company_id':company,'person_id':target}]}
+    runs=run(prod_store,manifest)
+    assert len(runs)==7
+    # Truth is independently supplied only after prediction generation.
+    truth={'cohort':'synthetic-fixture','items':[{'id':'one','independently_established_current_emails':['elise.oconnor@example.org']}]}
+    baseline=evaluate(runs['baseline_observed_only'],truth);full=evaluate(runs['full'],truth)
+    assert baseline['counts']['returned']==0
+    assert full['counts']['top1_correct']==1 and full['counts']['inferred']==1
+    assert full['counts']['independent_mailbox_positive']==0
+    for name in ('without_pattern','without_generation'):
+        assert evaluate(runs[name],truth)['counts']['returned']==0
+    assert runs['full']['mode']=='warm_graph_projection'
+    with pytest.raises(ValueError):inputs(manifest,manifest)
+    contaminated={'cohort':'synthetic-fixture','items':[{**manifest['items'][0],'email':'elise.oconnor@example.org'}]}
+    with pytest.raises(ValueError):inputs(contaminated)

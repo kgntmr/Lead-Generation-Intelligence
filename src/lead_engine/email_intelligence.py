@@ -141,7 +141,7 @@ def ranking(candidate,weights):
     candidate['evidence_strength']=candidate['classification'];candidate['identity_confidence']='reviewed_current_role'
     candidate['domain_confidence']='reviewed_exact_employer'
     return candidate
-def project(store,c,company_id,body,*,include_mailbox=False,methods=None):
+def project(store,c,company_id,body,*,include_mailbox=False,methods=None,target_person_id=None):
     """Read-only projection from current reviewed claims, no network or writes.
 
     A derived receipt never authorizes reuse; all contributing claims are
@@ -160,7 +160,7 @@ def project(store,c,company_id,body,*,include_mailbox=False,methods=None):
         bad={(r['person_id'],r['email']) for r in examples if reverse_conflict(store,c,r['email'],r['person_id'],company_id)}
         examples=[r for r in examples if (r['person_id'],r['email']) not in bad]
     full_patterns=[p for d in known for p in learn(examples,d)] if 'pattern' in methods else []
-    people=reviewed_people(store,c,company_id,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=getattr(body,'contacts_per_company',2))
+    people=reviewed_people(store,c,company_id,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=getattr(body,'contacts_per_company',2),only_person_id=target_person_id)
     weights=scoring_weights()
     outputs=[]
     for person in people:
@@ -243,8 +243,10 @@ def refresh_request(store,request_id,*,dns_enabled=None):
     from .contact_queue import wakes
     start=time.monotonic()
     if dns_enabled is None:dns_enabled=os.environ.get('KW_EMAIL_DNS_ENABLED')=='1'
-    def active(c):
-        return c.execute(select(wakes.c.state).where(wakes.c.request_id==request_id)).scalar_one_or_none() in {'pending','queued','discovering'}
+    def active(c,lock=False):
+        q=select(wakes.c.state).where(wakes.c.request_id==request_id)
+        if lock and c.dialect.name=='postgresql':q=q.with_for_update()
+        return c.execute(q).scalar_one_or_none() in {'pending','queued','discovering'}
     with store.engine.connect() as c:
         if not active(c):return {'state':'cancelled_or_missing'}
         r=c.execute(select(requests).where(requests.c.id==request_id)).mappings().one()
@@ -259,7 +261,10 @@ def refresh_request(store,request_id,*,dns_enabled=None):
         for offset in range(0,min(len(missing),20),4):
             with store.engine.connect() as c:
                 if not active(c):break
-            batch=missing[offset:offset+4][:20-offset]
+                still_allowed=set()
+                for cid in ids:still_allowed.update(domains(store,c,cid))
+            batch=[d for d in missing[offset:offset+4][:20-offset] if d in still_allowed]
+            if not batch:continue
             with ThreadPoolExecutor(max_workers=4) as pool:
                 answers=list(pool.map(lambda d:mail_routing.check(d,enabled=True),batch))
             checks.update(zip(batch,answers))
@@ -267,7 +272,7 @@ def refresh_request(store,request_id,*,dns_enabled=None):
     for cid in ids:
         with store.engine.begin() as c:
             locked(c)
-            if not active(c):break
+            if not active(c,lock=True):break
             if store.blocked(c,cid):continue
             for d in domains(store,c,cid):
                 if d in checks:mail_routing.save(c,d,checks[d])

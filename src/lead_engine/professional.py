@@ -11,13 +11,15 @@ def fresh(r,max_days=60):
     try:return 0 <= (datetime.now(timezone.utc)-datetime.fromisoformat(r['observed_at'])).days <= max_days
     except (ValueError,TypeError):return False
 
-def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,approved=False,limit=3):
+def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,approved=False,limit=3,only_person_id=None):
     """Call only from an approved private operator context, not company-only API."""
     if not approved:raise PermissionError('Explicit professional-data approval required')
     if not 1<=limit<=3:raise ValueError('Contact limit')
     if store.blocked(c,company_id):return []
-    roles=c.execute(select(claims,entities.c.label).join(entities,entities.c.id==claims.c.subject_id).where(
-        claims.c.object_id==company_id,claims.c.predicate=='works_at',claims.c.status=='accepted',entities.c.kind=='person')).mappings()
+    query=select(claims,entities.c.label).join(entities,entities.c.id==claims.c.subject_id).where(
+        claims.c.object_id==company_id,claims.c.predicate=='works_at',claims.c.status=='accepted',entities.c.kind=='person')
+    if only_person_id:query=query.where(claims.c.subject_id==only_person_id)
+    roles=c.execute(query).mappings()
     from .contact_policy import claim_allowed
     role_groups={}
     for r in roles:

@@ -94,9 +94,10 @@ def eligible(store,c,claim_id,approval):
     # Require current accepted employment and mail-domain association.
     links=c.execute(select(claims).where(claims.c.subject_id==r['subject_id'],claims.c.object_id==r['object_id'],claims.c.predicate=='works_at')).mappings()
     from .professional import fresh
-    if not any(fresh(x) for x in links):raise PermissionError('Current employer not established')
+    from .email_intelligence import usable
+    if not any(usable(c,x) for x in links):raise PermissionError('Current employer not established')
     domains=c.execute(select(claims).where(claims.c.subject_id==r['object_id'],claims.c.predicate=='mail_domain')).mappings()
-    if not any(current(x) and json.loads(x['value_json'])==address.rsplit('@',1)[1] for x in domains):raise PermissionError('Mail domain not established')
+    if not any(usable(c,x) and json.loads(x['value_json'])==address.rsplit('@',1)[1] for x in domains):raise PermissionError('Mail domain not established')
     return address
 
 def verify_once(store,claim_id,approval,*,transport=None,api_key=None):

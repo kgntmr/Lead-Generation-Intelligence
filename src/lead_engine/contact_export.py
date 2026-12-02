@@ -47,7 +47,7 @@ def provenance(c,r):
     document,locator=split_locator(r['locator'])
     return {'claim_id':r['id'],'url':document or src['url'],'observed_at':r['observed_at'],'locator':locator}
 
-def project_company(store,c,company_id,body,request_id):
+def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id=None):
     """No personal field unless explicitly reviewed; conflicts abstain."""
     if store.blocked(c,company_id):return []
     company=c.execute(select(entities).where(entities.c.id==company_id,entities.c.kind.in_(['legal_entity','trading_business','buying_account']))).mappings().first()
@@ -79,10 +79,10 @@ def project_company(store,c,company_id,body,request_id):
         if ch['kind'] in {'switchboard','department_phone'} and not fixed_line(ch['value']):continue
         base[col]=ch['value'];ev[col]={'claim_id':ch['evidence_id'],'locator':ch['locator'],'observed_at':ch['observed_at']}
         if base['best_contact_channel']=='none':base['best_contact_channel']=ch['kind']
-    people=reviewed_people(store,c,company_id,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=getattr(body,'contacts_per_company',2))
+    people=reviewed_people(store,c,company_id,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=getattr(body,'contacts_per_company',2),only_person_id=person_id)
     from .email_intelligence import enabled,project
-    enhanced=enabled()
-    research={x['person_id']:x for x in project(store,c,company_id,body,include_mailbox=True)['people']} if enhanced else {}
+    enhanced=enabled() if enhanced is None else enhanced
+    research={x['person_id']:x for x in project(store,c,company_id,body,include_mailbox=True,target_person_id=person_id)['people']} if enhanced else {}
     out=[]
     for person in people or [None]:
         row=base.copy(); evidence=ev.copy()
