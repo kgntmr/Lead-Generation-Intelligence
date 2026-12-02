@@ -41,6 +41,7 @@ def prepare(reference,input_path,label_path,exclude=None):
 def run(input_path,resolution_path,output_path,commit,base_url='https://leads.komodoworks.com'):
     """Actual authenticated API only. Resolution is company-only, independently reviewed."""
     import httpx
+    from .titles import CONCEPTS
     if base_url!='https://leads.komodoworks.com':raise ValueError('Fixed private dashboard origin required')
     inputs=read_json(input_path);resolution=read_json(resolution_path)
     if resolution['input_sha256']!=sha(input_path):raise ValueError('Resolution input mismatch')
@@ -53,7 +54,7 @@ def run(input_path,resolution_path,output_path,commit,base_url='https://leads.ko
             account=mapping.get(i['id'])
             if not isinstance(account,str) or not re.fullmatch(r'legal_entity:[a-f0-9]{32}',account):
                 predictions.append({'id':i['id'],'rows':[],'state':'unresolved_company'});continue
-            body={'request_key':'benchmark_'+i['id']+'_'+commit[:12],'count':1,'contacts_per_company':3,'only_new':False,'include_provisional':True,'account_ids':[account]}
+            body={'request_key':'benchmark_'+i['id']+'_'+commit[:12],'count':1,'contacts_per_company':3,'title_ids':list(CONCEPTS),'only_new':False,'include_provisional':True,'account_ids':[account]}
             response=client.post('/v1/lead-requests',json=body);response.raise_for_status();rid=response.json()['id']
             status=client.post('/v1/lead-requests/'+rid+'/advance');status.raise_for_status()
             if status.json()['state']!='completed':raise RuntimeError('Bounded company selection incomplete')

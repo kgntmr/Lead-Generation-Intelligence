@@ -82,21 +82,25 @@ def candidate(store,c,row,body):
     evidence=list(c.execute(select(claims).where(claims.c.subject_id==ident,
         claims.c.predicate.in_(['registry_observation','qualification_evidence','description','technology','business_event']),
         claims.c.status.in_(['accepted','observed']))).mappings())
-    sectors=set();terms=[row['label']]; evidence_ids=[]
+    sectors=set();terms=[row['label']]; evidence_ids=[];unknown_activity=False;other_modern_activity=False
     for r in evidence:
         if r['status']=='accepted' and not current(r):continue
         v=json.loads(r['value_json'])
         if r['predicate']=='registry_observation' and isinstance(v,dict):
             if str(v.get('status','')).casefold()!='normal':continue
             if v.get('sector_candidate') in SECTORS:sectors.add(v['sector_candidate']);evidence_ids.append(r['id'])
+            elif 'nace_rev2' in v and not v['nace_rev2']:unknown_activity=True;evidence_ids.append(r['id'])
+            elif v.get('nace_rev2'):other_modern_activity=True
         elif r['predicate']=='qualification_evidence' and current(r) and isinstance(v,dict):
             if v.get('sector') in SECTORS and v.get('country')=='IE':sectors.add(v['sector']);evidence_ids.append(r['id'])
         elif current(r) and isinstance(v,str):terms.append(v[:2000])
-    if not sectors.intersection(body.sectors):return None
+    explicit_unknown=bool(ident in body.account_ids and body.include_provisional and unknown_activity and not sectors and not other_modern_activity)
+    if not sectors.intersection(body.sectors) and not explicit_unknown:return None
     q=tokens(body.query)
     if q and not q.issubset(tokens(' '.join(terms)+' '+' '.join(sectors))):return None
     a=assessment_for(store,c,ident)
     if a['status'] in {'ineligible','suppressed'}:return None
+    if explicit_unknown and a['status']=='qualified':a={'status':'provisional','reasons':['registry activity unknown; independent sector review required']}
     if a['status']!='qualified' and not body.include_provisional:return None
     return {'id':ident,'company':row['label'],'qualification':a,'sector_candidates':sorted(sectors),'evidence_ids':evidence_ids}
 

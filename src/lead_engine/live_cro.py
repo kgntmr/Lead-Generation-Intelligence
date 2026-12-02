@@ -61,8 +61,10 @@ def download(url, output, cap, *, resolver=None, connection=PinnedHTTPS, approva
     try:
         client.request('GET', p.path + ('?' + p.query if p.query else ''), headers={'User-Agent':'KomodoWorks-Research/0.3','Accept-Encoding':'identity'})
         response = client.getresponse()
-        if response.status != 200 or response.getheader('Content-Encoding','identity').lower() != 'identity':
-            raise PermissionError('CRO response not allowed')
+        if response.status != 200:
+            raise PermissionError(f'CRO response not allowed (HTTP {response.status})')
+        if response.getheader('Content-Encoding','identity').lower() != 'identity':
+            raise PermissionError('CRO response not allowed (unsupported content encoding)')
         length = response.getheader('Content-Length')
         if length and int(length) > cap:
             raise ValueError('Response too large')
