@@ -97,8 +97,12 @@ def eligible(store,c,claim_id,approval):
     from .email_intelligence import usable
     if not any(usable(c,x) for x in links):raise PermissionError('Current employer not established')
     domains=c.execute(select(claims).where(claims.c.subject_id==r['object_id'],claims.c.predicate=='mail_domain')).mappings()
-    from .domain_context import role_domains
-    if address.rsplit('@',1)[1] not in role_domains(store,c,r['object_id'],r['subject_id']):raise PermissionError('Mail domain not established')
+    from .domain_context import role_domains,observations,eligible as eligible_domains
+    # A controlled-address diagnostic is explicitly allowlisted and need not
+    # carry a professional title. It may use only an unscoped current domain.
+    # Actual business verification still requires reconciled current employment.
+    approved_domains=eligible_domains(observations(store,c,r['object_id']),{}) if approval.controlled_only else role_domains(store,c,r['object_id'],r['subject_id'])
+    if address.rsplit('@',1)[1] not in approved_domains:raise PermissionError('Mail domain not established')
     return address
 
 def verify_once(store,claim_id,approval,*,transport=None,api_key=None):
