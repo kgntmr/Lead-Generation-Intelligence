@@ -9,7 +9,7 @@ acquisition experiments separately before claiming production performance.
 from pathlib import Path
 import sqlite3,json,re,os,time,hashlib
 from sqlalchemy import select,func
-from .store import Store,entities,claims
+from .store import Store,entities,claims,key
 from .demand import LeadRequest,submit,step,requests,results
 from .contact_queue import register,request_wake,run_request,bindings,state
 from .contact_review import accept
@@ -132,12 +132,19 @@ def open_variant(root,mode,variant):
     if not (folder/'graph.db').is_file():raise FileNotFoundError('Initialize isolated variant first')
     return folder,Store('sqlite:///'+str((folder/'graph.db').resolve()),create_schema=False)
 
-def request_ids(store,manifest,variant,mode):
+def request_ids(store,manifest,variant,mode,*,existing_only=False):
     out={}
     for r in manifest['items']:
         body=LeadRequest(request_key='acq_'+hashlib.sha256((manifest['cohort']+variant+mode+r['id']).encode()).hexdigest()[:40],count=1,account_ids=[r['company_id']],only_new=False,title_ids=r['title_ids'],contacts_per_company=3)
-        rid=submit(store,ACTOR,body);step(store,ACTOR,rid)
-        request_wake(store,ACTOR,rid);out[r['id']]=(rid,body)
+        if existing_only:
+            rid=key('lead_request',[ACTOR,body.request_key])
+            with store.engine.connect() as c:
+                stored=c.execute(select(requests).where(requests.c.id==rid,requests.c.actor==ACTOR)).mappings().one()
+                if stored['request_json']!=body.model_dump_json() or stored['state']!='completed':raise ValueError('Benchmark request not ready to freeze')
+        else:
+            rid=submit(store,ACTOR,body);step(store,ACTOR,rid)
+            request_wake(store,ACTOR,rid)
+        out[r['id']]=(rid,body)
     return out
 
 def advance(root,mode,variant,corpus_path,approvals,review_ids=(),*,live=False):
@@ -182,9 +189,12 @@ def advance(root,mode,variant,corpus_path,approvals,review_ids=(),*,live=False):
             try:register(store,approval,defer_prerequisites=True);registered+=1
             except PermissionError:deferred+=1
         reqs=request_ids(store,manifest,variant,mode);summary={}
+        timings={}
         for ident,(rid,body) in reqs.items():
+            begin=time.monotonic()
             summary[ident]=run_request(store,rid,fetcher=fetcher,max_jobs=manifest['max_jobs_per_wake'],search_approval=search,searcher=searcher,reverse_approval=reverse,reverse_searcher=searcher,dns_resolver=dns_resolver)
-    receipt={'round':len(rounds)+1,'corpus_sha256':corpus_digest,'approvals_sha256':approvals_digest,'registered_sources':registered,'deferred_sources':deferred,'reviewed_claims':reviewed,'elapsed_seconds':round(time.monotonic()-started,6),'external_cost_cents':None if live else 0,'mode':execution_mode,'requests':summary}
+            timings[ident]=round(time.monotonic()-begin,6)
+    receipt={'round':len(rounds)+1,'corpus_sha256':corpus_digest,'approvals_sha256':approvals_digest,'registered_sources':registered,'deferred_sources':deferred,'reviewed_claims':reviewed,'elapsed_seconds':round(time.monotonic()-started,6),'external_cost_cents':None if live else 0,'mode':execution_mode,'requests':summary,'worker_seconds_by_target':timings}
     write_private(folder/('round-%02d.json'%receipt['round']),receipt)
     store.engine.dispose()
     return receipt
@@ -197,7 +207,7 @@ def freeze(root,mode,variant):
     if execution_mode not in {'source_replay','live_acquisition'} or any(r['mode']!=execution_mode for r in mode_receipts):raise ValueError('Mixed or invalid experiment modes')
     rows=[]
     with experiment_without(VARIANTS[variant]), (allow_fixture_dns() if execution_mode=='source_replay' else nullcontext()):
-        reqs=request_ids(store,manifest,variant,mode)
+        reqs=request_ids(store,manifest,variant,mode,existing_only=True)
         with store.engine.connect() as c:
             for r in manifest['items']:
                 rid,body=reqs[r['id']]
@@ -213,7 +223,11 @@ def freeze(root,mode,variant):
                     p=project(store,c,r['company_id'],body)
                     matched=[x for x in p['people'] if person_token(x['professional_name'])==person_token(r['professional_name'])]
                     if len(matched)==1:candidates=matched[0]['ranked_candidates']
-                rows.append({'id':r['id'],'ranked_candidates':candidates,'research_state':st['state'],'projection_seconds':round(time.monotonic()-start,6)})
+                worker_times=[x.get('worker_seconds_by_target',{}).get(r['id']) for x in mode_receipts]
+                rows.append({'id':r['id'],'ranked_candidates':candidates,'research_state':st['state'],
+                             'duration_seconds':round(sum(worker_times),6) if all(isinstance(t,(int,float)) for t in worker_times) else None,
+                             'cost_cents':0 if execution_mode=='source_replay' else None,
+                             'projection_seconds':round(time.monotonic()-start,6)})
     out={'cohort':manifest['cohort'],'mode':execution_mode,'start_condition':mode,'experiment':variant,'disabled_methods':sorted(VARIANTS[variant]),'input_sha256':sha(Path(root)/'manifest.json'),'items':rows,'round_receipts':[{'file':p.name,'sha256':sha(p)} for p in sorted(folder.glob('round-*.json'))]}
     write_private(folder/'predictions.json',out);write_private(folder/'freeze.json',{'predictions_sha256':sha(folder/'predictions.json')})
     store.engine.dispose();return out
@@ -225,11 +239,17 @@ def main():
     i=sub.add_parser('init');i.add_argument('root');i.add_argument('manifest');i.add_argument('cold_seed');i.add_argument('--warm-seed');i.add_argument('--exclude')
     a=sub.add_parser('advance');a.add_argument('root');a.add_argument('mode');a.add_argument('variant');a.add_argument('corpus');a.add_argument('approvals');a.add_argument('--review-ids');a.add_argument('--live',action='store_true')
     f=sub.add_parser('freeze');f.add_argument('root');f.add_argument('mode');f.add_argument('variant')
+    report=sub.add_parser('report');report.add_argument('root');report.add_argument('truth');report.add_argument('output')
     args=p.parse_args()
     if args.command=='init':initialize(args.root,read_json(args.manifest),args.cold_seed,warm_seed=args.warm_seed,exclude=read_json(args.exclude) if args.exclude else None)
     elif args.command=='advance':
         r=advance(args.root,args.mode,args.variant,args.corpus,read_json(args.approvals),read_json(args.review_ids) if args.review_ids else [],live=args.live)
         print(json.dumps({k:v for k,v in r.items() if k!='requests'}))
-    else:
+    elif args.command=='freeze':
         r=freeze(args.root,args.mode,args.variant);print(json.dumps({'mode':r['mode'],'targets':len(r['items']),'experiment':r['experiment']}))
+    else:
+        from .acquisition_report import compare
+        result=compare(args.root,args.truth)
+        write_private(args.output,result)
+        print(json.dumps({'execution_mode':result['execution_mode'],'cohort':result['cohort'],'start_conditions':list(result['conditions'])}))
 if __name__=='__main__':main()

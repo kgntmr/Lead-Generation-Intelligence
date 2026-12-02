@@ -110,6 +110,19 @@ def test_replay_isolation_and_real_document_ablation(tmp_path):
         if v=='full':assert out['items'][0]['ranked_candidates'][0]['domain_validation']['mode']=='fixture'
         if v=='without_domain_validation':assert out['items'][0]['ranked_candidates'][0]['domain_validation']['status']=='NOT_CHECKED'
         assert out['mode']=='source_replay'
+    from lead_engine.acquisition_report import compare
+    truth=tmp_path/'truth.json'
+    truth.write_text(json.dumps({'cohort':'synthetic','items':[{'id':'one','independently_established_current_emails':['alice@example.org']}]}))
+    report=compare(root,truth)
+    assert report['execution_mode']=='source_replay'
+    assert len(report['conditions']['cold']['marginal_effects'])==9
+    assert report['conditions']['cold']['marginal_effects']['document_mining']['candidate_coverage']['difference_percentage_points']==100
+    assert report['conditions']['cold']['variants']['full']['mean_duration_seconds']>=0
+    assert report['conditions']['cold']['variants']['full']['mean_cost_cents']==0
+    assert report['warm_vs_cold_full'] is None
+    changed=root/'cold_full'/'round-01.json'
+    changed.write_text(changed.read_text()+' ')
+    with pytest.raises(ValueError,match='Round receipts'):compare(root,truth)
     assert active('document_mining')
     with experiment_without({'document_mining'}):assert not active('document_mining')
     assert active('document_mining')

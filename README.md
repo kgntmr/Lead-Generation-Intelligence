@@ -327,3 +327,17 @@ be supplied privately, never committed to the repository.
   budgets and source approvals still apply. Live and replay rounds cannot
   be mixed; external cost remains unknown until provider billing is
   independently reconciled. No live benchmarks are implied by fixture tests.
+
+
+#### Complete frozen acquisition comparison
+
+After all eleven variants are frozen, run
+`python -m lead_engine.acquisition_experiments report ROOT TRUTH_JSON OUTPUT_JSON`.
+The report verifies each prediction hash, all recorded round hashes, target
+IDs, method switches, execution mode and identical frozen source protocol
+before opening independent labels. It reports per-variant denominators,
+baseline improvement and all nine marginal effects separately for cold and
+warm cohorts. No incomplete matrix or mixed live/replay comparison is
+accepted. The duration is worker-only; live cost remains unknown until a
+measured provider ledger is available. The comparison never modifies the
+benchmark graph or runs research against the truth labels.
