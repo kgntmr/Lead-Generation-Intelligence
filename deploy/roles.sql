@@ -93,7 +93,7 @@ CREATE POLICY kw_contact_entities ON entities FOR SELECT TO kw_contact_reader US
 DROP POLICY IF EXISTS kw_contact_claims ON claims;
 CREATE POLICY kw_contact_claims ON claims FOR SELECT TO kw_contact_reader USING (
  status='accepted' AND origin_status<>'inferred'
- AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','registry_observation','qualification_evidence','mail_domain','description','company_profile','company_type','business_address','company_industry','business_channel')
+ AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','registry_observation','qualification_evidence','mail_domain','website_domain','description','company_profile','company_type','business_address','company_industry','business_channel')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
  AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id)));
 
@@ -151,7 +151,7 @@ CREATE POLICY kw_contact_worker_insert_entity ON entities FOR INSERT TO kw_conta
  WITH CHECK (kind='person' AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE s.entity_id=entities.id));
 DROP POLICY IF EXISTS kw_contact_operator_claims ON claims;
 CREATE POLICY kw_contact_operator_claims ON claims FOR SELECT TO kw_contact_worker,kw_contact_reviewer,kw_contact_verifier USING (
- predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure','registry_observation','qualification_evidence','mail_domain','description','company_profile','company_type','business_address','company_industry','business_channel')
+ predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure','registry_observation','qualification_evidence','mail_domain','website_domain','description','company_profile','company_type','business_address','company_industry','business_channel')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
  AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id)));
 DROP POLICY IF EXISTS kw_contact_worker_insert_claim ON claims;
@@ -189,11 +189,11 @@ GRANT SELECT,INSERT,UPDATE ON professional_watchlists TO kw_api;
 
 DROP POLICY IF EXISTS kw_company_contact_worker_insert ON claims;
 CREATE POLICY kw_company_contact_worker_insert ON claims FOR INSERT TO kw_contact_worker WITH CHECK (
- status='pending' AND origin_status='pending' AND predicate IN ('business_channel','company_profile')
+ status='pending' AND origin_status='pending' AND predicate IN ('business_channel','company_profile','mail_domain')
  AND object_id IS NULL AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'));
 DROP POLICY IF EXISTS kw_company_contact_reviewer_update ON claims;
 CREATE POLICY kw_company_contact_reviewer_update ON claims FOR UPDATE TO kw_contact_reviewer USING (
- predicate IN ('business_channel','company_profile') AND object_id IS NULL
+ predicate IN ('business_channel','company_profile','mail_domain') AND object_id IS NULL
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'))
  WITH CHECK (status IN ('accepted','rejected','retracted') AND (origin_status<>'inferred' OR status<>'accepted')
  AND object_id IS NULL AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='legal_entity'));
@@ -206,3 +206,22 @@ GRANT SELECT ON publisher_search_runs TO kw_api;
 GRANT SELECT,INSERT,UPDATE ON publisher_search_runs,publisher_search_quotas TO kw_contact_worker;
 GRANT SELECT,INSERT ON publisher_candidates TO kw_contact_worker;
 GRANT SELECT ON publisher_search_runs,publisher_candidates TO kw_contact_reader;
+
+-- Derived research receipts never contain inferred addresses. Separate owner reader.
+GRANT SELECT,INSERT,DELETE ON company_email_pattern_receipts,email_enrichment_receipts TO kw_contact_worker;
+GRANT SELECT,INSERT,UPDATE,DELETE ON email_domain_validation TO kw_contact_worker;
+GRANT SELECT ON email_domain_validation TO kw_contact_reader;
+GRANT SELECT ON email_enrichment_receipts TO kw_api;
+ALTER TABLE company_email_pattern_receipts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_enrichment_receipts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_pattern_worker ON company_email_pattern_receipts;
+CREATE POLICY kw_pattern_worker ON company_email_pattern_receipts FOR ALL TO kw_contact_worker
+ USING (EXISTS(SELECT 1 FROM entities e WHERE e.id=company_id))
+ WITH CHECK (EXISTS(SELECT 1 FROM entities e WHERE e.id=company_id AND e.kind='legal_entity'));
+DROP POLICY IF EXISTS kw_enrichment_worker ON email_enrichment_receipts;
+CREATE POLICY kw_enrichment_worker ON email_enrichment_receipts FOR ALL TO kw_contact_worker
+ USING (EXISTS(SELECT 1 FROM entities e WHERE e.id=company_id))
+ WITH CHECK (EXISTS(SELECT 1 FROM entities e WHERE e.id=company_id AND e.kind='legal_entity'));
+DROP POLICY IF EXISTS kw_enrichment_api ON email_enrichment_receipts;
+CREATE POLICY kw_enrichment_api ON email_enrichment_receipts FOR SELECT TO kw_api
+ USING (EXISTS(SELECT 1 FROM entities e WHERE e.id=company_id));

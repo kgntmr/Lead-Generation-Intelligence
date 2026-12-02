@@ -260,6 +260,22 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             return research_state(ident,u['sub'])
         except KeyError:raise HTTPException(404,'Request unavailable')
         except ValueError:raise HTTPException(409,'Invalid state transition')
+    @app.get('/v1/lead-requests/{ident}/email-intelligence')
+    def email_research(ident:str,u=Depends(owner)):
+        from .email_intelligence import enabled,project,locked
+        if not enabled() or contact_reader is None:raise HTTPException(503,'Private email research unavailable')
+        with store.engine.connect() as c:
+            try:record=demand.find_request(c,u['sub'],ident)
+            except KeyError:raise HTTPException(404,'Request unavailable') from None
+            body=demand.LeadRequest.model_validate_json(record['request_json'])
+            ids=c.execute(select(demand.results.c.entity_id).where(demand.results.c.request_id==ident).limit(200)).scalars().all()
+        with contact_reader.engine.begin() as c:
+            locked(c)
+            items=[]
+            for eid in ids:
+                try:items.append(project(contact_reader,c,eid,body,include_mailbox=True))
+                except ValueError:items.append({'company_id':eid,'status':'evidence_budget_exhausted','people':[]})
+        return {'items':items,'mode':'reviewed_graph_research','inferences_are_not_contact_addresses':True}
     @app.get('/v1/lead-requests/{ident}/contacts')
     def contacts(ident:str,u=Depends(owner)):
         if contact_reader is None:raise HTTPException(503,'Professional data processing is not enabled')

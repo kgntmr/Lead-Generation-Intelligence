@@ -80,6 +80,9 @@ def project_company(store,c,company_id,body,request_id):
         base[col]=ch['value'];ev[col]={'claim_id':ch['evidence_id'],'locator':ch['locator'],'observed_at':ch['observed_at']}
         if base['best_contact_channel']=='none':base['best_contact_channel']=ch['kind']
     people=reviewed_people(store,c,company_id,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=getattr(body,'contacts_per_company',2))
+    from .email_intelligence import enabled,project
+    enhanced=enabled()
+    research={x['person_id']:x for x in project(store,c,company_id,body,include_mailbox=True)['people']} if enhanced else {}
     out=[]
     for person in people or [None]:
         row=base.copy(); evidence=ev.copy()
@@ -97,14 +100,29 @@ def project_company(store,c,company_id,body,request_id):
                 setfield(row,evidence,'contact_linkedin_profile_url',person['linkedin_url'],pr);row['contact_profile_checked_at']=pr['observed_at']
                 head=json.loads(pr['value_json']).get('headline')
                 if isinstance(head,str):setfield(row,evidence,'contact_linkedin_headline',head,pr)
-            email,er=unique(accepted(c,pid,'professional_email_candidate',company_id))
-            if isinstance(email,dict) and email.get('association_reviewed') is True and email.get('origin') in {'published','approved_provider'}:
-                address=named_email(email.get('email',''),row['company_domain']) if row['company_domain'] else None
-                if address:
-                    setfield(row,evidence,'contact_email_address',address,er);row['contact_email_origin']=email['origin'];row['contact_email_address_status']='not_checked'
+            if enhanced:
+                findings=research.get(pid,{})
+                candidates=findings.get('ranked_candidates',[])
+                if candidates and candidates[0]['status']=='observed' and findings['final_enrichment_status'].startswith('OBSERVED_'):
+                    top=candidates[0]
+                    er=c.execute(select(claims).where(claims.c.id==top['evidence'][0]['claim_id'])).mappings().one()
+                    setfield(row,evidence,'contact_email_address',top['email'],er)
+                    row['contact_email_origin']=top['evidence'][0]['origin']
+                    row['contact_email_address_status']='not_checked'
+                    if not row['company_domain']:
+                        d=c.execute(select(claims).where(claims.c.id==top['domain_evidence'][0]['claim_id'])).mappings().one()
+                        setfield(row,evidence,'company_domain',top['domain'],d)
                     row['best_contact_channel']='direct_work_email'
-                    mailbox=mailbox_assessment(c,er['id'])
-                    if mailbox:row.update(mailbox)
+                    if top.get('mailbox_assessment'):row.update(top['mailbox_assessment'])
+            else:
+                email,er=unique(accepted(c,pid,'professional_email_candidate',company_id))
+                if isinstance(email,dict) and email.get('association_reviewed') is True and email.get('origin') in {'published','approved_provider'}:
+                    address=named_email(email.get('email',''),row['company_domain']) if row['company_domain'] else None
+                    if address:
+                        setfield(row,evidence,'contact_email_address',address,er);row['contact_email_origin']=email['origin'];row['contact_email_address_status']='not_checked'
+                        row['best_contact_channel']='direct_work_email'
+                        mailbox=mailbox_assessment(c,er['id'])
+                        if mailbox:row.update(mailbox)
             phone,pr=unique(accepted(c,pid,'professional_phone',company_id))
             if isinstance(phone,dict) and phone.get('owner')=='person' and phone.get('published') is True and phone.get('association_reviewed') is True:
                 line=fixed_line(phone.get('value'))

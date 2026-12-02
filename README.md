@@ -156,3 +156,54 @@ database, actual public catalogue/ZIP/CSV downloads, and only aggregate
 import/replay receipts. It never uses the private BetterContact file.
 The contact benchmark remains a distinct private acceptance test; neither
 publisher locator counts nor company-import tests establish contact accuracy.
+
+
+### Multi-method email intelligence (migration 0008)
+
+The earlier offline pattern helper is now integrated into the private contact
+worker and the owner-only email-intelligence projection. The standard
+57-column export remains observed-only; hypotheses never populate its email
+column. The graph projection supports multiple independently reviewed exact
+employer mail domains, separate reviewed website domains, fresh role evidence,
+company-specific pattern learning, local reverse-email conflict detection, and
+explainable ordinal ranking. Identical source content does not establish
+independent corroboration. Duplicate names and contradictory addresses require
+review. No parent-domain inheritance is assumed.
+
+Use KW_EMAIL_INTELLIGENCE_ENABLED=0 to retain the old observed-only projection.
+It defaults to enabled in the already approved private contact pipeline.
+KW_EMAIL_DNS_ENABLED=1 enables bounded domain-only DNS checks in the worker;
+KW_EMAIL_DNS_RESOLVERS optionally specifies up to three trusted resolver IPs.
+No live DNS is performed by the owner GET route. DNS results are cached with
+expiry and never imply that an individual mailbox exists. Optional
+KW_EMAIL_RANK_WEIGHTS is a JSON object with the keys in email_intelligence.WEIGHTS
+and integer weights 0–25. The ranking hierarchy takes precedence over scores.
+
+An operator may separately review a website_domain claim and approve a source
+with allowed_fields=["mail_domain_discovery"] and domain equal to that reviewed
+website. Organization JSON-LD with an explicit company generic inbox yields
+a pending mail_domain claim. The website itself is never treated as proof of
+mail-domain ownership. Review the proposal before using the resulting domain.
+For permitted leadership examples beyond selected target roles, an approval
+may include pattern_examples together with role and email. This only broadens
+the curated role vocabulary, not all staff or unrelated contacts. Existing
+review workflow remains mandatory.
+
+Run alembic upgrade head and reapply deploy/roles.sql. Derived pattern receipts
+persist rule statistics and claim IDs, never inferred addresses. They expire
+after seven days and are invalidated on evidence, suppression or source-policy
+changes. The read-time projection rechecks source permissions and current
+roles. The private endpoint /v1/lead-requests/{id}/email-intelligence includes
+observations, hypotheses, provenance, conflicts and DNS/verification status.
+To refresh receipts after review, re-wake the existing request. Do not send
+hypotheses to an independent provider; the existing verifier accepts only
+approved observed business claims.
+
+The evaluator lead_engine.email_evaluation freezes output before reading
+independent truth labels. Current truth accuracy is unevaluable when labels
+are absent; fixture outputs cannot count as independently verified. Existing
+contact_benchmark remains the historical vendor comparison. This change is
+not evidence of a passing cold-start live benchmark. Public web reverse search,
+OCR, automatic corporate group/alias reconciliation and broad first-party
+website discovery still require further integration. No live search or
+mailbox-provider credentials are provisioned by this change.

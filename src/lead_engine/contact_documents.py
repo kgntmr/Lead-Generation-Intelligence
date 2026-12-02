@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 from .store import legal_name
 from .titles import match_title,linkedin_reference,normalized
 from .enrichment import document_candidates,EMAIL
+from .email_patterns import business_email
 from .contact_export import fixed_line,company_profile
 
 DELIMITER=re.compile(r'\s+(?:[—–|]|-)\s+|\s*\|\s*')
@@ -32,6 +33,12 @@ def item(name,title,block,links,domain,locator):
     emails=set()
     if first and last:
         emails={r['email'] for r in document_candidates([(locator,block)],first,last,domain)}
+    # Explicit same-record work-email field is evidence even if it does not
+    # resemble a learned name pattern. Never use a page-wide email association.
+    explicit={e for u in links if isinstance(u,str) and u.startswith('mailto:') and (e:=business_email(u[7:].split('?')[0],domain))}
+    explicit.update(e for match in re.finditer(r'\b(?:work\s+)?e-?mail\s*:\s*('+EMAIL.pattern+r')',block,re.I) if (e:=business_email(match.group(1),domain)))
+    if len(explicit)==1:emails.update(explicit)
+    elif len(explicit)>1:emails=set()
     urls={p for link in links if isinstance(link,str) and (p:=linkedin_reference(link))}
     phones={line for match in DIRECT.finditer(block) if (line:=fixed_line(match.group(1).strip()))}
     line=next(iter(phones)) if len(phones)==1 else None
@@ -56,11 +63,15 @@ def parse_text_records(blocks,domain,company,target_ids,mode,custom):
         lines=content.splitlines()[:3000]
         for i,line in enumerate(lines):
             fields=[clean(x) for x in DELIMITER.split(line)]
-            if len(fields)!=3:continue
-            name,title,employer=fields
+            if len(fields) not in (3,4):continue
+            name,title,employer=fields[:3]
             if matched(name,title,employer,company,target_ids,mode,custom,False):
                 # Same record only, no unrelated nearby contact associations.
-                out.append(item(name,title,line,[],domain,f'{location}, line {i+1}'))
+                links=[]
+                if len(fields)==4:
+                    address=business_email(re.sub(r'^email\s*:\s*','',fields[3],flags=re.I),domain)
+                    if address:links=['mailto:'+address]
+                out.append(item(name,title,line,links,domain,f'{location}, line {i+1}'))
             if len(out)>=20:return out
     return out
 

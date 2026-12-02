@@ -11,4 +11,4 @@ def test_legacy_sqlite_adoption(tmp_path,monkeypatch):
     command.upgrade(cfg,'head');command.upgrade(cfg,'head')
     with s.engine.connect() as c:
         assert c.execute(select(entities.c.label).where(entities.c.id==ident)).scalar_one()=='Synthetic legacy'
-        assert c.execute(text('select version_num from alembic_version')).scalar_one()=='0007_publisher_search'
+        assert c.execute(text('select version_num from alembic_version')).scalar_one()=='0008_email_intelligence'

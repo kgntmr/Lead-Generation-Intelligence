@@ -39,15 +39,16 @@ def in_scope(seed,scope,url):
         return p.hostname==urlsplit(clean_url(seed)).hostname and any(path_match(p.path,x) for x in scope['paths'])
     except (ValueError,TypeError,PermissionError,AttributeError,KeyError):return False
 
-def validate(seed,raw,domain):
+def validate(seed,raw,domain,website_domains=()):
     seed=clean_url(seed)
     host=urlsplit(seed).hostname
+    official_hosts={domain,'www.'+domain}|{h for d in website_domains for h in (d,'www.'+d)}
     if raw is None:
-        if host not in {domain,'www.'+domain}:raise PermissionError('Third-party publisher requires explicit scope approval')
+        if host not in official_hosts:raise PermissionError('Third-party publisher requires explicit scope approval')
         return None
     if not isinstance(raw,dict) or set(raw)!={'publisher_kind','paths','max_documents'}:raise ValueError('Invalid discovery scope fields')
     kind=raw['publisher_kind'];paths=raw['paths'];maximum=raw['max_documents']
-    if kind not in {'first_party','third_party'} or (kind=='first_party')!=(host in {domain,'www.'+domain}):raise PermissionError('Publisher relationship mismatch')
+    if kind not in {'first_party','third_party'} or (kind=='first_party')!=(host in official_hosts):raise PermissionError('Publisher relationship mismatch')
     if type(maximum) is not int or not 1<=maximum<=5 or not isinstance(paths,list) or not 1<=len(paths)<=12:raise ValueError('Invalid discovery budget')
     normal=[]
     for path in paths:
@@ -131,3 +132,11 @@ def crawl(seed,scope,get):
             if link not in seen and link not in todo:todo.append(link)
         if len(todo)>100:todo=todo[:100]
     return docs,failures
+
+def reviewed_websites(c,company_id):
+    """Website ownership is a separate reviewed claim, never a mail-domain guess."""
+    from .store import claims,sources,snapshots
+    from .professional import fresh
+    from .mail_routing import valid_domain
+    q=select(claims,sources.c.approved_local).join(snapshots,snapshots.c.id==claims.c.snapshot_id).join(sources,sources.c.id==snapshots.c.source_id).where(claims.c.subject_id==company_id,claims.c.object_id.is_(None),claims.c.predicate=='website_domain',claims.c.status=='accepted').limit(20)
+    return {d for r in c.execute(q).mappings() if fresh(r) and r['approved_local'] and (d:=valid_domain(json.loads(r['value_json'])))}

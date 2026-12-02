@@ -3,7 +3,7 @@
 No inferred identity/contact is silently accepted. Source-scoped person IDs are
 not merged across publishers. Existing source fetcher provides DNS/TLS pinning.
 """
-from datetime import datetime,timezone
+from datetime import datetime,timezone,date
 from urllib.parse import urlsplit
 from pathlib import Path
 import hashlib,json,re,subprocess
@@ -12,11 +12,22 @@ from sqlalchemy import select
 from .store import Store,entities,claims,key,legal_name
 from .acquisition import RuntimePolicy,fetch,checked_url
 from .professional import fresh
-from .titles import linkedin_reference,match_title
-from .enrichment import named_email
+from .titles import linkedin_reference,match_title,CONCEPTS
+from .email_patterns import business_email as named_email
 from .contact_export import fixed_line,company_profile
-from .discovery_scope import crawl,validate as validate_scope,family,in_scope,document_locator
+from .discovery_scope import crawl,validate as validate_scope,family,in_scope,document_locator,reviewed_websites
 from .contact_documents import parse_visible,company_channels
+
+def publication_date(raw):
+    if raw.startswith(b'%PDF-'):return None
+    soup=BeautifulSoup(raw,'html.parser')
+    dates=set()
+    for tag in soup.select('meta[property="article:published_time"],meta[itemprop="datePublished"],time[itemprop="datePublished"]')[:10]:
+        val=tag.get('content') or tag.get('datetime')
+        try:
+            if isinstance(val,str):dates.add(date.fromisoformat(val[:10]).isoformat())
+        except ValueError:continue
+    return next(iter(dates)) if len(dates)==1 else None
 
 def parse_people(raw,domain,company_name,target_ids,mode='equivalent',custom=()):
     """Bounded JSON-LD Person extraction, explicit employer only; candidates."""
@@ -79,6 +90,30 @@ def parse_company(raw,domain,company_name):
                 if k not in seen:out.append((pred,val,locator));seen.add(k)
     return out[:20]
 
+def extract_domain_observations(raw,company_name):
+    """An Organization's explicitly published generic inbox supplies a pending
+    mail-domain proposal. A website, redirect or person address alone does not.
+    """
+    from .enrichment import normalize_email,FREE_DOMAINS
+    from .mail_routing import valid_domain
+    soup=BeautifulSoup(raw,'html.parser');out=[]
+    for i,tag in enumerate(soup.select('script[type="application/ld+json"]')[:30]):
+        try:doc=json.loads(tag.string or tag.get_text())
+        except (ValueError,TypeError):continue
+        queue=doc if isinstance(doc,list) else [doc]
+        flat=list(queue[:100])
+        for obj in queue[:100]:
+            if isinstance(obj,dict) and isinstance(obj.get('@graph'),list):flat.extend(obj['@graph'][:100])
+        for j,o in enumerate(flat[:200]):
+            if not isinstance(o,dict) or o.get('@type') not in ('Organization','Corporation','LocalBusiness') or not isinstance(o.get('name'),str) or legal_name(o['name'])!=legal_name(company_name):continue
+            val=o.get('email')
+            email=normalize_email(val.removeprefix('mailto:')) if isinstance(val,str) else None
+            if not email:continue
+            local,dom=email.rsplit('@',1)
+            if local not in {'finance','accounts','operations','info','sales','reception','office','contact','enquiries'} or dom in FREE_DOMAINS or not valid_domain(dom):continue
+            out.append(('mail_domain',dom,f'JSON-LD[{i}].Organization[{j}].email (generic company inbox)'))
+    return out[:10]
+
 def collect(store,job,*,fetcher=fetch):
     """Research one approved publisher scope; persist exact document provenance."""
     from .contact_queue import manifest_for,reserve_host
@@ -92,15 +127,22 @@ def collect(store,job,*,fetcher=fetch):
     exp=datetime.fromisoformat(manifest['expires_at'])
     if exp.tzinfo is None or exp<=datetime.now(timezone.utc):raise PermissionError('Expired approval')
     allowed=set(manifest['allowed_fields'])
-    if not allowed or not allowed<={'role','profile','email','phone','company_channel','company_profile'}:raise PermissionError('Invalid field approval')
-    domain=manifest['domain'].lower();seed=manifest['url'];scope=validate_scope(seed,manifest['scope'],domain)
+    if not allowed or not allowed<={'role','profile','email','phone','company_channel','company_profile','pattern_examples','mail_domain_discovery'}:raise PermissionError('Invalid field approval')
+    domain=manifest['domain'].lower();seed=manifest['url']
+    with store.engine.connect() as c:websites=reviewed_websites(c,manifest['company_id'])
+    scope=validate_scope(seed,manifest['scope'],domain,websites)
     origin=family(seed);company_id=manifest['company_id']
     first_party=scope is None or scope['publisher_kind']=='first_party'
     def check(c):
         if store.blocked(c,company_id) or exp<=datetime.now(timezone.utc):raise PermissionError('Suppressed or expired')
         company=c.execute(select(entities).where(entities.c.id==company_id,entities.c.kind=='legal_entity')).mappings().one()
-        domains=c.execute(select(claims).where(claims.c.subject_id==company_id,claims.c.predicate=='mail_domain')).mappings()
-        if not any(fresh(r) and json.loads(r['value_json'])==domain for r in domains):raise PermissionError('Reviewed official domain required')
+        current_sites=reviewed_websites(c,company_id)
+        if validate_scope(seed,manifest['scope'],domain,current_sites)!=scope:raise PermissionError('Website association changed')
+        if allowed=={'mail_domain_discovery'}:
+            if domain not in current_sites or not first_party:raise PermissionError('Reviewed website ownership required')
+        else:
+            from .email_intelligence import domains as current_domains
+            if domain not in current_domains(store,c,company_id):raise PermissionError('Reviewed official mail domain required')
         return company['label']
     with store.engine.begin() as c:
         fenced(c,job)
@@ -121,7 +163,9 @@ def collect(store,job,*,fetcher=fetch):
     count=0;receipts=[]
     for url,raw in docs:
         try:
-            args=(domain,company_name,manifest['title_ids'],manifest['match_mode'],manifest['custom_titles'])
+            title_ids=list(CONCEPTS) if 'pattern_examples' in allowed and {'role','email'}<=allowed else manifest['title_ids']
+            args=(domain,company_name,title_ids,manifest['match_mode'],manifest['custom_titles'])
+            published=publication_date(raw)
             obs=[]
             if 'role' in allowed:
                 if not raw.startswith(b'%PDF-'):obs=parse_people(raw,*args)
@@ -129,6 +173,7 @@ def collect(store,job,*,fetcher=fetch):
                 seen={(x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) for x in obs}
                 obs.extend(x for x in visible if (x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) not in seen)
             company_obs=[]
+            if allowed=={'mail_domain_discovery'} and not raw.startswith(b'%PDF-'):company_obs=extract_domain_observations(raw,company_name)
             if allowed&{'company_channel','company_profile'} and not raw.startswith(b'%PDF-'):
                 company_obs=parse_company(raw,domain,company_name)+company_channels(raw,domain,company_name,first_party)
         except (ValueError,TypeError,TimeoutError):
@@ -147,7 +192,7 @@ def collect(store,job,*,fetcher=fetch):
             if source['url']!=seed or source['origin_family']!=origin or not source['approved_local']:raise PermissionError('Source binding mismatch')
             snap=store.snapshot(c,sid,sha,len(obs));receipts.append({'url':url,'sha256':sha,'snapshot_id':snap})
             for pred,val,loc in company_obs:
-                if (pred=='business_channel' and 'company_channel' in allowed) or (pred=='company_profile' and 'company_profile' in allowed):
+                if (pred=='business_channel' and 'company_channel' in allowed) or (pred=='company_profile' and 'company_profile' in allowed) or (pred=='mail_domain' and allowed=={'mail_domain_discovery'}):
                     store.claim(c,company_id,pred,val,snap,document_locator(url,loc),status='pending')
             for item in obs[:40]:
                 native=sid+':'+key('candidate',[company_id,item['name'].casefold(),item['title'].casefold()])
@@ -156,12 +201,13 @@ def collect(store,job,*,fetcher=fetch):
                 if store.blocked(c,key('person',native),company_id):continue
                 pid=store.entity(c,'person',native,item['name'])
                 role={'title':item['title']}
+                if published:role['published_on']=published
                 for k in ('first_name','last_name'):
                     if item[k]:role[k]=item[k]
                 loc=document_locator(url,item['locator'])
                 store.claim(c,pid,'works_at',role,snap,loc,object_id=company_id,status='pending')
                 if 'profile' in allowed and item['linkedin']:store.claim(c,pid,'professional_profile',{'url':item['linkedin'],'identity_reviewed':False},snap,loc,object_id=company_id,status='pending')
-                if 'email' in allowed and item['email']:store.claim(c,pid,'professional_email_candidate',{'email':item['email'],'origin':'published','association_reviewed':False},snap,loc,object_id=company_id,status='pending')
+                if 'email' in allowed and item['email']:store.claim(c,pid,'professional_email_candidate',{'email':item['email'],'origin':'published','association_reviewed':False,**({'published_on':published} if published else {})},snap,loc,object_id=company_id,status='pending')
                 if 'phone' in allowed and item['phone']:store.claim(c,pid,'professional_phone',{'value':item['phone'],'owner':'person','published':True,'association_reviewed':False},snap,loc,object_id=company_id,status='pending')
                 count+=1
     # Result metadata is deliberately free of names/contact channels.

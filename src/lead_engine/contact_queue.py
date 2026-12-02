@@ -11,8 +11,8 @@ from .production_store import source_policies,jobs,insert_once,lease,finish,utcn
 from .demand import requests,results,LeadRequest
 from .acquisition import checked_url
 from .professional import fresh
-from .discovery_scope import scopes,validate as validate_scope,read_scope,family
-from . import publisher_discovery
+from .discovery_scope import scopes,validate as validate_scope,read_scope,family,reviewed_websites
+from . import publisher_discovery,email_intelligence
 
 bindings=Table('professional_source_bindings',m,
     Column('policy_id',ForeignKey('source_policies.id'),primary_key=True),
@@ -39,14 +39,20 @@ def register(store,manifest):
     if exp.tzinfo is None or exp<=utcnow():raise PermissionError('Expired approval')
     if not isinstance(manifest['allowed_fields'],list):raise ValueError('Fields must be a list')
     fields=set(manifest['allowed_fields'])
-    if not fields or not fields<={'role','profile','email','phone','company_channel','company_profile'}:raise PermissionError('Unapproved fields')
+    if not fields or not fields<={'role','profile','email','phone','company_channel','company_profile','pattern_examples','mail_domain_discovery'}:raise PermissionError('Unapproved fields')
+    if 'pattern_examples' in fields and not {'role','email'}<=fields:raise PermissionError('Pattern examples require role and email approval')
     domain=manifest['domain'].lower();u=checked_url(manifest['url'])
-    scope=validate_scope(manifest['url'],manifest.get('scope'),domain)
     origin=family(manifest['url'])
     with store.engine.begin() as c:
         company=c.execute(select(entities).where(entities.c.id==manifest['company_id'],entities.c.kind=='legal_entity')).mappings().one()
         if store.blocked(c,company['id']):raise PermissionError('Company suppressed')
-        if not any(fresh(r) and json.loads(r['value_json'])==domain for r in c.execute(select(claims).where(claims.c.subject_id==company['id'],claims.c.predicate=='mail_domain')).mappings()):raise PermissionError('Reviewed official domain required')
+        websites=reviewed_websites(c,company['id'])
+        scope=validate_scope(manifest['url'],manifest.get('scope'),domain,websites)
+        from .email_intelligence import domains as current_domains
+        established=domain in current_domains(store,c,company['id'])
+        if 'mail_domain_discovery' in fields and (fields!={'mail_domain_discovery'} or domain not in websites or u.hostname not in {domain,'www.'+domain}):
+            raise PermissionError('Domain discovery requires a separately reviewed official website and isolated scope')
+        if not established and fields!={'mail_domain_discovery'}:raise PermissionError('Reviewed official mail domain required')
         sid=manifest['source_id']
         prior=c.execute(select(sources).where(sources.c.id==sid)).mappings().first()
         if prior and (prior['url']!=manifest['url'] or prior['origin_family']!=origin or not prior['approved_local']):raise PermissionError('Source binding mismatch')
@@ -147,6 +153,15 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=Non
             with store.engine.begin() as c:
                 try:finish(c,job,'blocked' if isinstance(exc,PermissionError) else 'queued' if isinstance(exc,(OSError,TimeoutError)) and job['attempts']<3 else 'failed',error=type(exc).__name__)
                 except PermissionError:pass
+    if email_intelligence.enabled():
+        try:email_intelligence.refresh_request(store,request_id)
+        except Exception as exc:
+            # Do not log addresses or exception payloads; retain explicit stage failure.
+            import logging
+            logging.getLogger(__name__).warning('email_enrichment_failed type=%s',type(exc).__name__)
+            result=state(store,request_id)
+            result['email_enrichment_error']=type(exc).__name__
+            return result
     return state(store,request_id)
 
 def state(store,request_id):
@@ -162,7 +177,7 @@ def state(store,request_id):
         discovery=publisher_discovery.summary(c,request_id)
         if state=='blocked_no_approved_sources' and discovery['publisher_candidates']:state='source_review_required'
         elif state=='blocked_no_approved_sources' and discovery['states']:state='source_search_incomplete'
-        return {'state':state,'jobs':counts,'publisher_discovery':discovery,'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts)}
+        return {'state':state,'jobs':counts,'publisher_discovery':discovery,'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts),'email_enrichment':email_intelligence.summary(c,request_id) if email_intelligence.enabled() else {'state':'disabled'}}
 
 def cancel(store,request_id):
     with store.engine.begin() as c:

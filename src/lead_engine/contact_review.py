@@ -4,12 +4,12 @@ from sqlalchemy import select,text,update
 from .store import claims,entities,now
 from .titles import linkedin_reference
 from .contact_export import fixed_line,company_profile
-from .enrichment import named_email
+from .email_patterns import business_email as named_email
 from .professional import fresh
 from .production_store import audit_event
 
 ALLOWED={'works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure'}
-COMPANY_ALLOWED={'business_channel','company_profile'}
+COMPANY_ALLOWED={'business_channel','company_profile','mail_domain'}
 def accept(store,claim_id,reviewer):
     if not reviewer:raise ValueError('Reviewer required')
     with store.engine.begin() as c:
@@ -22,8 +22,15 @@ def accept(store,claim_id,reviewer):
         from datetime import datetime,timezone
         if not claim_allowed(c,r) or not 0<=(datetime.now(timezone.utc)-datetime.fromisoformat(r['observed_at'])).days<=60:raise PermissionError('Stale or revoked evidence')
         v=json.loads(r['value_json'])
+        if isinstance(v,dict) and v.get('published_on'):
+            from datetime import date
+            if not 0<=(date.today()-date.fromisoformat(v['published_on'])).days<=365:raise PermissionError('Historical publication requires fresh role evidence')
         if r['predicate'] in COMPANY_ALLOWED:
             if r['object_id'] is not None:raise PermissionError('Invalid company association')
+            if r['predicate']=='mail_domain':
+                from .mail_routing import valid_domain
+                from .enrichment import FREE_DOMAINS
+                if not valid_domain(v) or v in FREE_DOMAINS:raise ValueError('Invalid corporate mail-domain proposal')
             if r['predicate']=='company_profile' and not company_profile(v):raise ValueError('Invalid company profile')
             if r['predicate']=='business_channel':
                 if not isinstance(v,dict) or v.get('owner')!='company' or v.get('published') is not True:raise PermissionError('Unreviewed company channel')
@@ -37,13 +44,14 @@ def accept(store,claim_id,reviewer):
             return claim_id
         if r['predicate']!='works_at':
             roles=c.execute(select(claims).where(claims.c.subject_id==r['subject_id'],claims.c.object_id==r['object_id'],claims.c.predicate=='works_at')).mappings()
-            if not any(map(fresh,roles)):raise PermissionError('Review current role first')
+            from .email_intelligence import usable
+            if not any(usable(c,x) for x in roles):raise PermissionError('Review current role first')
         if r['predicate']=='professional_profile':
             if not linkedin_reference(v.get('url')):raise ValueError('Invalid profile')
             v['identity_reviewed']=True
         elif r['predicate']=='professional_email_candidate':
             domains=c.execute(select(claims).where(claims.c.subject_id==r['object_id'],claims.c.predicate=='mail_domain')).mappings()
-            if not any(fresh(d) and named_email(v.get('email',''),json.loads(d['value_json'])) for d in domains):raise PermissionError('Work domain not established')
+            if not any(usable(c,d) and named_email(v.get('email',''),json.loads(d['value_json'])) for d in domains):raise PermissionError('Work domain not established')
             if v.get('origin') not in {'published','approved_provider'}:raise PermissionError('Unobserved channel')
             v['association_reviewed']=True
         elif r['predicate']=='professional_phone':
