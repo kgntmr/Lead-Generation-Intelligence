@@ -192,8 +192,11 @@ def advance(root,mode,variant,corpus_path,approvals,review_ids=(),*,live=False):
 def freeze(root,mode,variant):
     manifest=read_json(Path(root)/'manifest.json');folder,store=open_variant(root,mode,variant)
     if not list(folder.glob('round-*.json')):raise ValueError('No acquisition rounds executed')
+    mode_receipts=[read_json(p) for p in sorted(folder.glob('round-*.json'))]
+    execution_mode=mode_receipts[0]['mode']
+    if execution_mode not in {'source_replay','live_acquisition'} or any(r['mode']!=execution_mode for r in mode_receipts):raise ValueError('Mixed or invalid experiment modes')
     rows=[]
-    with experiment_without(VARIANTS[variant]):
+    with experiment_without(VARIANTS[variant]), (allow_fixture_dns() if execution_mode=='source_replay' else nullcontext()):
         reqs=request_ids(store,manifest,variant,mode)
         with store.engine.connect() as c:
             for r in manifest['items']:
@@ -211,9 +214,6 @@ def freeze(root,mode,variant):
                     matched=[x for x in p['people'] if person_token(x['professional_name'])==person_token(r['professional_name'])]
                     if len(matched)==1:candidates=matched[0]['ranked_candidates']
                 rows.append({'id':r['id'],'ranked_candidates':candidates,'research_state':st['state'],'projection_seconds':round(time.monotonic()-start,6)})
-    mode_receipts=[read_json(p) for p in sorted(folder.glob('round-*.json'))]
-    execution_mode=mode_receipts[0]['mode']
-    if any(r['mode']!=execution_mode for r in mode_receipts):raise ValueError('Mixed experiment modes')
     out={'cohort':manifest['cohort'],'mode':execution_mode,'start_condition':mode,'experiment':variant,'disabled_methods':sorted(VARIANTS[variant]),'input_sha256':sha(Path(root)/'manifest.json'),'items':rows,'round_receipts':[{'file':p.name,'sha256':sha(p)} for p in sorted(folder.glob('round-*.json'))]}
     write_private(folder/'predictions.json',out);write_private(folder/'freeze.json',{'predictions_sha256':sha(folder/'predictions.json')})
     store.engine.dispose();return out
