@@ -11,9 +11,9 @@ from lead_engine.production_store import utcnow,fetch_reservations
 from lead_engine.store import claims,entities, sources
 from test_contact_v05 import fixture
 
-ROBOTS=b'User-agent: *\nDisallow: /team/private\nDisallow: /team/blocked*\n'
-SEED=b'<h1>Our leadership team</h1><a href="/team/directors">Directors</a><a href="/team/private">Team private</a><a href="/team/blocked-list">Management</a><a href="https://elsewhere.example.org/team">Team</a><a href="/outside/team">Team</a>'
-TEAM=b'<h1>Our leadership team</h1><div class="team-card"><h3>Synthetic Contact</h3><p class="role">CFO</p><a href="mailto:synthetic.contact@example.org">Work email</a><a href="https://www.linkedin.com/in/synthetic-contact">Profile</a><p>Direct line: +353 1 234 5678</p></div>'
+ROBOTS=b'User-agent: *\nDisallow: /team/confidential\nDisallow: /team/blocked*\n'
+SEED=b'<h1>Our leadership team</h1><a href="/team/directors">Directors</a><a href="/team/confidential">Team private</a><a href="/team/blocked-list">Management</a><a href="https://elsewhere.example.org/team">Team</a><a href="/outside/team">Team</a>'
+TEAM=b'<h1>Our leadership team</h1><div class="team-card"><h3>Synthetic Example</h3><p class="role">CFO</p><a href="mailto:synthetic.example@example.org">Work email</a><a href="https://www.linkedin.com/in/synthetic-example">Profile</a><p>Direct line: +353 1 234 5678</p></div>'
 THIRD=b'<h1>Industry appointments</h1><table><tr><td>Another Example</td><td>Finance Director</td><td>Synthetic Industrial Foods Ltd</td></tr><tr><td>Wrong Example</td><td>CFO</td><td>Unrelated Company Ltd</td></tr></table>'
 
 def approval(company,sid,url,scope,version=1):
@@ -51,16 +51,16 @@ def test_multisource_scope_and_provenance(prod_store,seeded):
     with store.engine.connect() as c:
         people=project_company(store,c,company,body,ident)
         assert len(people)==2
-        contact=next(x for x in people if x['contact_display_name']=='Synthetic Contact')
-        assert contact['contact_email_address']=='synthetic.contact@example.org'
+        contact=next(x for x in people if x['contact_display_name']=='Synthetic Example')
+        assert contact['contact_email_address']=='synthetic.example@example.org'
         assert contact['contact_phone_number']=='+35312345678'
-        assert contact['contact_linkedin_profile_url']=='https://www.linkedin.com/in/synthetic-contact'
+        assert contact['contact_linkedin_profile_url']=='https://www.linkedin.com/in/synthetic-example'
         assert json.loads(contact['field_evidence_refs'])['contact_email_address']['url']=='https://example.org/team/directors'
-    # New approval is narrower. Existing off-scope document claims cannot be exported.
-    register(store,approval(company,'synthetic-prof-page','https://example.org/team',{'publisher_kind':'first_party','paths':['/team'],'max_documents':1},3))
-    # A max-document budget changes future collection only, not previously allowed paths.
+    # Revert the approval to the seed only; child evidence becomes unavailable.
+    register(store,approval(company,'synthetic-prof-page','https://example.org/team',None,3))
     with store.engine.connect() as c:
-        assert len(project_company(store,c,company,body,ident))==2
+        people=project_company(store,c,company,body,ident)
+        assert [x['contact_display_name'] for x in people]==['Another Example']
 
 def test_scope_negative_controls():
     scope=validate('https://example.org/team',{'publisher_kind':'first_party','paths':['/team'],'max_documents':5},'example.org')
@@ -99,7 +99,7 @@ def minimal_pdf(text):
     buf.write(f'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode());return buf.getvalue()
 
 def test_real_text_pdf_extraction():
-    raw=minimal_pdf('Synthetic Contact | CFO | Synthetic Industrial Foods Ltd')
+    raw=minimal_pdf('Synthetic Example | CFO | Synthetic Industrial Foods Ltd')
     rows=parse_visible(raw,'example.org','Synthetic Industrial Foods Ltd',['finance.cfo'])
-    assert len(rows)==1 and rows[0]['name']=='Synthetic Contact' and rows[0]['locator'].startswith('page 1')
+    assert len(rows)==1 and rows[0]['name']=='Synthetic Example' and rows[0]['locator'].startswith('page 1')
     assert not parse_visible(raw,'example.org','Other Company Ltd',['finance.cfo'])
