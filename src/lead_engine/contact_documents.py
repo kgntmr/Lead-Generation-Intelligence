@@ -48,15 +48,15 @@ def item(name,title,block,links,domain,locator):
         'phone':line[0]+(' ext '+line[1] if line[1] else '') if line else None,
         'locator':locator}
 
-def matched(name,title,employer,company,target_ids,mode,custom,first_party_context):
-    return plausible_name(name) and bool(match_title(title,target_ids,mode,custom)) and ((employer and legal_name(employer)==legal_name(company)) or (not employer and first_party_context))
+def matched(name,title,employer,company,target_ids,mode,custom,first_party_context,aliases=()):
+    return plausible_name(name) and bool(match_title(title,target_ids,mode,custom)) and ((employer and legal_name(employer) in {legal_name(x) for x in (company,*aliases)}) or (not employer and first_party_context))
 
 def pdf_blocks(raw):
     proc=subprocess.run([sys.executable,'-m','lead_engine.document_text'],input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=24 if os.environ.get('KW_PDF_OCR_ENABLED')=='1' else 12,check=False)
     if proc.returncode or len(proc.stdout)>1500000:raise ValueError('PDF extraction rejected')
     return json.loads(proc.stdout)
 
-def parse_text_records(blocks,domain,company,target_ids,mode,custom):
+def parse_text_records(blocks,domain,company,target_ids,mode,custom,aliases=()):
     """Explicit employer/name/title lines only. Do not assign page-wide channels."""
     out=[]
     for location,content in blocks:
@@ -65,7 +65,7 @@ def parse_text_records(blocks,domain,company,target_ids,mode,custom):
             fields=[clean(x) for x in DELIMITER.split(line)]
             if len(fields) not in (3,4):continue
             name,title,employer=fields[:3]
-            if matched(name,title,employer,company,target_ids,mode,custom,False):
+            if matched(name,title,employer,company,target_ids,mode,custom,False,aliases):
                 # Same record only, no unrelated nearby contact associations.
                 links=[]
                 if len(fields)==4:
@@ -75,9 +75,9 @@ def parse_text_records(blocks,domain,company,target_ids,mode,custom):
             if len(out)>=20:return out
     return out
 
-def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),first_party=False):
+def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),first_party=False,aliases=()):
     if raw.startswith(b'%PDF-'):
-        return parse_text_records(pdf_blocks(raw),domain,company,target_ids,mode,custom)
+        return parse_text_records(pdf_blocks(raw),domain,company,target_ids,mode,custom,aliases)
     soup=BeautifulSoup(raw,'html.parser')
     for t in soup(['script','style','noscript','template','iframe','svg']):t.decompose()
     for t in soup.select('[hidden],[aria-hidden="true"]'):t.decompose()
@@ -87,7 +87,7 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
     out=[];seen=set()
     def add(name,title,employer,tag,loc,implicit=False):
         if len(out)>=20:return
-        if not matched(name,title,employer,company,target_ids,mode,custom,implicit):return
+        if not matched(name,title,employer,company,target_ids,mode,custom,implicit,aliases):return
         block=tag.get_text(' ',strip=True)
         if len(block)>1800 or re.search(r'\b(?:former|retired|ex[- ]|previously served as)\b',block,re.I):return
         links=[a.get('href','') for a in tag.select('a[href]')[:20]]
@@ -97,7 +97,7 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
         if sig not in seen:out.append(obs);seen.add(sig)
     for i,row in enumerate(soup.select('tr')[:400]):
         cells=[clean(c.get_text(' ',strip=True)) for c in row.find_all('td',recursive=False)]
-        if len(cells)>=3 and legal_name(cells[2])==legal_name(company):add(cells[0],cells[1],cells[2],row,f'HTML table row {i+1}')
+        if len(cells)>=3 and legal_name(cells[2]) in {legal_name(x) for x in (company,*aliases)}:add(cells[0],cells[1],cells[2],row,f'HTML table row {i+1}')
         elif len(cells)==2 and leadership:add(cells[0],cells[1],None,row,f'HTML table row {i+1}',True)
     # Structured cards: one name heading and one unambiguous role, with explicit
     # employer field unless this is a reviewed first-party leadership directory.

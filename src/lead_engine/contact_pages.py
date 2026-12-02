@@ -15,7 +15,7 @@ from .professional import fresh
 from .titles import linkedin_reference,match_title,CONCEPTS
 from .email_patterns import business_email as named_email
 from .contact_export import fixed_line,company_profile
-from .discovery_scope import crawl,validate as validate_scope,family,in_scope,document_locator,reviewed_websites
+from .discovery_scope import crawl,validate_fields as validate_scope,family,in_scope,document_locator,reviewed_websites
 from .contact_documents import parse_visible,company_channels
 
 def publication_date(raw):
@@ -29,9 +29,10 @@ def publication_date(raw):
         except ValueError:continue
     return next(iter(dates)) if len(dates)==1 else None
 
-def parse_people(raw,domain,company_name,target_ids,mode='equivalent',custom=()):
+def parse_people(raw,domain,company_name,target_ids,mode='equivalent',custom=(),aliases=()):
     """Bounded JSON-LD Person extraction, explicit employer only; candidates."""
     soup=BeautifulSoup(raw,'html.parser');out=[];seen=set()
+    accepted_names={legal_name(x) for x in (company_name,*aliases)}
     def walk(v,depth=0):
         if depth>8:return
         if isinstance(v,list):
@@ -45,7 +46,7 @@ def parse_people(raw,domain,company_name,target_ids,mode='equivalent',custom=())
         for j,p in enumerate(walk(doc)):
             name,title=p.get('name'),p.get('jobTitle');emp=p.get('worksFor')
             if not isinstance(name,str) or not 3<=len(name)<=160 or not isinstance(title,str) or len(title)>160 or not isinstance(emp,dict) or not isinstance(emp.get('name'),str):continue
-            if legal_name(emp['name'])!=legal_name(company_name):continue
+            if legal_name(emp['name']) not in accepted_names:continue
             if not match_title(title,target_ids,mode,custom):continue
             if re.search(r'[\r\n<>@]',name+title):continue
             sig=(name.casefold(),title.casefold())
@@ -90,13 +91,13 @@ def parse_company(raw,domain,company_name):
                 if k not in seen:out.append((pred,val,locator));seen.add(k)
     return out[:20]
 
-def extract_domain_observations(raw,company_name):
+def extract_domain_observations(raw,company_name,aliases=()):
     """An Organization's explicitly published generic inbox supplies a pending
     mail-domain proposal. A website, redirect or person address alone does not.
     """
     from .enrichment import normalize_email,FREE_DOMAINS
     from .mail_routing import valid_domain
-    soup=BeautifulSoup(raw,'html.parser');out=[]
+    soup=BeautifulSoup(raw,'html.parser');out=[];names={legal_name(x) for x in (company_name,*aliases)}
     for i,tag in enumerate(soup.select('script[type="application/ld+json"]')[:30]):
         try:doc=json.loads(tag.string or tag.get_text())
         except (ValueError,TypeError):continue
@@ -105,14 +106,26 @@ def extract_domain_observations(raw,company_name):
         for obj in queue[:100]:
             if isinstance(obj,dict) and isinstance(obj.get('@graph'),list):flat.extend(obj['@graph'][:100])
         for j,o in enumerate(flat[:200]):
-            if not isinstance(o,dict) or o.get('@type') not in ('Organization','Corporation','LocalBusiness') or not isinstance(o.get('name'),str) or legal_name(o['name'])!=legal_name(company_name):continue
+            if not isinstance(o,dict) or o.get('@type') not in ('Organization','Corporation','LocalBusiness') or not isinstance(o.get('name'),str) or legal_name(o['name']) not in names:continue
             val=o.get('email')
             email=normalize_email(val.removeprefix('mailto:')) if isinstance(val,str) else None
             if not email:continue
             local,dom=email.rsplit('@',1)
             if local not in {'finance','accounts','operations','info','sales','reception','office','contact','enquiries'} or dom in FREE_DOMAINS or not valid_domain(dom):continue
             out.append(('mail_domain',dom,f'JSON-LD[{i}].Organization[{j}].email (generic company inbox)'))
-    return out[:10]
+    generic={'finance','accounts','operations','info','sales','reception','office','contact','enquiries'}
+    for i,tag in enumerate(soup.select('address,.contact-details,.company-contact')[:40]):
+        block=tag.get_text(' ',strip=True)
+        if len(block)>1800 or not any(re.search(r'(?<!\w)'+re.escape(n)+r'(?!\w)',legal_name(block)) for n in names):continue
+        for a in tag.select('a[href]')[:20]:
+            href=a.get('href','')
+            if not isinstance(href,str) or not href.startswith('mailto:'):continue
+            email=normalize_email(href[7:].split('?')[0])
+            if not email:continue
+            local,dom=email.rsplit('@',1)
+            if local in generic and dom not in FREE_DOMAINS and valid_domain(dom):
+                out.append(('mail_domain',dom,f'HTML company contact block {i+1}, generic inbox'))
+    return list({(p,v,loc):(p,v,loc) for p,v,loc in out}.values())[:10]
 
 def collect(store,job,*,fetcher=fetch):
     """Research one approved publisher scope; persist exact document provenance."""
@@ -127,26 +140,27 @@ def collect(store,job,*,fetcher=fetch):
     exp=datetime.fromisoformat(manifest['expires_at'])
     if exp.tzinfo is None or exp<=datetime.now(timezone.utc):raise PermissionError('Expired approval')
     allowed=set(manifest['allowed_fields'])
-    if not allowed or not allowed<={'role','profile','email','phone','company_channel','company_profile','pattern_examples','mail_domain_discovery'}:raise PermissionError('Invalid field approval')
+    if not allowed or not allowed<={'role','profile','email','phone','company_channel','company_profile','pattern_examples','mail_domain_discovery','company_identity_discovery'}:raise PermissionError('Invalid field approval')
     domain=manifest['domain'].lower();seed=manifest['url']
     with store.engine.connect() as c:websites=reviewed_websites(c,manifest['company_id'])
-    scope=validate_scope(seed,manifest['scope'],domain,websites)
+    scope=validate_scope(seed,manifest['scope'],domain,websites,allowed)
     origin=family(seed);company_id=manifest['company_id']
-    first_party=scope is None or scope['publisher_kind']=='first_party'
+    first_party=allowed!={'company_identity_discovery'} and (scope is None or scope['publisher_kind']=='first_party')
     def check(c):
         if store.blocked(c,company_id) or exp<=datetime.now(timezone.utc):raise PermissionError('Suppressed or expired')
         company=c.execute(select(entities).where(entities.c.id==company_id,entities.c.kind=='legal_entity')).mappings().one()
         current_sites=reviewed_websites(c,company_id)
-        if validate_scope(seed,manifest['scope'],domain,current_sites)!=scope:raise PermissionError('Website association changed')
+        if validate_scope(seed,manifest['scope'],domain,current_sites,allowed)!=scope:raise PermissionError('Website association changed')
         if allowed=={'mail_domain_discovery'}:
             if domain not in current_sites or not first_party:raise PermissionError('Reviewed website ownership required')
-        else:
+        elif allowed!={'company_identity_discovery'}:
             from .email_intelligence import domains as current_domains
             if domain not in current_domains(store,c,company_id):raise PermissionError('Reviewed official mail domain required')
-        return company['label']
+        from .company_identity import reviewed_aliases
+        return company['label'],company['native_id'],tuple(reviewed_aliases(c,company_id))
     with store.engine.begin() as c:
         fenced(c,job)
-        company_name=check(c)
+        company_name,native_id,aliases=check(c)
     def get(url):
         # /robots.txt is the sole non-content control document, on the same host.
         robots='https://'+checked_url(seed).hostname+'/robots.txt'
@@ -154,13 +168,14 @@ def collect(store,job,*,fetcher=fetch):
         with store.engine.begin() as c:
             fenced(c,job)
             if manifest_for(c,job,lock_policy=True)!=manifest:raise PermissionError('Source changed')
-            check(c)
+            if check(c)!=(company_name,native_id,aliases):raise PermissionError('Corporate identity changed')
             reserve_fetch(c,job,200,resource=url);reserve_host(c,origin)
         policy={'enabled':True,'expires_at':exp,'adapter':'company_page','approved_by':manifest['approved_by'],'licence':manifest['licence'],'purpose':manifest['purpose'],'allowed_fields':'["company_name"]','interval_seconds':3600,'url':url}
         return fetcher(policy,RuntimePolicy(live=True))
     docs,failures=crawl(seed,scope,get)
     mode='live' if fetcher is fetch else 'contract_fixture'
-    count=0;receipts=[];seen_hashes=set();duplicates=0;published_emails=0
+    from .document_evidence import record,prune
+    count=0;receipts=[];seen_hashes=set();duplicates=0;published_emails=0;company_count=0
     for url,raw in docs:
         sha=hashlib.sha256(raw).hexdigest()
         if sha in seen_hashes:
@@ -172,12 +187,16 @@ def collect(store,job,*,fetcher=fetch):
             published=publication_date(raw)
             obs=[]
             if 'role' in allowed:
-                if not raw.startswith(b'%PDF-'):obs=parse_people(raw,*args)
-                visible=parse_visible(raw,*args,first_party=first_party)
+                if not raw.startswith(b'%PDF-'):obs=parse_people(raw,*args,aliases=aliases)
+                visible=parse_visible(raw,*args,first_party=first_party,aliases=aliases)
                 seen={(x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) for x in obs}
                 obs.extend(x for x in visible if (x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) not in seen)
             company_obs=[]
-            if allowed=={'mail_domain_discovery'} and not raw.startswith(b'%PDF-'):company_obs=extract_domain_observations(raw,company_name)
+            if allowed=={'mail_domain_discovery'} and not raw.startswith(b'%PDF-'):company_obs=extract_domain_observations(raw,company_name,aliases)
+            if allowed=={'company_identity_discovery'}:
+                from .company_identity import identity_observations
+                registration=native_id[4:] if native_id and native_id.startswith('CRO:') else None
+                company_obs=identity_observations(raw,company_name,registration)
             if allowed&{'company_channel','company_profile'} and not raw.startswith(b'%PDF-'):
                 company_obs=parse_company(raw,domain,company_name)+company_channels(raw,domain,company_name,first_party)
         except (ValueError,TypeError,TimeoutError):
@@ -189,15 +208,19 @@ def collect(store,job,*,fetcher=fetch):
             if c.dialect.name=='postgresql':c.execute(text('SELECT pg_advisory_xact_lock(726104018)'))
             fenced(c,job)
             if manifest_for(c,job,lock_policy=True)!=manifest or not in_scope(seed,scope,url):raise PermissionError('Source changed')
-            check(c)
+            if check(c)!=(company_name,native_id,aliases):raise PermissionError('Corporate identity changed')
             sid=manifest['source_id']
             from .store import sources
             source=c.execute(select(sources).where(sources.c.id==sid)).mappings().one()
             if source['url']!=seed or source['origin_family']!=origin or not source['approved_local']:raise PermissionError('Source binding mismatch')
-            snap=store.snapshot(c,sid,sha,len(obs));receipts.append({'url':url,'sha256':sha,'snapshot_id':snap})
+            snap=store.snapshot(c,sid,sha,len(obs)+len(company_obs))
+            category='identity_only' if allowed=={'company_identity_discovery'} else 'first_party' if first_party else 'third_party'
+            method='pdf_ocr' if raw.startswith(b'%PDF-') and any('(OCR' in x['locator'] for x in obs) else 'pdf_text' if raw.startswith(b'%PDF-') else 'html_jsonld_visible'
+            doc_id=record(c,job,company_id,snap,url,sha,category,published,method,mode,len(obs)+len(company_obs))
+            receipts.append({'url':url,'sha256':sha,'snapshot_id':snap,'document_evidence_id':doc_id,'method':method,'observations':len(obs)+len(company_obs)})
             for pred,val,loc in company_obs:
-                if (pred=='business_channel' and 'company_channel' in allowed) or (pred=='company_profile' and 'company_profile' in allowed) or (pred=='mail_domain' and allowed=={'mail_domain_discovery'}):
-                    store.claim(c,company_id,pred,val,snap,document_locator(url,loc),status='pending')
+                if (pred=='business_channel' and 'company_channel' in allowed) or (pred=='company_profile' and 'company_profile' in allowed) or (pred=='mail_domain' and allowed=={'mail_domain_discovery'}) or (pred=='company_identity_observation' and allowed=={'company_identity_discovery'}):
+                    store.claim(c,company_id,pred,val,snap,document_locator(url,loc),status='pending');company_count+=1
             for item in obs[:40]:
                 native=sid+':'+key('candidate',[company_id,item['name'].casefold(),item['title'].casefold()])
                 # Check the deterministic ID before attempting an INSERT (RLS
@@ -217,8 +240,9 @@ def collect(store,job,*,fetcher=fetch):
                 if 'phone' in allowed and item['phone']:store.claim(c,pid,'professional_phone',{'value':item['phone'],'owner':'person','published':True,'association_reviewed':False},snap,loc,object_id=company_id,status='pending')
                 count+=1
     # Result metadata is deliberately free of names/contact channels.
-    result={'candidates':count,'documents':len(receipts),'retrieved':len(docs),'duplicates':duplicates,'published_emails':published_emails,'document_failures':failures,'mode':mode,'document_receipts':receipts}
+    result={'candidates':count,'documents':len(receipts),'retrieved':len(docs),'duplicates':duplicates,'published_emails':published_emails,'company_observations':company_count,'document_failures':failures,'mode':mode,'document_receipts':receipts}
     with store.engine.begin() as c:
         if manifest_for(c,job,lock_policy=True)!=manifest:raise PermissionError('Source changed')
+        prune(c)
         finish(c,job,'completed',result=json.dumps(result))
     return result

@@ -12,8 +12,8 @@ from .production_store import source_policies,jobs,insert_once,lease,finish,utcn
 from .demand import requests,results,LeadRequest
 from .acquisition import checked_url
 from .professional import fresh
-from .discovery_scope import scopes,validate as validate_scope,read_scope,family,reviewed_websites
-from . import publisher_discovery,email_intelligence,reverse_publisher_discovery
+from .discovery_scope import scopes,validate_fields as validate_scope,read_scope,family,reviewed_websites
+from . import publisher_discovery,email_intelligence,reverse_publisher_discovery,document_evidence
 
 bindings=Table('professional_source_bindings',m,
     Column('policy_id',ForeignKey('source_policies.id'),primary_key=True),
@@ -40,20 +40,21 @@ def register(store,manifest):
     if exp.tzinfo is None or exp<=utcnow():raise PermissionError('Expired approval')
     if not isinstance(manifest['allowed_fields'],list):raise ValueError('Fields must be a list')
     fields=set(manifest['allowed_fields'])
-    if not fields or not fields<={'role','profile','email','phone','company_channel','company_profile','pattern_examples','mail_domain_discovery'}:raise PermissionError('Unapproved fields')
+    if not fields or not fields<={'role','profile','email','phone','company_channel','company_profile','pattern_examples','mail_domain_discovery','company_identity_discovery'}:raise PermissionError('Unapproved fields')
     if 'pattern_examples' in fields and not {'role','email'}<=fields:raise PermissionError('Pattern examples require role and email approval')
+    if 'company_identity_discovery' in fields and fields!={'company_identity_discovery'}:raise PermissionError('Corporate identity research must be isolated')
     domain=manifest['domain'].lower();u=checked_url(manifest['url'])
     origin=family(manifest['url'])
     with store.engine.begin() as c:
         company=c.execute(select(entities).where(entities.c.id==manifest['company_id'],entities.c.kind=='legal_entity')).mappings().one()
         if store.blocked(c,company['id']):raise PermissionError('Company suppressed')
         websites=reviewed_websites(c,company['id'])
-        scope=validate_scope(manifest['url'],manifest.get('scope'),domain,websites)
+        scope=validate_scope(manifest['url'],manifest.get('scope'),domain,websites,fields)
         from .email_intelligence import domains as current_domains
         established=domain in current_domains(store,c,company['id'])
         if 'mail_domain_discovery' in fields and (fields!={'mail_domain_discovery'} or domain not in websites or u.hostname not in {domain,'www.'+domain}):
             raise PermissionError('Domain discovery requires a separately reviewed official website and isolated scope')
-        if not established and fields!={'mail_domain_discovery'}:raise PermissionError('Reviewed official mail domain required')
+        if not established and fields not in ({'mail_domain_discovery'},{'company_identity_discovery'}):raise PermissionError('Reviewed official mail domain required')
         sid=manifest['source_id']
         prior=c.execute(select(sources).where(sources.c.id==sid)).mappings().first()
         if prior and (prior['url']!=manifest['url'] or prior['origin_family']!=origin or not prior['approved_local']):raise PermissionError('Source binding mismatch')
@@ -215,6 +216,7 @@ def state(store,request_id):
         if not wake:return {'state':'not_requested','jobs':{}}
         rows=c.execute(select(jobs.c.state,func.count()).join(tasks,tasks.c.job_id==jobs.c.id).where(tasks.c.request_id==request_id).group_by(jobs.c.state)).all()
         counts=dict(rows)
+        errors=dict(c.execute(select(jobs.c.error_code,func.count()).join(tasks,tasks.c.job_id==jobs.c.id).where(tasks.c.request_id==request_id,jobs.c.error_code.is_not(None)).group_by(jobs.c.error_code)).all())
         receipts=[]
         for value in c.execute(select(jobs.c.result).join(tasks,tasks.c.job_id==jobs.c.id).where(tasks.c.request_id==request_id,jobs.c.state=='completed')).scalars():
             if value:receipts.append(json.loads(value))
@@ -222,7 +224,7 @@ def state(store,request_id):
         discovery=publisher_discovery.summary(c,request_id)
         if state=='blocked_no_approved_sources' and discovery['publisher_candidates']:state='source_review_required'
         elif state=='blocked_no_approved_sources' and discovery['states']:state='source_search_incomplete'
-        diagnostics={'documents_retrieved':sum(r.get('retrieved',r.get('documents',0)) for r in receipts),'duplicate_documents':sum(r.get('duplicates',0) for r in receipts),'published_email_observations':sum(r.get('published_emails',0) for r in receipts),'source_failures':counts.get('blocked',0)+counts.get('failed',0),'distinct_sources':len({d['url'] for r in receipts for d in r.get('document_receipts',[])})}
+        diagnostics={'documents_retrieved':sum(r.get('retrieved',r.get('documents',0)) for r in receipts),'duplicate_documents':sum(r.get('duplicates',0) for r in receipts),'published_email_observations':sum(r.get('published_emails',0) for r in receipts),'company_observations':sum(r.get('company_observations',0) for r in receipts),'source_errors':errors,'source_failures':counts.get('blocked',0)+counts.get('failed',0),'distinct_sources':len({d['url'] for r in receipts for d in r.get('document_receipts',[])})}
         return {'state':state,'jobs':counts,'collection_diagnostics':diagnostics,'publisher_discovery':discovery,'reverse_discovery':reverse_publisher_discovery.summary(c,request_id),'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts),'email_enrichment':email_intelligence.summary(c,request_id) if email_intelligence.enabled() else {'state':'disabled'}}
 
 def cancel(store,request_id):

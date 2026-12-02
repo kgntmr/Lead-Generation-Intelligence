@@ -59,6 +59,17 @@ def validate(seed,raw,domain,website_domains=()):
     if not in_scope(seed,scope,seed):raise PermissionError('Seed outside approved scope')
     return scope
 
+def validate_fields(seed,raw,domain,website_domains,fields):
+    # Company-only identity discovery may research an explicitly reviewed
+    # publisher before any employer domain is known. Its scope grants no
+    # authority to collect a person's email, role, profile or phone.
+    if fields=={'company_identity_discovery'}:
+        seed=clean_url(seed)
+        if domain!=urlsplit(seed).hostname.removeprefix('www.'):raise PermissionError('Identity publisher binding mismatch')
+        if raw is None:return None
+        return validate(seed,raw,'',())
+    return validate(seed,raw,domain,website_domains)
+
 def read_scope(c,policy_id):
     value=c.execute(select(scopes.c.scope_json).where(scopes.c.policy_id==policy_id)).scalar_one_or_none()
     return json.loads(value) if value else None
@@ -139,4 +150,7 @@ def reviewed_websites(c,company_id):
     from .professional import fresh
     from .mail_routing import valid_domain
     q=select(claims,sources.c.approved_local).join(snapshots,snapshots.c.id==claims.c.snapshot_id).join(sources,sources.c.id==snapshots.c.source_id).where(claims.c.subject_id==company_id,claims.c.object_id.is_(None),claims.c.predicate=='website_domain',claims.c.status=='accepted').limit(20)
-    return {d for r in c.execute(q).mappings() if fresh(r) and r['approved_local'] and (d:=valid_domain(json.loads(r['value_json'])))}
+    sites={d for r in c.execute(q).mappings() if fresh(r) and r['approved_local'] and (d:=valid_domain(json.loads(r['value_json'])))}
+    from .company_identity import reviewed_observations
+    sites.update(v['website_domain'] for v,_ in reviewed_observations(c,company_id) if v.get('website_domain'))
+    return sites

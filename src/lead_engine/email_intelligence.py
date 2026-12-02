@@ -52,9 +52,10 @@ def evidence(c,r):
     s=c.execute(select(sources.c.url,sources.c.publisher,snapshots.c.sha256).join(snapshots,sources.c.id==snapshots.c.source_id).where(snapshots.c.id==r['snapshot_id'])).mappings().one()
     url,loc=split_locator(r['locator'])
     v=json.loads(r['value_json'])
-    return {'claim_id':r['id'],'url':url or s['url'],'locator':loc,'publisher':s['publisher'],'origin_family':r['origin_family'],
+    from .document_evidence import provenance
+    return {'claim_id':r['id'],'url':url or s['url'],'locator':loc,'publisher':s['publisher'],'origin_family':r['origin_family'],'research_provenance':provenance(c,r),
             'snapshot_hash':s['sha256'],'observed_at':r['observed_at'],'published_on':v.get('published_on') if isinstance(v,dict) else None,
-            'origin_status':r['origin_status']}
+            'origin_status':r['origin_status'],'evidence_status':r['status'],'independence_key':r['origin_family']+':'+s['sha256']}
 def domains(store,c,company_id):
     if store.blocked(c,company_id):return {}
     out=defaultdict(list)
@@ -247,7 +248,8 @@ def project(store,c,company_id,body,*,include_mailbox=False,methods=None,target_
         if ranked:
             result['final_enrichment_status']=ranked[0]['classification'];result['selected_company_domain']=ranked[0]['domain']
         elif not by_address:result['final_enrichment_status']='INSUFFICIENT_EVIDENCE'
-    return {'company_id':company_id,'company':company,'status':'evaluated','people':outputs,'reviewed_website_domains':sorted(websites),
+    from .company_identity import corporate_context
+    return {'company_id':company_id,'company':company,'status':'evaluated','people':outputs,'reviewed_website_domains':sorted(websites),'corporate_identity_context':corporate_context(store,c,company_id),
             'patterns':full_patterns,'domains':[{'domain':d,'evidence':ev,'validation':validations[d]} for d,ev in sorted(known.items())],
             'diagnostics':{'current_reviewed_roles':len(roles),'entity_conflicts':len(conflicts),'reviewed_email_observations':sum(map(len,obs.values())),
                 'patterns_learned':len(full_patterns),'domains_resolved':len(known),'candidate_count':sum(len(p['ranked_candidates']) for p in outputs),'inferred_candidates':sum(len(p['inferred_email_candidates']) for p in outputs),'unresolved_people':sum(not p['ranked_candidates'] for p in outputs)}}
