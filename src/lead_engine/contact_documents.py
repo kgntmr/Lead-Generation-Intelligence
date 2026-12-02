@@ -3,7 +3,7 @@
 These are pending observations, not proof of identity, current employment,
 phone ownership, or deliverability. No inferred email addresses are generated.
 """
-import json,re,subprocess,sys
+import json,re,subprocess,sys,os
 from bs4 import BeautifulSoup
 from .store import legal_name
 from .titles import match_title,linkedin_reference,normalized
@@ -52,7 +52,7 @@ def matched(name,title,employer,company,target_ids,mode,custom,first_party_conte
     return plausible_name(name) and bool(match_title(title,target_ids,mode,custom)) and ((employer and legal_name(employer)==legal_name(company)) or (not employer and first_party_context))
 
 def pdf_blocks(raw):
-    proc=subprocess.run([sys.executable,'-m','lead_engine.document_text'],input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=12,check=False)
+    proc=subprocess.run([sys.executable,'-m','lead_engine.document_text'],input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=24 if os.environ.get('KW_PDF_OCR_ENABLED')=='1' else 12,check=False)
     if proc.returncode or len(proc.stdout)>1500000:raise ValueError('PDF extraction rejected')
     return json.loads(proc.stdout)
 

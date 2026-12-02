@@ -207,3 +207,38 @@ not evidence of a passing cold-start live benchmark. Public web reverse search,
 OCR, automatic corporate group/alias reconciliation and broad first-party
 website discovery still require further integration. No live search or
 mailbox-provider credentials are provisioned by this change.
+
+
+### Email intelligence completion wave (migration 0009)
+
+- KW_COLLECTION_PARALLELISM=1–4 (default 2) enables bounded concurrent
+  approved-source jobs on PostgreSQL, one publisher family per batch. SQLite
+  remains serial. Temporary transport failures retain a durable exponential
+  retry schedule; the worker does not sleep through outages.
+- KW_PDF_OCR_ENABLED=1 enables local bounded OCR only on otherwise unreadable
+  PDF pages (at most two pages per document). The image includes Poppler and
+  English Tesseract. OCR-derived locators explicitly require review.
+- KW_EMAIL_CANDIDATE_LIMIT=1–3 caps the private inference projection.
+  KW_EMAIL_DNS_POLICY_SIGNALS=1 optionally adds SPF/DMARC presence signals,
+  never a mailbox assertion.
+- KW_REVERSE_EMAIL_SEARCH_APPROVAL is an optional JSON object containing
+  search (the existing Approval object), permission_ref (separate reviewed
+  permission to disclose published business addresses to the provider), and
+  max_per_wake (1–10). The stage uses only accepted, current published work
+  addresses for requested roles, never inferred addresses, private mailboxes,
+  or ambiguous identities. It shares the provider/request budgets and does
+  not retry an ambiguous submission. Reverse URL proposals still need
+  independent source review before any collection. Migration 0009 binds
+  those proposals to the original accepted claim and approval expiry.
+
+The source-scoped identity reconciliation projection only groups reviewed
+records agreeing on employer, normalized name, current title and professional
+profile. It preserves all original graph IDs; conflicts remain unresolved.
+The evaluator now requires explicit independent negative/adjudication labels
+or an explicitly exhaustive truth set to count an incorrect candidate. Domain,
+association, precision, coverage and false-positive metrics state their own
+denominators; unavailable truth is not scored as a failure.
+
+Reapply deploy/roles.sql after alembic upgrade head. Live reverse discovery,
+OCR quality, broader corporate group/alias discovery, true cold-start live
+acquisition and mailbox verification are not established by synthetic tests.

@@ -160,8 +160,12 @@ def collect(store,job,*,fetcher=fetch):
         return fetcher(policy,RuntimePolicy(live=True))
     docs,failures=crawl(seed,scope,get)
     mode='live' if fetcher is fetch else 'contract_fixture'
-    count=0;receipts=[]
+    count=0;receipts=[];seen_hashes=set();duplicates=0;published_emails=0
     for url,raw in docs:
+        sha=hashlib.sha256(raw).hexdigest()
+        if sha in seen_hashes:
+            duplicates+=1;continue
+        seen_hashes.add(sha)
         try:
             title_ids=list(CONCEPTS) if 'pattern_examples' in allowed and {'role','email'}<=allowed else manifest['title_ids']
             args=(domain,company_name,title_ids,manifest['match_mode'],manifest['custom_titles'])
@@ -207,11 +211,13 @@ def collect(store,job,*,fetcher=fetch):
                 loc=document_locator(url,item['locator'])
                 store.claim(c,pid,'works_at',role,snap,loc,object_id=company_id,status='pending')
                 if 'profile' in allowed and item['linkedin']:store.claim(c,pid,'professional_profile',{'url':item['linkedin'],'identity_reviewed':False},snap,loc,object_id=company_id,status='pending')
-                if 'email' in allowed and item['email']:store.claim(c,pid,'professional_email_candidate',{'email':item['email'],'origin':'published','association_reviewed':False,**({'published_on':published} if published else {})},snap,loc,object_id=company_id,status='pending')
+                if 'email' in allowed and item['email']:
+                    published_emails+=1
+                    store.claim(c,pid,'professional_email_candidate',{'email':item['email'],'origin':'published','association_reviewed':False,**({'published_on':published} if published else {})},snap,loc,object_id=company_id,status='pending')
                 if 'phone' in allowed and item['phone']:store.claim(c,pid,'professional_phone',{'value':item['phone'],'owner':'person','published':True,'association_reviewed':False},snap,loc,object_id=company_id,status='pending')
                 count+=1
     # Result metadata is deliberately free of names/contact channels.
-    result={'candidates':count,'documents':len(receipts),'document_failures':failures,'mode':mode,'document_receipts':receipts}
+    result={'candidates':count,'documents':len(receipts),'retrieved':len(docs),'duplicates':duplicates,'published_emails':published_emails,'document_failures':failures,'mode':mode,'document_receipts':receipts}
     with store.engine.begin() as c:
         if manifest_for(c,job,lock_policy=True)!=manifest:raise PermissionError('Source changed')
         finish(c,job,'completed',result=json.dumps(result))

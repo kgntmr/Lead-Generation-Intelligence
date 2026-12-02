@@ -1,4 +1,4 @@
-import os
+import os,threading
 from datetime import timedelta
 import pytest
 from sqlalchemy import event,select,text
@@ -30,6 +30,8 @@ def test_actual_contact_runtime_roles(monkeypatch):
         admin.claim(c,company,'registry_observation',{'status':'Normal','sector_candidate':'manufacturing'},snap,'registry',status='observed')
         c.exec_driver_sql(Path('deploy/roles.sql').read_text())
     register(admin,{'company_id':company,'source_id':'contact-pg-page','url':'https://example.org/team','approved_by':'synthetic','licence':'fixture','purpose':'professional business contact research','expires_at':(utcnow()+timedelta(days=7)).isoformat(),'allowed_fields':['role','profile','email','phone'],'domain':'example.org','permission_ref':'synthetic source approval','version':1})
+    register(admin,{'company_id':company,'source_id':'contact-pg-publisher','url':'https://industry.example.net/news','approved_by':'synthetic','licence':'fixture','purpose':'professional business contact research','expires_at':(utcnow()+timedelta(days=7)).isoformat(),'allowed_fields':['role'],'domain':'example.org','permission_ref':'synthetic independent publisher approval','version':1,'scope':{'publisher_kind':'third_party','paths':['/news'],'max_documents':1}})
+    monkeypatch.setenv('KW_COLLECTION_PARALLELISM','2')
     def runtime(role):
         s=Store(url,create_schema=False)
         @event.listens_for(s.engine,'connect')
@@ -39,7 +41,15 @@ def test_actual_contact_runtime_roles(monkeypatch):
     api=runtime('kw_api');worker=runtime('kw_contact_worker');reviewer=runtime('kw_contact_reviewer');reader=runtime('kw_contact_reader')
     body=LeadRequest(count=1,request_key='synthetic-pg-contacts',only_new=False,account_ids=[company])
     ident=submit(api,'pg-contact-owner',body);step(api,'pg-contact-owner',ident);request_wake(api,'pg-contact-owner',ident)
-    assert run_request(worker,ident,fetcher=lambda *_:(source_html(),{}))['candidate_observations']==1
+    barrier=threading.Barrier(2,timeout=10)
+    def parallel_fetch(policy,_):
+        url=policy['url']
+        if url in {'https://example.org/team','https://industry.example.net/robots.txt'}:barrier.wait()
+        if url.endswith('/robots.txt'):return b'User-agent: *\nDisallow:\n',{}
+        return (source_html() if url.endswith('/team') else b'<html>No records</html>'),{}
+    research=run_request(worker,ident,fetcher=parallel_fetch)
+    assert research['candidate_observations']==1 and research['jobs']=={'completed':2}
+    assert research['documents_researched']==2
     with worker.engine.begin() as c:
         pending=list(c.execute(select(claims).where(claims.c.object_id==company,claims.c.status=='pending')).mappings())
         assert len(pending)==4

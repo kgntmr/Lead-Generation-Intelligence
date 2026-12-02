@@ -96,10 +96,11 @@ def locator_rows(urls,domain=None):
         except (ValueError,TypeError,AttributeError,PermissionError):continue
     return rows[:20]
 
-def live_search(approval,query,*,client=None):
+def live_search(approval,query,*,client=None,purpose='company'):
     """Fixed provider endpoint. Bounded response; no redirects or retries."""
     import httpx
     approval.validate()
+    if purpose not in {'company','reverse_email'}:raise ValueError('Unsupported search purpose')
     secret=os.environ.get(KEY_NAMES[approval.provider],'')
     if not secret:raise PermissionError('Missing search credential')
     owned=client is None
@@ -108,7 +109,7 @@ def live_search(approval,query,*,client=None):
         if approval.provider=='brave':
             req=http.build_request('GET',ENDPOINTS['brave'],params={'q':query,'count':20,'country':'IE','safesearch':'strict'},headers={'X-Subscription-Token':secret,'Accept':'application/json'})
         else:
-            req=http.build_request('POST',ENDPOINTS['parallel'],json={'search_queries':[query],'objective':'Find public company leadership, management and appointment publication URLs. Return sources, not personal contact information.','advanced_settings':{'max_results':20}},headers={'x-api-key':secret,'Accept':'application/json'})
+            req=http.build_request('POST',ENDPOINTS['parallel'],json={'search_queries':[query],'objective':'Find permitted public publications explicitly containing the supplied known professional work email. Return source URLs, not additional contact information.' if purpose=='reverse_email' else 'Find public company leadership, management and appointment publication URLs. Return sources, not personal contact information.','advanced_settings':{'max_results':20}},headers={'x-api-key':secret,'Accept':'application/json'})
         response=http.send(req,stream=True)
         try:
             if response.status_code!=200:raise PermissionError('Search provider unavailable')
@@ -150,8 +151,11 @@ def discover(store,request_id,approval,*,searcher=None):
     """
     approval.validate();deadline=time.monotonic()+180
     with store.engine.connect() as c:accounts=request_accounts(store,c,request_id)
+    consecutive_failures=0
+    # Stop an unhealthy provider for this wake; no ambiguous retry or
+    # unbudgeted fallback request. Previous failed attempts are never replayed.
     for account in accounts[:approval.request_limit]:
-        if time.monotonic()>=deadline:break
+        if time.monotonic()>=deadline or consecutive_failures>=3:break
         cid=account['id'];ident=key('publisher_search',[request_id,cid,approval.provider])
         with store.engine.begin() as c:
             if c.dialect.name=='postgresql':
@@ -175,7 +179,9 @@ def discover(store,request_id,approval,*,searcher=None):
         try:
             urls=(searcher or live_search)(approval,make_query(account['label']))
             rows=locator_rows(urls,domain)
+            consecutive_failures=0
         except Exception as exc:
+            consecutive_failures+=1
             with store.engine.begin() as c:
                 c.execute(update(search_runs).where(search_runs.c.id==ident,search_runs.c.state=='reserved').values(state='failed',finished_at=utcnow(),error_code=type(exc).__name__[:80]))
             continue
@@ -194,15 +200,16 @@ def discover(store,request_id,approval,*,searcher=None):
 
 def summary(c,request_id):
     rows=c.execute(select(search_runs.c.state,func.count(),func.sum(search_runs.c.result_count)).where(search_runs.c.request_id==request_id).group_by(search_runs.c.state)).all()
-    return {'states':{r[0]:r[1] for r in rows},'publisher_candidates':sum(r[2] or 0 for r in rows),'live_queries_completed':sum(r[1] for r in rows if r[0]=='completed')}
+    return {'states':{r[0]:r[1] for r in rows},'publisher_candidates':sum(r[2] or 0 for r in rows),'live_queries_completed':sum(r[1] for r in rows if r[0]=='completed'),'search_queries_reserved':sum(r[1] for r in rows),'provider_failures':sum(r[1] for r in rows if r[0]=='failed')}
 
 def proposals(store,c,request_id):
     q=select(candidates,search_runs.c.company_id,search_runs.c.provider,search_runs.c.state.label('search_state')).join(search_runs,search_runs.c.id==candidates.c.search_id).where(search_runs.c.request_id==request_id).order_by(search_runs.c.company_id,candidates.c.rank).limit(1000)
     from .production_store import source_policies
     from .contact_queue import bindings
+    from .reverse_publisher_discovery import binding_current
     out=[]
     for r in c.execute(q).mappings():
-        if store.blocked(c,r['company_id']) or aware(r['observed_at'])+timedelta(days=60)<=utcnow():continue
+        if store.blocked(c,r['company_id']) or aware(r['observed_at'])+timedelta(days=60)<=utcnow() or not binding_current(store,c,r['search_id'],r['company_id']):continue
         active=c.execute(select(source_policies.c.id).join(bindings,bindings.c.policy_id==source_policies.c.id).where(bindings.c.company_id==r['company_id'],source_policies.c.url==r['url'],source_policies.c.enabled.is_(True),source_policies.c.expires_at>utcnow())).first()
         row=dict(r);row['observed_at']=aware(row['observed_at']).isoformat();row['approval_state']='approved' if active else 'review_required';out.append(row)
     return out
@@ -210,10 +217,11 @@ def proposals(store,c,request_id):
 def activate(store,candidate_id,manifest):
     """Administrative operation: explicit reviewed source permission only."""
     from .contact_queue import register
+    from .reverse_publisher_discovery import binding_current
     with store.engine.connect() as c:
         r=c.execute(select(candidates,search_runs.c.company_id,search_runs.c.state.label('search_state')).join(search_runs,search_runs.c.id==candidates.c.search_id).where(candidates.c.id==candidate_id)).mappings().one()
         if r['search_state']!='completed' or aware(r['observed_at'])+timedelta(days=60)<=utcnow():raise PermissionError('Fresh live search receipt required')
-        if store.blocked(c,r['company_id']) or manifest['company_id']!=r['company_id'] or clean_url(manifest['url'])!=r['url']:raise PermissionError('Candidate binding mismatch')
+        if not binding_current(store,c,r['search_id'],r['company_id']) or store.blocked(c,r['company_id']) or manifest['company_id']!=r['company_id'] or clean_url(manifest['url'])!=r['url']:raise PermissionError('Candidate binding mismatch')
     return register(store,manifest)
 
 def main():

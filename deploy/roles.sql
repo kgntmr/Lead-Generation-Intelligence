@@ -225,3 +225,9 @@ CREATE POLICY kw_enrichment_worker ON email_enrichment_receipts FOR ALL TO kw_co
 DROP POLICY IF EXISTS kw_enrichment_api ON email_enrichment_receipts;
 CREATE POLICY kw_enrichment_api ON email_enrichment_receipts FOR SELECT TO kw_api
  USING (EXISTS(SELECT 1 FROM entities e WHERE e.id=company_id));
+
+-- Reverse proposals contain no raw query. Worker and private reader alone
+-- can resolve the source association; general API gets aggregate counts.
+GRANT SELECT,INSERT ON publisher_reverse_bindings TO kw_contact_worker;
+GRANT SELECT ON publisher_reverse_bindings TO kw_contact_reader;
+GRANT SELECT(search_id) ON publisher_reverse_bindings TO kw_api;

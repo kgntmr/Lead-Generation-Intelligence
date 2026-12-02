@@ -3,7 +3,8 @@
 Only explicitly reviewed exact source bindings can be used. No autonomous approval.
 No periodic polling; wake a finite request and retry safely after interruption.
 """
-import json
+import json,os,time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timezone
 from sqlalchemy import Table,Column,String,Text,Integer,ForeignKey,DateTime,select,update,func,text
 from .store import m,entities,claims,sources,snapshots,key,now
@@ -12,7 +13,7 @@ from .demand import requests,results,LeadRequest
 from .acquisition import checked_url
 from .professional import fresh
 from .discovery_scope import scopes,validate as validate_scope,read_scope,family,reviewed_websites
-from . import publisher_discovery,email_intelligence
+from . import publisher_discovery,email_intelligence,reverse_publisher_discovery
 
 bindings=Table('professional_source_bindings',m,
     Column('policy_id',ForeignKey('source_policies.id'),primary_key=True),
@@ -134,7 +135,42 @@ def reserve_host(c,domain,limit=10):
     insert_once(c,host_quotas,dict(id=ident,used=0))
     if not c.execute(update(host_quotas).where(host_quotas.c.id==ident,host_quotas.c.used<limit).values(used=host_quotas.c.used+1)).rowcount:raise PermissionError('Host daily quota exhausted')
 
-def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=None,searcher=None):
+def collection_parallelism(store):
+    width=int(os.environ.get('KW_COLLECTION_PARALLELISM','2'))
+    if not 1<=width<=4:raise ValueError('Collection parallelism must be 1–4')
+    # SQLite's single-writer transactions and in-memory fixtures stay serial.
+    return width if store.engine.dialect.name=='postgresql' else 1
+
+def lease_batch(store,request_id,limit):
+    """Lease distinct publisher families in a single transaction.
+
+    Existing quotas, fencing and policy checks remain authoritative. No new
+    source authorization or extra fetch budget is created by concurrency.
+    """
+    with store.engine.begin() as c:
+        if c.execute(select(wakes.c.state).where(wakes.c.request_id==request_id)).scalar_one_or_none()=='cancelled':return []
+        rows=c.execute(select(tasks.c.job_id,source_policies.c.url).select_from(tasks.join(jobs,jobs.c.id==tasks.c.job_id).join(source_policies,source_policies.c.id==jobs.c.policy_id)).where(tasks.c.request_id==request_id)).all()
+        hosts={r[0]:family(r[1]) for r in rows}
+        batch=[];used=set()
+        for _ in range(limit):
+            job=lease(c,professional=True,job_ids=[i for i,h in hosts.items() if h not in used],seconds=300)
+            if not job:break
+            batch.append(job);used.add(hosts[job['id']])
+        return batch
+
+def collect_job(store,job,fetcher):
+    from .contact_pages import collect
+    try:
+        collect(store,job,fetcher=fetcher)
+        return 'completed'
+    except Exception as exc:
+        outcome='blocked' if isinstance(exc,PermissionError) else 'queued' if isinstance(exc,(OSError,TimeoutError)) and job['attempts']<3 else 'failed'
+        with store.engine.begin() as c:
+            try:finish(c,job,outcome,error=type(exc).__name__,retry_delay=60*2**(job['attempts']-1))
+            except PermissionError:return 'lease_lost'
+        return outcome
+
+def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=None,searcher=None,reverse_approval=None,reverse_searcher=None):
     from .contact_pages import collect
     from .acquisition import fetch
     if not 1<=max_jobs<=200:raise ValueError('Invalid finite execution budget')
@@ -143,16 +179,24 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=Non
         begin_discovery(store,request_id)
         publisher_discovery.discover(store,request_id,search_approval,searcher=searcher)
     enqueue(store,request_id)
-    for _ in range(max_jobs):
-        with store.engine.begin() as c:
-            ids=c.execute(select(tasks.c.job_id).where(tasks.c.request_id==request_id)).scalars().all()
-            job=lease(c,professional=True,job_ids=ids,seconds=300)
-        if not job:break
-        try:collect(store,job,fetcher=fetcher or fetch)
-        except Exception as exc:
-            with store.engine.begin() as c:
-                try:finish(c,job,'blocked' if isinstance(exc,PermissionError) else 'queued' if isinstance(exc,(OSError,TimeoutError)) and job['attempts']<3 else 'failed',error=type(exc).__name__)
-                except PermissionError:pass
+    remaining=max_jobs
+    width=collection_parallelism(store)
+    started=time.monotonic()
+    while remaining and time.monotonic()-started<180:
+        batch=lease_batch(store,request_id,min(width,remaining))
+        if not batch:break
+        remaining-=len(batch)
+        if len(batch)==1:collect_job(store,batch[0],fetcher or fetch)
+        else:
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                list(pool.map(lambda job:collect_job(store,job,fetcher or fetch),batch))
+    # Retryable jobs remain queued with a persisted next-due timestamp.
+    # A finite wake never sleeps through a provider outage.
+    if reverse_approval is None and fetcher is None:
+        reverse_approval=reverse_publisher_discovery.ReverseApproval.from_env()
+    if reverse_approval is not None and state(store,request_id)['state']!='cancelled':
+        try:reverse_publisher_discovery.discover(store,request_id,reverse_approval,searcher=reverse_searcher)
+        except PermissionError:pass  # cancellation/expired disclosure remains fail-closed
     if email_intelligence.enabled():
         try:email_intelligence.refresh_request(store,request_id)
         except Exception as exc:
@@ -161,6 +205,7 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=Non
             logging.getLogger(__name__).warning('email_enrichment_failed type=%s',type(exc).__name__)
             result=state(store,request_id)
             result['email_enrichment_error']=type(exc).__name__
+            result['state']='partial' if result['state']!='cancelled' else 'cancelled'
             return result
     return state(store,request_id)
 
@@ -177,7 +222,8 @@ def state(store,request_id):
         discovery=publisher_discovery.summary(c,request_id)
         if state=='blocked_no_approved_sources' and discovery['publisher_candidates']:state='source_review_required'
         elif state=='blocked_no_approved_sources' and discovery['states']:state='source_search_incomplete'
-        return {'state':state,'jobs':counts,'publisher_discovery':discovery,'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts),'email_enrichment':email_intelligence.summary(c,request_id) if email_intelligence.enabled() else {'state':'disabled'}}
+        diagnostics={'documents_retrieved':sum(r.get('retrieved',r.get('documents',0)) for r in receipts),'duplicate_documents':sum(r.get('duplicates',0) for r in receipts),'published_email_observations':sum(r.get('published_emails',0) for r in receipts),'source_failures':counts.get('blocked',0)+counts.get('failed',0),'distinct_sources':len({d['url'] for r in receipts for d in r.get('document_receipts',[])})}
+        return {'state':state,'jobs':counts,'collection_diagnostics':diagnostics,'publisher_discovery':discovery,'reverse_discovery':reverse_publisher_discovery.summary(c,request_id),'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts),'email_enrichment':email_intelligence.summary(c,request_id) if email_intelligence.enabled() else {'state':'disabled'}}
 
 def cancel(store,request_id):
     with store.engine.begin() as c:

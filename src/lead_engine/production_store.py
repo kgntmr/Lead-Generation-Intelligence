@@ -94,10 +94,10 @@ def fenced(c, job, now=None):
     if not c.execute(q).first(): raise PermissionError('Lease lost')
 
 
-def finish(c, job, state, *, result=None, error=None, now=None):
+def finish(c, job, state, *, result=None, error=None, now=None,retry_delay=None):
     now=now or utcnow();fenced(c,job,now)
     if state not in {'completed','blocked','failed','queued'}: raise ValueError('Invalid job state')
-    c.execute(update(jobs).where(jobs.c.id==job['id']).values(state=state,token=None,lease_until=None,result=result,error_code=error,due_at=now+timedelta(seconds=60*job['attempts']) if state=='queued' else now))
+    c.execute(update(jobs).where(jobs.c.id==job['id']).values(state=state,token=None,lease_until=None,result=result,error_code=error,due_at=now+timedelta(seconds=60*job['attempts'] if retry_delay is None else min(300,max(1,retry_delay))) if state=='queued' else now))
 
 
 def reserve_fetch(c,job,limit,now=None,*,resource=None):

@@ -21,9 +21,10 @@ def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,
     if only_person_id:query=query.where(claims.c.subject_id==only_person_id)
     roles=c.execute(query).mappings()
     from .contact_policy import claim_allowed
+    from .email_intelligence import usable
     role_groups={}
     for r in roles:
-        if fresh(r) and claim_allowed(c,r):role_groups.setdefault(r['subject_id'],[]).append(r)
+        if usable(c,r):role_groups.setdefault(r['subject_id'],[]).append(r)
     roles=[]
     for group in role_groups.values():
         vals=[json.loads(r['value_json']) for r in group]
@@ -52,4 +53,15 @@ def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,
             out[role['subject_id']]=None
         elif role['subject_id'] not in out:out[role['subject_id']]=item
     order={'exact':0,'custom_exact':0,'equivalent':1,'related':2}
-    return sorted((x for x in out.values() if x),key=lambda x:(order[x['match']['match']],x['person_id']))[:limit]
+    ordered=sorted((x for x in out.values() if x),key=lambda x:(order[x['match']['match']],x['person_id']))
+    # Only deduplicate on reviewed profile AND exact current name/title.
+    # An ambiguous/no-profile record is preserved for conflict reporting.
+    from .email_patterns import person_token
+    from .titles import normalized
+    seen=set();unique=[]
+    for x in ordered:
+        marker=(person_token(x['name']),normalized(x['title']),x['linkedin_url']) if x['linkedin_url'] else None
+        if marker and marker in seen:continue
+        if marker:seen.add(marker)
+        unique.append(x)
+    return unique[:limit]

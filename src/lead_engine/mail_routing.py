@@ -29,6 +29,7 @@ def resolver_from_env():
     return resolver
 def check(domain,*,enabled=False,resolver=None,retries=1):
     if not valid_domain(domain) or not 0<=retries<=1:raise ValueError('Invalid domain or retry budget')
+    domain=valid_domain(domain)
     mode='fixture' if resolver is not None else 'live' if enabled else 'disabled'
     def result(status,reason,attempts=0,ttl=300,route=None):
         return {'status':status,'reason':reason,'attempts':attempts,'ttl_seconds':max(60,min(int(ttl),86400)),
@@ -67,6 +68,32 @@ def check(domain,*,enabled=False,resolver=None,retries=1):
     except PermissionError:return result('DNS_CHECK_BLOCKED','Resolver access denied',attempts)
     except OSError as e:return result('DNS_CHECK_BLOCKED' if e.errno in {errno.EACCES,errno.EPERM,errno.ENETUNREACH,errno.EHOSTUNREACH} else 'DNS_TEMPORARY_FAILURE','DNS transport unavailable',attempts)
     except (dns.exception.DNSException,TimeoutError):return result('DNS_TEMPORARY_FAILURE','DNS timeout or temporary failure',attempts)
+
+def check_with_policy(domain,*,enabled=False,resolver=None,retries=1,supplementary=False):
+    """Optional SPF and DMARC are configuration signals only, not validation.
+
+    Keep record contents private; report only presence/ambiguity and failures.
+    """
+    base=check(domain,enabled=enabled,resolver=resolver,retries=retries)
+    if not enabled or not supplementary:return base
+    if base['status'] in {'DOMAIN_NOT_FOUND','DNS_CHECK_BLOCKED','DNS_TEMPORARY_FAILURE'}:
+        base['supplementary']={'spf':'NOT_CHECKED','dmarc':'NOT_CHECKED'}
+        return base
+    try:r=resolver or resolver_from_env()
+    except (OSError,ValueError,dns.exception.DNSException):
+        base['supplementary']={'spf':'UNAVAILABLE','dmarc':'UNAVAILABLE'}
+        return base
+    signals={}
+    for name,prefix,rr in [('spf','v=spf1',valid_domain(domain)),('dmarc','v=dmarc1','_dmarc.'+valid_domain(domain))]:
+        try:
+            answer=r.resolve(rr,'TXT')
+            records=[b''.join(row.strings).decode('utf-8',errors='replace').lower() for row in answer]
+            matches=sum(v.startswith(prefix) for v in records)
+            signals[name]='PRESENT' if matches==1 else 'AMBIGUOUS' if matches>1 else 'ABSENT'
+        except (dns.resolver.NXDOMAIN,dns.resolver.NoAnswer):signals[name]='ABSENT'
+        except (OSError,dns.exception.DNSException,TimeoutError):signals[name]='UNAVAILABLE'
+    base['supplementary']=signals
+    return base
 
 def cached(c,domain):
     row=c.execute(select(cache).where(cache.c.domain==domain,cache.c.expires_at>utcnow())).mappings().first()

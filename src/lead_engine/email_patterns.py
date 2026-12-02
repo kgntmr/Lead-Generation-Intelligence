@@ -29,6 +29,16 @@ def variants(first,last):
     out=rules(f,l);fh,lh=token(first,True),token(last,True)
     if (fh,lh)!=(f,l) and fh and len(lh)>=2:
         out.update({k+':keep-hyphen':v for k,v in rules(fh,lh).items() if v!=out[k]})
+    # Structured compound given names may publish only their first token.
+    # A convention is learned only when it uniquely explains observed examples.
+    parts=first.split()
+    if len(parts)>1:
+        short=token(parts[0])
+        if short and short!=f:
+            out.update({k+':first-token':v for k,v in rules(short,l).items() if v!=out[k]})
+        middle=''.join(token(p)[:1] for p in parts[1:])
+        if short and middle:
+            out.update({k+':middle-initials':v for k,v in rules(short+middle,l).items() if v!=out[k] and v not in out.values()})
     return out
 
 def business_email(value,domain):
@@ -85,7 +95,7 @@ def learn(examples,domain,exclude_person=None):
         out.append({'domain':domain,'pattern':rule,'support_count':len(people),'independent_origin_families':sorted(families),
                     'distinct_documents':len(hashes),'consistency':round(consistency,4),'contradictory_examples':len(distinct)-len(people),
                     'confidence':confidence,'evidence_ids':sorted({r['claim_id'] for r in rows}|{r['role_id'] for r in rows}),
-                    'latest_observed_at':max(r['observed_at'] for r in rows)})
+                    'latest_observed_at':max(r['observed_at'] for r in rows),'evidence_urls':sorted({r['url'] for r in rows if r.get('url')}),'distinct_employees':len(people),'independent_source_count':len(families)})
     return sorted(out,key=lambda r:(r['confidence']!='strong',-r['support_count'],-r['consistency'],r['pattern']))
 
 def generate(first,last,domain,patterns,occupied,limit=3):
