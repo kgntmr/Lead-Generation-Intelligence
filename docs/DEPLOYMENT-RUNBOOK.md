@@ -1,28 +1,78 @@
-# Production release runbook
+# Owner-only Railway release runbook
 
-## Release boundary
+## Hard stop
+No deployment, merge, Railway change, paid provider activation or named-contact processing is authorized by this document. The owner must first accept the exact candidate's remediation register, independent evidence, complete CI and security reports. A successful synthetic pipeline alone is insufficient. While the handover is NOT READY or BLOCKED, stop before creating or modifying any hosted resources.
 
-This repository supports a private company-only pilot. A green synthetic pipeline and a tested container build do not establish live production readiness. No named contact collection, independent provider calls, source activation, paid spend or public deployment is enabled by default. Keep the existing KomodoWorks infrastructure isolated from this new service.
+## 1. Local release identity (read-only)
+From a clean checkout of the owner-approved candidate SHA:
+```bash
+set -euo pipefail
+test -n "${APPROVED_SHA:?Set the exact approved candidate SHA}"
+test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+test -z "$(git status --porcelain)"
+python -m pip install -c requirements/constraints-py311.txt -e '.[test,web,postgres]'
+python -m compileall -q src migrations
+python -m pytest -q -m 'not e2e and not perf and not postgres'
+docker build -f deploy/Dockerfile -t kw-leads:owner .
+docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m -v "$PWD/scripts/release_smoke.py:/tmp/release_smoke.py:ro" --entrypoint python kw-leads:owner /tmp/release_smoke.py
+docker image inspect --format='{{.Id}}' kw-leads:owner
+```
+Check the actual approved CI run, candidate source hash, merge-tree equality, JUnit, image ID, image vulnerability report and CycloneDX SBOM. If rebuilding, scan that exact new image again; a mutable base tag does not guarantee bitwise reproduction. Do not waive high/critical findings. Keep the final scan tied to the image actually deployed. Never use a mutable branch as the release identity.
 
-### Before applying Railway staging
+## 2. Owner-approved isolated staging
+Only after explicit approval, inspect existing Railway service names, environment and deployment history. Select one approved EU region for all services and storage, private PostgreSQL 17 with pgvector, persistent volume, encrypted off-service backups, WAL archiving, retention and restore plan. No public database TCP proxy. Preserve the existing Komova production service. Keep staging data synthetic until source permissions and lawful processing are separately authorized.
 
-1. Confirm the hosting budget, region, account access and data-processing arrangements. The PostgreSQL volume and every service must be in the same approved EU region. Do not start services if staging still lists mismatched regions. Never attach a public TCP database proxy or expose Keycloak management ports.
-2. Provision PostgreSQL 17 with pgvector and persistent storage. Set a generated strong administrator password in Railway's secret manager. Configure independent encrypted backup storage, archive WAL and set a reviewed retention policy. The CI recovery drills use disposable synthetic data; separately prove production RPO/RTO and restore.
-3. Run Alembic upgrade head with the administrator/migration DSN as a separate task, not API startup. Run deploy/provision_roles.py with KW_MIGRATION_DATABASE_URL, KW_API_DB_PASSWORD and KW_WORKER_DB_PASSWORD injected privately. Use distinct generated secrets. The API gets only the restricted kw_api_login DSN; the worker gets only kw_worker_login. Do not give the app migration credentials. The API preflight rejects privileged roles, missing migrations and disabled RLS.
-4. Configure Keycloak in production mode on a persistent database with its own credentials. Provision named users, require MFA, disable open registration/direct grants, set an exact HTTPS callback, PKCE S256, basic client scope (including sub), access token audience matching client ID, and explicit kw-* roles. Keep identity-provider admin access private. Set KW_OIDC_ISSUER, KW_OIDC_CLIENT_ID, KW_OIDC_CLIENT_SECRET and KW_OIDC_REDIRECT_URI through Railway's secret manager. The synthetic CI realm is never a production configuration.
-5. API runtime: KW_REQUIRE_PRODUCTION_AUTH=1; KW_DATABASE_URL is the restricted API DSN; no access logging, one replica (in-memory BFF sessions). Bind port 8000, health path /ready. Keep private until authentication, database permissions, rate controls and TLS are tested. Do not allow the old bearer development mode in production.
-6. Connect only the tested commit or immutable image; do not follow a mutable feature branch. Confirm the release artifact, migration version, startup health, authenticated browser smoke test, forbidden role and logout. If a deployment fails, do not disable auth or grant admin privileges to make it work.
-7. Perform full original-CRO PostgreSQL regression in a private disposable database via scripts/full_cro_regression.py. Import only reviewed approved live company sources, validate two actual refresh cycles and data lineage, review financial scope, record the independent sample. No real data in public Actions artifacts or repo.
-8. Keep semantic models off until reviewed pinned local models, private relevance labels and actual model comparisons pass. Exact hybrid retrieval is the safe baseline; HNSW is not certified for production performance.
-9. Keep ZeroBounce EU disabled until provider contract/DPA, controlled labels, credential and positive budget are approved and its actual responses are independently tested. Never send test messages to prospects.
-10. Publish a gate report with commit, actual deployment IDs, live source receipt hashes, model/data hashes, recovery drill evidence, cost ceiling and owner acceptance. If any mandatory gate is blocked, do not claim production ready.
+Use the existing staged service names and verify they match the fixed private wake hostname. Build the candidate using deploy/Dockerfile. Configure one API replica because Komova sessions are in memory. Configure one private contact worker; do not attach a public domain to it. Do not enable scheduled watches by default.
 
-## Recovery
+## 3. Database initialization (owner migration task, never API startup)
+Run from the approved release image/source with the private migration DSN injected only into the task. All credentials must be distinct, randomly generated, at least 24 characters; do not print them or place them in CI.
+```bash
+set -euo pipefail
+test -n "${KW_MIGRATION_DATABASE_URL:?}"
+KW_DATABASE_URL="$KW_MIGRATION_DATABASE_URL" alembic upgrade head
+KW_DATABASE_URL="$KW_MIGRATION_DATABASE_URL" alembic current
+python deploy/provision_roles.py
+```
+Expected revision: 0011_remediation. Provision requires KW_API_DB_PASSWORD and KW_WORKER_DB_PASSWORD. For the contact stage, inject KW_CONTACT_READER_DB_PASSWORD, KW_CONTACT_WORKER_DB_PASSWORD, KW_CONTACT_REVIEWER_DB_PASSWORD and KW_CONTACT_VERIFIER_DB_PASSWORD as appropriate; missing optional credentials do not silently create logins. Existing runtime logins cause the bootstrap to fail rather than rotate secrets; apply a separately reviewed roles.sql/grant reconciliation and credential rotation procedure. Confirm restricted memberships, RLS, no table ownership/administrator privileges. Never put migration credentials in runtime services.
 
-Revoke source activation and stop all workers before a recovery. Restore to a new isolated database, not on top of current data. Validate schema, role grants, record counts, source hashes and point-in-time target. Replay all later suppression/deletion ledger entries before the API can serve or acquisition can restart. Verify no suppressed documents are searchable. Do not enable external verification until the spend/request ledger is reconciled. Record actual data loss and recovery times. Promote only after review. Preserve the old instance for a controlled rollback until retention policy permits removal.
+## 4. API service configuration
+Set Railway secrets/variables privately:
+- KW_DATABASE_URL: restricted kw_api_login PostgreSQL DSN, private host.
+- KW_REQUIRE_PRODUCTION_AUTH=1.
+- KW_KOMOVA_AUTH_ENABLED=1 and KW_KOMOVA_ALLOWED_SUBJECTS: explicit comma-separated allowed Komova admin subject IDs (not email addresses).
+- Do not set legacy OIDC or bearer development configuration simultaneously. Existing Komova authentication is delegated over fixed TLS upstream https://internal.komodoworks.com; no separate production Keycloak or shared password/JWT database is required. The dashboard origin is fixed at https://leads.komodoworks.com. Confirm MFA and owner accounts upstream, with no pending password-change flag.
+- KW_MCP_ENABLED=1 only for approved authenticated client acceptance. Short-lived MCP bearer is minted using POST /auth/mcp-token from a valid session; never disclose the upstream token.
+- Leave KW_CONTACT_PROCESSING_APPROVED, KW_CONTACT_READ_DATABASE_URL and KW_RESEARCH_WAKE_SECRET unset until contact processing is approved and restricted reader/worker grants verified.
+- Keep optional semantic model and taxonomy configuration disabled until pinned corpus/model artifacts are reviewed; set path and SHA together if enabled.
 
-CI tests encrypted logical restore and a named PostgreSQL WAL recovery target with a synthetic post-target suppression replay. It does not configure independent encrypted production WAL storage or prove a hosting provider's recovery capability.
+API command:
+```bash
+uvicorn lead_engine.api:create_app --factory --host 0.0.0.0 --port 8000 --no-access-log
+```
+Use /ready for health gate. Do not expose publicly until private readiness and TLS/auth controls verified. HTTPS on the fixed dashboard hostname is required for secure cookies and origin checks. Confirm exact host and owner-controlled DNS before enabling login.
 
-## Operator gates
+## 5. Private contact worker (separate owner authorization)
+Only after lawful purpose, source policy, reviewer process and isolated credentials are approved:
+- API: KW_CONTACT_PROCESSING_APPROVED=1, KW_CONTACT_READ_DATABASE_URL restricted kw_contact_reader_login DSN; KW_RESEARCH_WAKE_SECRET strong random secret of at least 32 characters.
+- Worker: KW_DATABASE_URL restricted kw_contact_worker_login DSN; KW_CONTACT_PROCESSING_APPROVED=1; same KW_RESEARCH_WAKE_SECRET. Confirm service name lead-contact-worker and private endpoint http://lead-contact-worker.railway.internal:8000. No public hostname.
+- Keep external search and verifier credentials/approval manifests unset until each provider's terms, contract/DPA, limits and costs are approved. No paid calls by default.
+- Verify reviewer/verifier roles separately; worker must not be able to accept its own claims. Source manifests and controlled provider labels remain private.
+```bash
+uvicorn lead_engine.contact_worker_api:create_app --factory --host :: --port 8000 --no-access-log
+```
+Confirm actual Railway IPv6 private-network routing and signed run/cancel with disposable synthetic account. Configure sleep only after verifying a request can wake service; no background database polling. No scheduled watch activation without explicit scope.
 
-No service is deemed live based on its staged Railway configuration. Actual status, region, volume, private connectivity, identity-provider login and backup restore must be inspected after activation. Release gates remain in READINESS-GATES.md. All sources and costs retain separate approvals.
+## 6. Hosted smoke and controlled UAT
+Owner executes against the authorized environment, not this PR's public CI. Use local TLS-verified HTTP client and never save cookies, passwords or contact data to public logs:
+```bash
+curl --fail --silent --show-error https://leads.komodoworks.com/ready
+curl --fail --silent --show-error https://leads.komodoworks.com/auth/mode
+test "$(curl -s -o /dev/null -w '%{http_code}' https://leads.komodoworks.com/v1/accounts)" = 401
+```
+Expected auth mode: komova_session. In browser: allowed admin sign-in, wrong subject denied, pending password-change denied, session/CSRF, logout, token revocation, expired session, unauthorized request/CSV/MCP denied; no legacy fallback. Run company-only request, then separately approved synthetic contact request: selection, filters, progress, failure/retry, cancellation, reviewed evidence and 57-column export. Test cross-user isolation, review grants, private wake/replay and idle/sleep/wake. Connect each intended remote MCP client explicitly and exercise tools/list and authenticated request operations; local protocol tests do not establish remote client compatibility.
+
+## 7. Private benchmarks and actual acceptance
+Do not commit raw reference or labels. On private disposable approved databases, preserve a clean cold graph and disjoint holdout; ensure no historic answer leakage. Execute scripts/full_cro_regression.py under its documented explicit opt-in, verify two source refresh cycles and one restart/failure recovery. Keep external credentials out of CI. Use lead_engine.contact_benchmark prepare/run/freeze/evaluate and lead_engine.benchmark_adjudication for independent reviewer/ledger scoring; never substitute manual research or synthetic counts for actual benchmark acceptance. Capture per-field and joint scores, unknowns, source receipts, precision/recall, spend and output hash. Treat blocked credentials as blocked, not passed.
+
+## 8. Recovery / rollback / release sign-off
+If readiness, authentication, integrity, budgets, or acceptance fails, stop new research, revoke affected source access and stop worker. Revert to last approved immutable service image only if schema-compatible; otherwise restore independently encrypted backup/PITR into a new isolated database, verify migration version, grants, counts, source hashes and recovery target, and replay later suppression/deletion ledger before serving. Never overwrite the active database blindly or promote resurrected data. Verify actual RPO/RTO, no suppressed data reappearance, spend ledger and read-only review before reactivation. Preserve old instance for controlled rollback subject to retention policy. Record actual deployment IDs, approved revision/image, EU region, auth/role checks, live source receipt hashes, independent backup/restore and benchmark evidence. Production activation and merge remain explicit owner decisions.
