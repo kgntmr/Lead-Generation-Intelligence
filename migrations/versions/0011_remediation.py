@@ -39,12 +39,7 @@ def upgrade():
                  SELECT 1 FROM public.professional_discovery_scopes q,
                     LATERAL jsonb_array_elements_text(q.scope_json::jsonb->'paths') prefix(path)
                  WHERE q.policy_id=p.id AND position(' :: ' in c.locator)>0
-                 AND split_part(c.locator,' :: ',1) ~ '^https://[a-z0-9.-]+/[A-Za-z0-9._~/-]*
-          ))
-        ) $$""")
-        c.exec_driver_sql('REVOKE ALL ON FUNCTION public.kw_company_channel_allowed(text) FROM PUBLIC')
-def downgrade():raise RuntimeError('Restore verified backup instead of destructive downgrade')
-
+                 AND split_part(c.locator,' :: ',1) ~ '^https://[a-z0-9.-]+/[A-Za-z0-9._~/-]*$'
                  AND split_part(split_part(c.locator,' :: ',1),'/',3)=split_part(p.url,'/',3)
                  AND (split_part(c.locator,' :: ',1)='https://'||split_part(p.url,'/',3)||prefix.path
                       OR left(split_part(c.locator,' :: ',1),length('https://'||split_part(p.url,'/',3)||prefix.path||'/'))='https://'||split_part(p.url,'/',3)||prefix.path||'/')

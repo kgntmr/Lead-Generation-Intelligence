@@ -37,7 +37,13 @@ class LeadRequest(BaseModel):
     custom_titles:list[str]=Field(default_factory=list,max_length=10)
     match_mode:Literal['exact','equivalent','related']='equivalent'
     contacts_per_company:int=Field(default=2,ge=1,le=3)
-    person_id:str|None=Field(default=None,pattern=r'^person:[a-f0-9]{32}
+    person_id:str|None=Field(default=None,pattern=r'^person:[a-f0-9]{32}$')
+    department:list[Literal['finance','exec','ops','it','supply','commercial']]=Field(default_factory=list,max_length=6)
+    seniority:list[Literal['c_suite','director','head','manager','owner','professional']]=Field(default_factory=list,max_length=6)
+    location:Literal['IE']='IE'
+    company_size:tuple[int,int]=(20,249)
+    target_fields:list[Literal['role','profile','email','phone','company_channel','company_profile']]=Field(default_factory=lambda:['role','profile','email','phone','company_channel','company_profile'],min_length=1,max_length=6)
+    free_only:bool=True
     account_ids:list[str]=Field(default_factory=list,max_length=100)
     only_new:bool=True
     include_provisional:bool=True
