@@ -289,6 +289,21 @@ def test_private_adjudication_checks_actual_current_evidence(prod_store,seeded,t
     assert report['counts']['joint']==report['counts']['email']==report['counts']['phone']==1
     assert report['counts']['mailbox']==report['counts']['fallback']==0
     assert report['benchmark_pass'] is False
+    assert len(report['field_metrics'])==20
+    assert report['field_metrics']['company_name']['discovery_credit_eligible'] is False
+    assert report['field_metrics']['company_domain']['discovery_credit_eligible'] is False
+    assert report['field_metrics']['contact_email_address']['correct']==1
+    assert report['field_metrics']['company_name']['correct']==0  # No explicit independent decision.
+    assert report['field_gate_pass'] is False
+    # A fixture acquisition cannot be relabelled as live by editing predictions.
+    fake=read_json(p);fake['mode']='actual_api';fake['predictions'][0]['live_discovery']=True
+    fp=tmp_path/'fake-pred.json';ff=tmp_path/'fake-freeze.json';rv=tmp_path/'fake-review.json'
+    write_private(fp,fake);freeze(fp,ff)
+    reviewed=read_json(review);reviewed['predictions_sha256']=sha(fp);reviewed['reviewed_at']=utcnow().isoformat()
+    write_private(rv,reviewed)
+    forged=adjudicate(prod_store,fp,ff,labels,rv,reference)
+    assert forged['trusted_live_rows']==0 and not forged['live_acquisition_evidence']
+    assert forged['counts']['joint']==0 and not forged['benchmark_pass']
     # Revocation must invalidate even frozen, independently reviewed predictions.
     with prod_store.engine.begin() as c:
         c.execute(update(source_policies).where(source_policies.c.id==policy).values(enabled=False))
