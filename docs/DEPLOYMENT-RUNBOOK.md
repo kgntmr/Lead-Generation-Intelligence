@@ -17,7 +17,7 @@ docker build -f deploy/Dockerfile -t kw-leads:owner .
 docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m -v "$PWD/scripts/release_smoke.py:/tmp/release_smoke.py:ro" --entrypoint python kw-leads:owner /tmp/release_smoke.py
 docker image inspect --format='{{.Id}}' kw-leads:owner
 ```
-Check the actual approved CI run, candidate source hash, merge-tree equality, JUnit, image ID, image vulnerability report and CycloneDX SBOM. If rebuilding, scan that exact new image again; a mutable base tag does not guarantee bitwise reproduction. Do not waive high/critical findings. Keep the final scan tied to the image actually deployed. Never use a mutable branch as the release identity.
+Check the actual approved CI run, candidate source hash, merge-tree equality, JUnit, image ID, image vulnerability report and CycloneDX SBOM. If rebuilding, scan that exact new image again; a mutable base tag does not guarantee bitwise reproduction. Do not waive findings without exact-component review. The dependency registry is initially empty: the risk-based gate remains blocking until every affected component has an evidenced disposition. Record owner decisions for accepted residual risks. Keep the final scan tied to the image actually deployed. Never use a mutable branch as the release identity.
 
 ## 2. Owner-approved isolated staging
 Only after explicit approval, inspect existing Railway service names, environment and deployment history. Select one approved EU region for all services and storage, private PostgreSQL 17 with pgvector, persistent volume, encrypted off-service backups, WAL archiving, retention and restore plan. No public database TCP proxy. Preserve the existing Komova production service. Keep staging data synthetic until source permissions and lawful processing are separately authorized.
@@ -76,3 +76,20 @@ Do not commit raw reference or labels. On private disposable approved databases,
 
 ## 8. Recovery / rollback / release sign-off
 If readiness, authentication, integrity, budgets, or acceptance fails, stop new research, revoke affected source access and stop worker. Revert to last approved immutable service image only if schema-compatible; otherwise restore independently encrypted backup/PITR into a new isolated database, verify migration version, grants, counts, source hashes and recovery target, and replay later suppression/deletion ledger before serving. Never overwrite the active database blindly or promote resurrected data. Verify actual RPO/RTO, no suppressed data reappearance, spend ledger and read-only review before reactivation. Preserve old instance for controlled rollback subject to retention policy. Record actual deployment IDs, approved revision/image, EU region, auth/role checks, live source receipt hashes, independent backup/restore and benchmark evidence. Production activation and merge remain explicit owner decisions.
+
+
+## 9. Off-service suppression ledger (owner maintenance)
+After every suppression and before backup rotation, export the canonical ledger to a private, independently retained location. Preserve the previous file and hash; an export from an older database must not discard newer suppressions. Retain the printed SHA256 separately in the trusted backup inventory. Inject the maintenance DSN privately as KW_SUPPRESSION_MAINTENANCE_DATABASE_URL.
+
+```bash
+umask 077
+python -m lead_engine.suppression_ledger export "$NEW_LEDGER" --previous "$PREVIOUS_LEDGER" --previous-sha "$PREVIOUS_LEDGER_SHA"
+```
+
+For the first ledger omit both previous arguments. Protect the file and hash as pseudonymous data. Before exposing any restored database, stop serving/collection and inject the restored isolated database's maintenance DSN:
+
+```bash
+python -m lead_engine.suppression_ledger replay "$LATEST_LEDGER" --sha256 "$TRUSTED_LATEST_LEDGER_SHA" --confirm-isolated-restore
+```
+
+Verify the returned count and denied intake, and test all downstream projections before activation. Stop if the ledger or trusted hash is missing, if replay fails, or if any suppressed identity is visible. This does not replace actual erasure, retention enforcement, deletion of exported copies or tested off-service backup procedures. Never run replay against the active database.

@@ -161,9 +161,11 @@ jobs:
           findings = [v for r in report["Results"] for v in (r.get("Vulnerabilities") or [])]
           severe = [v for v in findings if v.get("Severity") in {"HIGH", "CRITICAL"}]
           print(f"Image vulnerabilities: {len(findings)}; HIGH/CRITICAL: {len(severe)}")
-          if severe:
-              raise SystemExit("Release blocked: unresolved HIGH/CRITICAL vulnerabilities")
           PY
+          PYTHONPATH=src python -m lead_engine.release_security \
+            "$RUNNER_TEMP/kw-security/image-vulnerabilities.json" \
+            config/dependency-risk-review.json \
+            "$RUNNER_TEMP/kw-security/dependency-review.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
