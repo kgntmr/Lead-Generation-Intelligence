@@ -110,6 +110,18 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install build
       - run: python -m build
+      - name: Freeze exact source before image gate
+        run: |
+          git archive --format=tar.gz --prefix=kw-candidate/ HEAD > candidate-source.tar.gz
+          sha256sum candidate-source.tar.gz > candidate-source.sha256
+          git rev-parse HEAD > candidate-source-commit.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-source
+          path: |
+            candidate-source.tar.gz
+            candidate-source.sha256
+            candidate-source-commit.txt
       - run: docker build -f deploy/Dockerfile -t kw-leads:ci .
       - name: Execute isolated release image smoke test
         run: docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m -v "$PWD/scripts/release_smoke.py:/tmp/release_smoke.py:ro" --entrypoint python kw-leads:ci /tmp/release_smoke.py

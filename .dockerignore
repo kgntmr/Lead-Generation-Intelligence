@@ -11,3 +11,6 @@
 !deploy/
 !deploy/roles.sql
 !deploy/provision_roles.py
+
+!requirements/
+!requirements/constraints-py311.txt
