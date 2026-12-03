@@ -93,7 +93,7 @@ CREATE POLICY kw_contact_entities ON entities FOR SELECT TO kw_contact_reader US
 DROP POLICY IF EXISTS kw_contact_claims ON claims;
 CREATE POLICY kw_contact_claims ON claims FOR SELECT TO kw_contact_reader USING (
  (status='accepted' OR (predicate='works_at' AND status='retracted' AND valid_to IS NOT NULL)) AND origin_status<>'inferred'
- AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure','registry_observation','qualification_evidence','mail_domain','website_domain','description','company_profile','company_type','business_address','company_industry','business_channel','company_identity_observation','company_redirect_candidate')
+ AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure','professional_role_change','registry_observation','qualification_evidence','mail_domain','website_domain','description','company_profile','company_type','business_address','company_industry','business_channel','company_identity_observation','company_redirect_candidate')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
  AND (object_id IS NULL OR EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id)));
 
@@ -160,10 +160,14 @@ CREATE POLICY kw_contact_worker_insert_claim ON claims FOR INSERT TO kw_contact_
  AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='person')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id AND e.kind='legal_entity'));
+DROP POLICY IF EXISTS kw_contact_reviewer_role_changes ON claims;
+CREATE POLICY kw_contact_reviewer_role_changes ON claims FOR SELECT TO kw_contact_reviewer USING (
+ predicate='professional_role_change' AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id)
+ AND EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id));
 DROP POLICY IF EXISTS kw_contact_reviewer_insert_claim ON claims;
 CREATE POLICY kw_contact_reviewer_insert_claim ON claims FOR INSERT TO kw_contact_reviewer WITH CHECK (
  status='accepted' AND origin_status<>'inferred'
- AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure')
+ AND predicate IN ('works_at','professional_profile','professional_email_candidate','professional_phone','professional_departure','professional_role_change')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=subject_id AND e.kind='person')
  AND EXISTS(SELECT 1 FROM entities e WHERE e.id=object_id AND e.kind='legal_entity'));
 DROP POLICY IF EXISTS kw_contact_reviewer_update_claim ON claims;

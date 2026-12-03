@@ -69,3 +69,26 @@ def test_watch_digest_requires_explicit_reviewed_departure(prod_store,seeded):
     assert reviewed_events(prod_store,watch)==digest
     with prod_store.engine.begin() as c:prod_store.suppress(c,seeded['p'],'synthetic')
     assert reviewed_events(prod_store,watch)['events']==[]
+
+
+def test_explicit_role_replacement_requires_review_and_drives_digest(prod_store,seeded):
+    from lead_engine.contact_review import replace_role
+    from lead_engine.watchlists import reviewed_events
+    from sqlalchemy import select
+    watch={'id':'synthetic-change-watch','state':'enabled',
+        'scope_json':json.dumps({'account_ids':[seeded['a']],'person_id':seeded['p']}),
+        'created_at':datetime.now(timezone.utc)-timedelta(days=1)}
+    with prod_store.engine.begin() as c:
+        old=prod_store.claim(c,seeded['p'],'works_at',{'title':'Finance Director'},seeded['snap'],'old role',object_id=seeded['a'],status='accepted')
+        new=prod_store.claim(c,seeded['p'],'works_at',{'title':'CFO'},seeded['snap'],'new role',object_id=seeded['a'],status='accepted')
+    assert reviewed_events(prod_store,watch)['events']==[]
+    event=replace_role(prod_store,old,new,'synthetic-reviewer')
+    digest=reviewed_events(prod_store,watch)
+    assert len(digest['events'])==1 and digest['events'][0]['kind']=='reviewed_role_change'
+    assert digest['events'][0]['evidence_ids']==[old,new,event]
+    with prod_store.engine.connect() as c:
+        assert c.execute(select(claims.c.status).where(claims.c.id==old)).scalar_one()=='retracted'
+        assert c.execute(select(claims.c.status).where(claims.c.id==new)).scalar_one()=='accepted'
+    with pytest.raises(PermissionError):replace_role(prod_store,old,new,'synthetic-reviewer')
+    with prod_store.engine.begin() as c:prod_store.suppress(c,seeded['p'],'synthetic')
+    assert reviewed_events(prod_store,watch)['events']==[]

@@ -110,10 +110,47 @@ def retire_role(store,role_id,departure_id,reviewer):
         c.execute(update(claims).where(claims.c.subject_id==old['subject_id'],claims.c.object_id==old['object_id'],claims.c.predicate.in_(ALLOWED-{'professional_departure'}),claims.c.status=='accepted').values(status='retracted',valid_to=now(),reviewed_at=now()))
         audit_event(c,reviewer,'professional_departure',role_id)
 
+def replace_role(store,old_id,new_id,reviewer):
+    """Explicit independent review of a replacement at the same employer.
+
+    Two accepted observations alone never establish a transition. Preserve
+    both source claims and create a separate immutable reviewed evidence edge.
+    """
+    from .contact_policy import claim_allowed
+    from .titles import normalized
+    if not reviewer or old_id==new_id:raise ValueError('Distinct reviewed roles required')
+    with store.engine.begin() as c:
+        if c.dialect.name=='postgresql':c.execute(text('SELECT pg_advisory_xact_lock(726104018)'))
+        old=c.execute(select(claims).where(claims.c.id==old_id,claims.c.predicate=='works_at')).mappings().one()
+        new=c.execute(select(claims).where(claims.c.id==new_id,claims.c.predicate=='works_at')).mappings().one()
+        if (old['subject_id'],old['object_id'])!=(new['subject_id'],new['object_id']) or not new['object_id']:
+            raise PermissionError('Role replacement identity mismatch')
+        if store.blocked(c,old['subject_id'],old['object_id']) or not all(fresh(r) and claim_allowed(c,r) and r['reviewed_at'] for r in (old,new)):
+            raise PermissionError('Current reviewed role evidence required')
+        old_title=json.loads(old['value_json']).get('title');new_title=json.loads(new['value_json']).get('title')
+        if not isinstance(old_title,str) or not isinstance(new_title,str) or normalized(old_title)==normalized(new_title) or new['observed_at']<old['observed_at']:
+            raise ValueError('Distinct newer role evidence required')
+        active=[r for r in c.execute(select(claims).where(claims.c.subject_id==old['subject_id'],claims.c.object_id==old['object_id'],claims.c.predicate=='works_at',claims.c.status=='accepted')).mappings() if fresh(r) and claim_allowed(c,r)]
+        if {r['id'] for r in active}!={old_id,new_id}:raise PermissionError('Ambiguous current role evidence')
+        stamp=now()
+        event=store.claim(c,new['subject_id'],'professional_role_change',
+            {'previous_role_claim':old_id,'new_role_claim':new_id,'explicit_replacement':True},
+            new['snapshot_id'],new['locator'],object_id=new['object_id'],status='accepted')
+        c.execute(update(claims).where(claims.c.id==old_id).values(status='retracted',valid_to=stamp,reviewed_at=stamp))
+        # Reassess role-scoped communication evidence after a replacement.
+        c.execute(update(claims).where(claims.c.subject_id==old['subject_id'],claims.c.object_id==old['object_id'],
+            claims.c.predicate.in_(['professional_email_candidate','professional_phone']),claims.c.status=='accepted').values(status='retracted',valid_to=stamp,reviewed_at=stamp))
+        audit_event(c,reviewer,'professional_role_replaced',event)
+        return event
+
+
 def main():
     import argparse
     from .store import Store
     p=argparse.ArgumentParser(description='Accept one independently reviewed professional claim')
-    p.add_argument('--claim-id',required=True);p.add_argument('--reviewer',required=True)
-    a=p.parse_args();print(accept(Store(create_schema=False),a.claim_id,a.reviewer))
+    group=p.add_mutually_exclusive_group(required=True)
+    group.add_argument('--claim-id');group.add_argument('--replace-role',nargs=2,metavar=('OLD','NEW'))
+    p.add_argument('--reviewer',required=True)
+    a=p.parse_args();store=Store(create_schema=False)
+    print(replace_role(store,*a.replace_role,a.reviewer) if a.replace_role else accept(store,a.claim_id,a.reviewer))
 if __name__=='__main__':main()

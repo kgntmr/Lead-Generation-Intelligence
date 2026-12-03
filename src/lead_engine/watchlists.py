@@ -135,7 +135,7 @@ def reviewed_events(reader, watch):
         if any(reader.blocked(c,x) for x in company_ids) or (person_id and reader.blocked(c,person_id)):
             return {'state':'inactive','events':[]}
         q=select(claims).where(claims.c.object_id.in_(company_ids),
-            claims.c.predicate.in_(['works_at','professional_departure']),
+            claims.c.predicate.in_(['works_at','professional_departure','professional_role_change']),
             claims.c.status.in_(['accepted','retracted']),
             claims.c.origin_status!='inferred')
         if person_id:q=q.where(claims.c.subject_id==person_id)
@@ -151,6 +151,19 @@ def reviewed_events(reader, watch):
                 and isinstance(json.loads(r['value_json']),dict)
                 and json.loads(r['value_json']).get('explicit_departure') is True]
             active=[r for r in group if r['predicate']=='works_at' and fresh(r)]
+            roles={r['id']:r for r in group if r['predicate']=='works_at'}
+            for change in group:
+                if change['predicate']!='professional_role_change' or not fresh(change):continue
+                value=json.loads(change['value_json'])
+                if not isinstance(value,dict) or value.get('explicit_replacement') is not True:continue
+                old=roles.get(value.get('previous_role_claim'));new=roles.get(value.get('new_role_claim'))
+                if not old or not new or old['status']!='retracted' or not old['valid_to']:continue
+                try:ended=datetime.fromisoformat(old['valid_to'])
+                except (ValueError,TypeError):continue
+                if ended.tzinfo is None or not start<=ended<=utcnow():continue
+                events.append({'id':key('watch_event',[watch['id'],change['id']]),
+                    'kind':'reviewed_role_change','person_id':person,'company_id':company,
+                    'occurred_at':old['valid_to'],'evidence_ids':[old['id'],new['id'],change['id']]})
             for old in group:
                 if old['predicate']!='works_at' or old['status']!='retracted' or not old['valid_to']:continue
                 try:ended=datetime.fromisoformat(old['valid_to'])

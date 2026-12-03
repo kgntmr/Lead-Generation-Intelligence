@@ -4,7 +4,7 @@ from sqlalchemy import select
 from .store import sources,snapshots
 from .production_store import source_policies,utcnow,aware
 
-FIELD={'works_at':'role','professional_profile':'profile','professional_email_candidate':'email','professional_phone':'phone','professional_departure':'role','business_channel':'company_channel','company_profile':'company_profile','mail_domain':'mail_domain_discovery','company_identity_observation':'company_identity_discovery','company_redirect_candidate':'company_identity_discovery'}
+FIELD={'works_at':'role','professional_profile':'profile','professional_email_candidate':'email','professional_phone':'phone','professional_departure':'role','professional_role_change':'role','business_channel':'company_channel','company_profile':'company_profile','mail_domain':'mail_domain_discovery','company_identity_observation':'company_identity_discovery','company_redirect_candidate':'company_identity_discovery'}
 def claim_allowed(c,row):
     s=c.execute(select(sources).join(snapshots,snapshots.c.source_id==sources.c.id).where(snapshots.c.id==row['snapshot_id'])).mappings().first()
     if not s or not s['approved_local']:return False

@@ -15,6 +15,8 @@ def create_app(store=None,secret=None,fetcher=None):
     if len(secret)<32:raise RuntimeError('Private wake secret required')
     search_approval=None
     if store is None:
+        from .document_sandbox import protect_worker_memory
+        protect_worker_memory()
         if os.environ.get('KW_CONTACT_PROCESSING_APPROVED')!='1':raise RuntimeError('Professional data processing approval required')
         from .publisher_discovery import Approval
         search_approval=Approval.from_env()  # Fail closed for invalid live search policy.
