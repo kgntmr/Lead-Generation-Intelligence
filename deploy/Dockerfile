@@ -1,13 +1,19 @@
 FROM python:3.11-slim
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
+# Install available Debian security updates before adding document tools.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml README.md ./
 COPY requirements/constraints-py311.txt ./requirements/constraints-py311.txt
 COPY src ./src
 COPY migrations ./migrations
 COPY alembic.ini ./
 COPY deploy/roles.sql deploy/provision_roles.py ./deploy/
-RUN pip install --no-cache-dir -c requirements/constraints-py311.txt '.[postgres,web]' && useradd --system --uid 10001 --create-home appuser
+# Build-only setuptools vendors vulnerable wheel and jaraco.context; do not retain
+# these build tools in the deployed runtime. Fail if any dependency requires them.
+RUN pip install --no-cache-dir -c requirements/constraints-py311.txt '.[postgres,web]' \
+    && pip uninstall -y setuptools wheel \
+    && pip check \
+    && useradd --system --uid 10001 --create-home appuser
 USER 10001
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8000
