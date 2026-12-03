@@ -167,10 +167,13 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         result['research']=contact_queue.state(store,ident)
         return result
     def start_research(ident,actor):
+        with store.engine.connect() as c:
+            try:demand.find_request(c,actor,ident)
+            except KeyError:raise HTTPException(404,'Request unavailable') from None
         if not configured():raise HTTPException(503,'Research worker is not configured')
         try:contact_queue.request_wake(store,actor,ident)
         except KeyError:raise HTTPException(404,'Request unavailable') from None
-        except ValueError:raise HTTPException(409,'Request unavailable') from None
+        except (ValueError,PermissionError):raise HTTPException(409,'Request unavailable') from None
         try:dispatch(ident)
         except Exception:raise HTTPException(503,'Research request persisted; worker wake unavailable') from None
         return contact_queue.state(store,ident)
@@ -286,13 +289,16 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
                 except HTTPException:r['research']=contact_queue.state(store,ident)
             return r
         except KeyError:raise HTTPException(404,'Request unavailable')
-    @app.post('/v1/lead-requests/{ident}/{action}')
-    def request_change(ident:str,action:Literal['cancel','resume'],u=Depends(demand_role)):
+    def request_change(ident:str,action:Literal['cancel','resume'],u):
         try:
             demand.change(store,u['sub'],ident,action)
             return research_state(ident,u['sub'])
         except KeyError:raise HTTPException(404,'Request unavailable')
         except ValueError:raise HTTPException(409,'Invalid state transition')
+    @app.post('/v1/lead-requests/{ident}/cancel')
+    def request_cancel(ident:str,u=Depends(demand_role)):return request_change(ident,'cancel',u)
+    @app.post('/v1/lead-requests/{ident}/resume')
+    def request_resume(ident:str,u=Depends(demand_role)):return request_change(ident,'resume',u)
     @app.get('/v1/lead-requests/{ident}/email-intelligence')
     def email_research(ident:str,include_graph:bool=False,u=Depends(owner)):
         from .email_intelligence import enabled,project,locked

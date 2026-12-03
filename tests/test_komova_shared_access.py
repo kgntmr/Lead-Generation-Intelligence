@@ -37,6 +37,9 @@ def test_shared_requests_and_mcp_isolated(prod_store,seeded,monkeypatch):
             if k not in profiles:return httpx.Response(401)
             return httpx.Response(200,json={'mustChangePassword':False,**profiles[k]})
         return httpx.Response(200,json={})
+    from lead_engine import wake
+    dispatched=[]
+    monkeypatch.setattr(wake,'dispatch',lambda ident,action='run':dispatched.append((ident,action)))
     app=create_app(prod_store,komova_config=Config(frozenset(),'managed_roles',frozenset({'member','restricted'})),
         komova_client=httpx.Client(transport=httpx.MockTransport(upstream)),contact_reader=prod_store)
     def login(client,k):
@@ -55,11 +58,18 @@ def test_shared_requests_and_mcp_isolated(prod_store,seeded,monkeypatch):
         assert ar!=mr
         for path in ('','/research','/contacts'):
             assert member.get('/v1/lead-requests/'+ar+path).status_code==404
-        for path in ('/advance','/export','/research-cancel'):
+        for path in ('/advance','/export','/research','/research-cancel','/cancel','/resume'):
             assert member.post('/v1/lead-requests/'+ar+path,headers=hm,json={}).status_code==404
         assert member.post('/v1/lead-requests/'+mr+'/advance',headers=hm,json={}).status_code==200
         assert member.get('/v1/lead-requests/'+mr+'/contacts').status_code==200
-        assert member.post('/v1/lead-requests/'+mr+'/export',headers=hm,json={}).status_code==200
+        csv=member.post('/v1/lead-requests/'+mr+'/export',headers=hm,json={})
+        assert csv.status_code==200 and csv.headers['content-type'].startswith('text/csv')
+        monkeypatch.setenv('KW_RESEARCH_WAKE_SECRET','a'*40)
+        assert member.post('/v1/lead-requests/'+mr+'/research',headers=hm,json={}).status_code==202
+        assert dispatched==[(mr,'run')]
+        assert restricted.post('/v1/lead-requests/'+mr+'/research-cancel',headers=hr,json={}).status_code==404
+        assert member.post('/v1/lead-requests/'+mr+'/research-cancel',headers=hm,json={}).status_code==200
+        assert dispatched==[(mr,'run'),(mr,'cancel')]
         assert member.get('/v1/sources').status_code==403
         assert member.get('/v1/jobs').status_code==403
         assert member.get('/v1/watchlists').status_code==403
