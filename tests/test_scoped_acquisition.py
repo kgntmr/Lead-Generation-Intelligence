@@ -80,8 +80,14 @@ def test_replay_isolation_and_real_document_ablation(tmp_path):
         store.claim(c,cid,'registry_observation',{'status':'Normal','sector_candidate':'manufacturing'},snap,'synthetic registry',status='observed')
     store.engine.dispose()
     spec={'cohort':'synthetic','items':[{'id':'one','company_id':cid,'professional_name':'Alice Example','title_ids':['finance.cfo']}],'max_jobs_per_wake':10,'max_rounds':4}
-    root=initialize(tmp_path/'experiment',spec,cold)
-    assert len(VARIANTS)==11 and len(list(root.glob('cold_*/graph.db')))==11
+    from lead_engine.acquisition_experiments import copy_seed
+    warm=tmp_path/'warm.db';copy_seed(cold,warm)
+    warm_store=Store('sqlite:///'+str(warm),create_schema=False)
+    with warm_store.engine.begin() as c:
+        warm_store.claim(c,cid,'mail_domain','example.org',snap,'synthetic reviewed mail domain',status='accepted')
+    warm_store.engine.dispose()
+    root=initialize(tmp_path/'experiment',spec,cold,warm_seed=warm)
+    assert len(VARIANTS)==11 and len(list(root.glob('*/graph.db')))==22
     # A company-only corpus with a registered identity, mail domain and
     # explicit narrative contact. Review each round separately.
     org={'@type':'Organization','name':'Synthetic Industrial Foods Ltd','identifier':{'propertyID':'CRO','value':'900001'},'url':'https://example.org/'}
@@ -96,20 +102,21 @@ def test_replay_isolation_and_real_document_ablation(tmp_path):
     approvals=[approval(cid,'acq-identity','https://example.org/about','example.org',['company_identity_discovery']),
         approval(cid,'acq-domain','https://example.org/contact','example.org',['mail_domain_discovery']),
         approval(cid,'acq-contact','https://example.org/team','example.org',['role','email'])]
-    def pending(variant,pred):
-        _,s=open_variant(root,'cold',variant)
+    def pending(mode,variant,pred):
+        _,s=open_variant(root,mode,variant)
         with s.engine.connect() as c:ids=c.execute(select(claims.c.id).where(claims.c.predicate==pred,claims.c.status=='pending')).scalars().all()
         s.engine.dispose();return ids
-    for v in VARIANTS:
-        advance(root,'cold',v,corpus,approvals)
-        advance(root,'cold',v,corpus,approvals,pending(v,'company_identity_observation'))
-        advance(root,'cold',v,corpus,approvals,pending(v,'mail_domain'))
-        advance(root,'cold',v,corpus,approvals,pending(v,'works_at')+pending(v,'professional_email_candidate'))
-        out=freeze(root,'cold',v)
-        assert bool(out['items'][0]['ranked_candidates'])==(v not in {'without_document_mining','without_domain_resolution'})
-        if v=='full':assert out['items'][0]['ranked_candidates'][0]['domain_validation']['mode']=='fixture'
-        if v=='without_domain_validation':assert out['items'][0]['ranked_candidates'][0]['domain_validation']['status']=='NOT_CHECKED'
-        assert out['mode']=='source_replay'
+    for mode in ('cold','warm'):
+        for v in VARIANTS:
+            advance(root,mode,v,corpus,approvals)
+            advance(root,mode,v,corpus,approvals,pending(mode,v,'company_identity_observation'))
+            advance(root,mode,v,corpus,approvals,pending(mode,v,'mail_domain'))
+            advance(root,mode,v,corpus,approvals,pending(mode,v,'works_at')+pending(mode,v,'professional_email_candidate'))
+            out=freeze(root,mode,v)
+            if mode=='cold':assert bool(out['items'][0]['ranked_candidates'])==(v not in {'without_document_mining','without_domain_resolution'})
+            if v=='full':assert out['items'][0]['ranked_candidates'][0]['domain_validation']['mode']=='fixture'
+            if v=='without_domain_validation':assert out['items'][0]['ranked_candidates'][0]['domain_validation']['status']=='NOT_CHECKED'
+            assert out['mode']=='source_replay'
     from lead_engine.acquisition_report import compare
     truth=tmp_path/'truth.json'
     truth.write_text(json.dumps({'cohort':'synthetic','items':[{'id':'one','independently_established_current_emails':['alice@example.org']}]}))
@@ -119,7 +126,10 @@ def test_replay_isolation_and_real_document_ablation(tmp_path):
     assert report['conditions']['cold']['marginal_effects']['document_mining']['candidate_coverage']['difference_percentage_points']==100
     assert report['conditions']['cold']['variants']['full']['mean_duration_seconds']>=0
     assert report['conditions']['cold']['variants']['full']['mean_cost_cents']==0
-    assert report['warm_vs_cold_full'] is None
+    assert len(report['conditions']['warm']['marginal_effects'])==9
+    assert report['warm_vs_cold_full'] is not None
+    assert report['conditions']['warm']['variants']['full']['mean_cost_cents']==0
+    print('SYNTHETIC_ACQUISITION_MATRIX '+json.dumps(report,sort_keys=True))
     changed=root/'cold_full'/'round-01.json'
     changed.write_text(changed.read_text()+' ')
     with pytest.raises(ValueError,match='Round receipts'):compare(root,truth)
