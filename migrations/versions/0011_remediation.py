@@ -34,7 +34,7 @@ def upgrade():
                (NOT EXISTS(SELECT 1 FROM public.professional_discovery_scopes q WHERE q.policy_id=p.id)
                 AND (split_part(c.locator,' :: ',1)=p.url OR
                      split_part(c.locator,' :: ',1)=p.url||'/' OR
-                     (position(' :: ' in c.locator)=0 AND c.locator NOT LIKE 'https://%')))
+                     (position(' :: ' in c.locator)=0 AND left(c.locator,8)<>'https://')))
                OR EXISTS (
                  SELECT 1 FROM public.professional_discovery_scopes q,
                     LATERAL jsonb_array_elements_text(q.scope_json::jsonb->'paths') prefix(path)

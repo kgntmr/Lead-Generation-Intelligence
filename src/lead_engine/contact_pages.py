@@ -168,7 +168,7 @@ def collect(store,job,*,fetcher=fetch):
     from sqlalchemy import text
     with store.engine.begin() as c:
         fenced(c,job);manifest=manifest_for(c,job,lock_policy=True)
-    required={'company_id','source_id','url','approved_by','licence','purpose','expires_at','allowed_fields','domain','title_ids','match_mode','custom_titles','scope'}
+    required={'company_id','source_id','url','approved_by','licence','purpose','expires_at','allowed_fields','domain','title_ids','match_mode','custom_titles','scope','person_id','target_fields','department','seniority'}
     if set(manifest)!=required:raise ValueError('Invalid source manifest')
     if manifest['purpose']!='professional business contact research' or not manifest['approved_by'] or not manifest['licence']:raise PermissionError('Missing source permission')
     exp=datetime.fromisoformat(manifest['expires_at'])

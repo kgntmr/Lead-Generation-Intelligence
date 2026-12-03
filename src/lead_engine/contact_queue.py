@@ -7,6 +7,7 @@ import json,os,time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timezone
 from sqlalchemy import Table,Column,String,Text,Integer,ForeignKey,DateTime,select,update,func,text
+from .wake import commands as worker_command_receipts
 from .store import m,entities,claims,sources,snapshots,key,now
 from .production_store import source_policies,jobs,insert_once,lease,finish,utcnow,aware
 from .demand import requests,results,LeadRequest
