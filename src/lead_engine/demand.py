@@ -85,6 +85,11 @@ def submit(store,actor,body):
             return ident
         if c.execute(select(func.count()).select_from(requests).where(requests.c.actor==actor,requests.c.state.in_(['queued','running']))).scalar_one()>=3:
             raise ValueError('Finish or cancel an existing request')
+        # Bound shared admission as well as per-user admission; the actual fetch
+        # and provider quotas remain global, not multiplied by user count.
+        if c.dialect.name=='postgresql':c.execute(text('SELECT pg_advisory_xact_lock(726104029)'))
+        if c.execute(select(func.count()).select_from(requests).where(requests.c.state.in_(['queued','running']))).scalar_one()>=12:
+            raise ValueError('Shared request capacity reached')
         c.execute(requests.insert().values(id=ident,actor=actor,request_json=value,state='queued',cursor='',scanned=0,created_at=now(),updated_at=now()))
     return ident
 

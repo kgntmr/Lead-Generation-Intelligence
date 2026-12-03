@@ -86,7 +86,8 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             if not set(u['roles'])&set(roles):raise HTTPException(403,'Forbidden')
             return u
         return guard
-    read=permit('owner','researcher','reviewer','sales','auditor');reviewer=permit('owner','reviewer');owner=permit('owner')
+    read=permit('owner','researcher','reviewer','sales','auditor','lead_user');reviewer=permit('owner','reviewer');owner=permit('owner')
+    lead_access=permit('owner','lead_user') if komova_config else owner
     @app.middleware('http')
     async def security_headers(request,call_next):
         response=await call_next(request)
@@ -159,7 +160,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     @app.get('/v1/jobs')
     def job_health(u=Depends(permit('owner','auditor','researcher'))):
         with store.engine.connect() as c:return {'items':[dict(r) for r in c.execute(select(jobs.c.id,jobs.c.state,jobs.c.attempts,jobs.c.error_code).order_by(jobs.c.created_at.desc()).limit(100)).mappings()]}
-    demand_role=permit('owner','researcher','sales')
+    demand_role=permit('owner','researcher','sales','lead_user')
     from .wake import configured,dispatch
     def research_state(ident,actor):
         result=demand.status(store,actor,ident)
@@ -174,16 +175,16 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         except Exception:raise HTTPException(503,'Research request persisted; worker wake unavailable') from None
         return contact_queue.state(store,ident)
     @app.post('/v1/lead-requests/{ident}/research',status_code=202)
-    def research(ident:str,u=Depends(owner)):
+    def research(ident:str,u=Depends(lead_access)):
         return start_research(ident,u['sub'])
     @app.get('/v1/lead-requests/{ident}/research')
-    def research_status(ident:str,u=Depends(owner)):
+    def research_status(ident:str,u=Depends(lead_access)):
         with store.engine.connect() as c:
             try:demand.find_request(c,u['sub'],ident)
             except KeyError:raise HTTPException(404,'Request unavailable') from None
         return contact_queue.state(store,ident)
     @app.post('/v1/lead-requests/{ident}/research-cancel')
-    def research_cancel(ident:str,u=Depends(owner)):
+    def research_cancel(ident:str,u=Depends(lead_access)):
         with store.engine.connect() as c:
             try:demand.find_request(c,u['sub'],ident)
             except KeyError:raise HTTPException(404,'Request unavailable') from None
@@ -280,7 +281,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         try:
             demand.step(store,u['sub'],ident)
             r=research_state(ident,u['sub'])
-            if r['state']=='completed' and 'owner' in u['roles'] and configured() and r['research']['state']=='not_requested':
+            if r['state']=='completed' and set(u['roles'])&{'owner','lead_user'} and configured() and r['research']['state']=='not_requested':
                 try:r['research']=start_research(ident,u['sub'])
                 except HTTPException:r['research']=contact_queue.state(store,ident)
             return r
@@ -314,7 +315,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
                 except ValueError:items.append({'company_id':eid,'status':'evidence_budget_exhausted','people':[]})
         return {'items':items,'mode':'reviewed_graph_research','inferences_are_not_contact_addresses':True}
     @app.get('/v1/lead-requests/{ident}/contacts')
-    def contacts(ident:str,u=Depends(owner)):
+    def contacts(ident:str,u=Depends(lead_access)):
         if contact_reader is None:raise HTTPException(503,'Professional data processing is not enabled')
         with store.engine.connect() as c:
             try:record=demand.find_request(c,u['sub'],ident)
@@ -330,7 +331,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             for eid in ids:items.extend(project_company(contact_reader,c,eid,body,ident))
         return {'items':items,'mode':'reviewed_graph','live_discovery':False}
     @app.post('/v1/lead-requests/{ident}/export')
-    def export_contacts(ident:str,u=Depends(owner)):
+    def export_contacts(ident:str,u=Depends(lead_access)):
         from .contact_export import render_csv
         from fastapi.responses import Response
         data=contacts(ident,u)
@@ -339,7 +340,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         from .mcp_transport import attach
         def mcp_auth(request:Request,auth:HTTPAuthorizationCredentials|None=Depends(bearer)):
             u=sessions.mcp_user(request) if komova_config else user(request,auth)
-            if 'owner' not in u['roles']:raise HTTPException(403,'Forbidden')
+            if not set(u['roles'])&({'owner','lead_user'} if komova_config else {'owner'}):raise HTTPException(403,'Forbidden')
             return u
         attach(app,mcp_auth,create=create_request,advance=request_advance,status=request_status,
                contacts=contacts,research=research,cancel=research_cancel,titles=title_options)
