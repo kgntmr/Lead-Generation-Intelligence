@@ -54,9 +54,8 @@ def matched(name,title,employer,company,target_ids,mode,custom,first_party_conte
     return plausible_name(name) and bool(match_title(title,target_ids,mode,custom)) and ((employer and legal_name(employer) in {legal_name(x) for x in (company,*aliases)}) or (not employer and first_party_context))
 
 def pdf_blocks(raw):
-    proc=subprocess.run([sys.executable,'-m','lead_engine.document_text'],input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=24 if os.environ.get('KW_PDF_OCR_ENABLED')=='1' else 12,check=False)
-    if proc.returncode or len(proc.stdout)>1500000:raise ValueError('PDF extraction rejected')
-    return json.loads(proc.stdout)
+    from .document_sandbox import parse_document
+    return parse_document(raw,'pdf')
 
 def parse_text_records(blocks,domain,company,target_ids,mode,custom,aliases=()):
     """Explicit employer/name/title lines only. Do not assign page-wide channels."""

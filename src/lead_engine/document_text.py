@@ -4,6 +4,7 @@ OCR is opt-in and uses local binaries; no document leaves the worker.
 Recognized text is an observation requiring the same review as parsed text.
 """
 import io,json,sys,os,shutil,subprocess,tempfile
+from .document_sandbox import parser_environment,isolate_network
 from pathlib import Path
 
 def ocr_pages(raw,indices):
@@ -17,9 +18,9 @@ def ocr_pages(raw,indices):
         for i in indices[:2]:
             prefix=Path(tmp)/'page'
             image=prefix.with_suffix('.png')
-            subprocess.run([render,'-f',str(i+1),'-l',str(i+1),'-r','120','-scale-to','1800','-png','-singlefile',str(path),str(prefix)],check=True,timeout=4,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            subprocess.run([render,'-f',str(i+1),'-l',str(i+1),'-r','120','-scale-to','1800','-png','-singlefile',str(path),str(prefix)],check=True,timeout=4,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=parser_environment(tmp),cwd=tmp,close_fds=True)
             if not image.is_file() or image.stat().st_size>8_000_000:raise ValueError('OCR image limit')
-            res=subprocess.run([ocr,str(image),'stdout','-l','eng','--psm','6'],check=True,timeout=5,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env={**os.environ,'OMP_THREAD_LIMIT':'1'})
+            res=subprocess.run([ocr,str(image),'stdout','-l','eng','--psm','6'],check=True,timeout=5,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=parser_environment(tmp),cwd=tmp,close_fds=True)
             if len(res.stdout)>100000:raise ValueError('OCR output limit')
             out[i]=res.stdout.decode('utf-8',errors='replace')
             image.unlink()
@@ -50,6 +51,13 @@ def main():
     resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))
     resource.setrlimit(resource.RLIMIT_CPU,(6,6))
     resource.setrlimit(resource.RLIMIT_FSIZE,(16*1024*1024,16*1024*1024))
+    isolate_network()
     raw=sys.stdin.buffer.read(10_000_001)
-    sys.stdout.write(json.dumps(extract(raw),ensure_ascii=True))
+    kind=sys.argv[1] if len(sys.argv)==2 else 'pdf'
+    if kind=='pdf':result=extract(raw)
+    elif kind=='office_xml':
+        from .public_document import office_blocks
+        result=office_blocks(raw)
+    else:raise ValueError('Unknown document type')
+    sys.stdout.write(json.dumps(result,ensure_ascii=True))
 if __name__=='__main__':main()

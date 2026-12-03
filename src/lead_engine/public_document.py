@@ -72,7 +72,9 @@ def text_blocks(raw):
 
 def blocks(raw):
     t=kind(raw)
-    if t=='office_xml':return office_blocks(raw)
+    if t=='office_xml':
+        from .document_sandbox import parse_document
+        return parse_document(raw,'office_xml')
     if t=='text':return text_blocks(raw)
     if t=='pdf':
         from .contact_documents import pdf_blocks

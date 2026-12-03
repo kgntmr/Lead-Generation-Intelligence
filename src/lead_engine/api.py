@@ -201,6 +201,13 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             return {'items':publisher_discovery.proposals(contact_reader,c,ident),'collection_requires_source_approval':True}
     @app.get('/v1/watchlists')
     def watches(u=Depends(owner)):return {'items':watchlists.list_watches(store,u['sub'])}
+    @app.get('/v1/watchlists/{ident}/events')
+    def watch_events(ident:str,u=Depends(owner)):
+        if contact_reader is None:raise HTTPException(503,'Private contact reader not configured')
+        with store.engine.connect() as c:
+            try:watch=watchlists.get(c,u['sub'],ident)
+            except KeyError:raise HTTPException(404,'Watch unavailable') from None
+        return watchlists.reviewed_events(contact_reader,watch)
     @app.post('/v1/watchlists',status_code=201)
     def create_watch(body:WatchRequest,u=Depends(owner)):
         if body.person_id:

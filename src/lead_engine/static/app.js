@@ -149,6 +149,17 @@ async function showWatches(){
    const p=document.createElement('p'),scope=JSON.parse(x.scope_json);
    p.append(text('span',(scope.person_id?'Professional':'Company')+' watch | '+x.state+' | '+x.interval_days+' day interval'));
    if(x.last_request)p.append(text('span',' | Last request: '+x.last_request));
+   if(x.state!=='suppressed'&&x.state!=='cancelled'){
+     const events=text('button','Reviewed change digest');events.onclick=()=>run(async()=>{
+       const digest=await api('watchlists/'+encodeURIComponent(x.id)+'/events');
+       if(g!==generation)return;
+       const target=document.createElement('div');target.append(text('p',digest.state));
+       for(const event of digest.events)target.append(text('p',event.kind+' | '+event.occurred_at+' | Evidence: '+event.evidence_ids.join(', ')));
+       if(!digest.events.length)target.append(text('p','No confirmed departure evidence.'));
+       if(digest.truncated)target.append(text('p','Digest limited; review additional evidence.'));
+       p.append(target);
+     });p.append(events);
+   }
    const action=(label,path,body)=>{const b=text('button',label);b.onclick=()=>run(async()=>{await api('watchlists/'+encodeURIComponent(x.id)+'/'+path,body);await showWatches();});p.append(b);};
    if(x.state==='enabled'){action('Check now','check',{request_key:crypto.randomUUID()});action('Pause','pause',{});}
    action('Cancel','cancel',{});

@@ -111,3 +111,59 @@ def main():
     if not args.due:raise ValueError('Explicit finite due check required')
     print(json.dumps(due(Store(create_schema=False),dispatch)))
 if __name__=='__main__':main()
+
+
+def reviewed_events(reader, watch):
+    """Bounded, owner-scoped digest derived only from explicit reviewed evidence.
+
+    No missing page, failed crawl, elapsed freshness, pending claim or conflict
+    is treated as departure. No notification delivery or scheduled research
+    is triggered by reading this digest.
+    """
+    from .store import claims
+    from .contact_policy import claim_allowed
+    from .professional import fresh
+    if watch['state'] in {'suppressed','cancelled'}:
+        return {'state':'inactive','events':[]}
+    scope=json.loads(watch['scope_json'])
+    company_ids=scope['account_ids']
+    person_id=scope.get('person_id')
+    start=aware(watch['created_at'])
+    if not company_ids:
+        return {'state':'inactive','events':[]}
+    with reader.engine.connect() as c:
+        if any(reader.blocked(c,x) for x in company_ids) or (person_id and reader.blocked(c,person_id)):
+            return {'state':'inactive','events':[]}
+        q=select(claims).where(claims.c.object_id.in_(company_ids),
+            claims.c.predicate.in_(['works_at','professional_departure']),
+            claims.c.status.in_(['accepted','retracted']),
+            claims.c.origin_status!='inferred')
+        if person_id:q=q.where(claims.c.subject_id==person_id)
+        rows=list(c.execute(q.order_by(claims.c.id).limit(2001)).mappings())
+        if len(rows)>2000:return {'state':'review_required','events':[]}
+        groups={}
+        for row in rows:
+            if reader.blocked(c,row['subject_id'],row['object_id']) or not claim_allowed(c,row):continue
+            groups.setdefault((row['subject_id'],row['object_id']),[]).append(row)
+        events=[]
+        for (person,company),group in groups.items():
+            departures=[r for r in group if r['predicate']=='professional_departure' and fresh(r)
+                and isinstance(json.loads(r['value_json']),dict)
+                and json.loads(r['value_json']).get('explicit_departure') is True]
+            active=[r for r in group if r['predicate']=='works_at' and fresh(r)]
+            for old in group:
+                if old['predicate']!='works_at' or old['status']!='retracted' or not old['valid_to']:continue
+                try:ended=datetime.fromisoformat(old['valid_to'])
+                except (ValueError,TypeError):continue
+                if ended.tzinfo is None or not start<=ended<=utcnow():continue
+                evidence=[r for r in departures if r['observed_at']<=old['valid_to']
+                    and r['reviewed_at'] and r['reviewed_at']<=old['valid_to']]
+                if not evidence:continue
+                # Multiple active roles are ambiguous; never assert a replacement.
+                if active:continue
+                dep=sorted(evidence,key=lambda r:(r['observed_at'],r['id']))[-1]
+                events.append({'id':key('watch_event',[watch['id'],old['id'],dep['id']]),
+                    'kind':'reviewed_departure','person_id':person,'company_id':company,
+                    'occurred_at':old['valid_to'],'evidence_ids':[old['id'],dep['id']]})
+        events.sort(key=lambda e:(e['occurred_at'],e['id']),reverse=True)
+        return {'state':'reviewed_evidence_only','events':events[:100],'truncated':len(events)>100}

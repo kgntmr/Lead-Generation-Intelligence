@@ -1,7 +1,7 @@
 FROM python:3.11-slim
 WORKDIR /app
 # Install available Debian security updates before adding document tools.
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends libseccomp2 poppler-utils tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml README.md ./
 COPY requirements/constraints-py311.txt ./requirements/constraints-py311.txt
 COPY src ./src
