@@ -123,12 +123,17 @@ def verify_once(store,claim_id,approval,*,transport=None,api_key=None):
             prior=c.execute(text('SELECT state,result_json FROM verification_requests WHERE id=:id'),{'id':rid}).mappings().first()
             if not prior:break
             if prior['state']!='completed':raise PermissionError('Prior request needs review; retry blocked')
+            from .production_store import verification_results,aware,utcnow
+            receipt=c.execute(select(verification_results).where(verification_results.c.id==rid,verification_results.c.candidate_claim==claim_id,verification_results.c.provider==PROVIDER)).mappings().first()
+            if receipt is None:raise PermissionError('Completed request missing assessment receipt; review required')
             try:
                 result=json.loads(prior['result_json'])
-                expiry=datetime.fromisoformat(result['expires_at'])
-                if expiry.tzinfo is None:raise ValueError('Naive expiry')
-            except (ValueError,TypeError,KeyError):raise PermissionError('Invalid historical receipt requires review') from None
-            if expiry>datetime.now(timezone.utc):return result
+                if json.loads(receipt['result'])!=result:raise ValueError('Receipt mismatch')
+                expiry=aware(receipt['expires_at'])
+                checked=aware(receipt['checked_at'])
+                if expiry>checked+timedelta(days=30) or checked>utcnow():raise ValueError('Invalid assessment validity')
+            except (ValueError,TypeError,KeyError,AttributeError):raise PermissionError('Invalid historical receipt requires review') from None
+            if expiry>utcnow():return result
             rid=key('verification_refresh',[rid])
         else:raise PermissionError('Provider budget exhausted')
         count,cents=c.execute(text('SELECT COUNT(*),COALESCE(SUM(reserved_cents),0) FROM verification_requests WHERE provider=:p AND policy_version=:v'),{'p':PROVIDER,'v':approval.version}).one()

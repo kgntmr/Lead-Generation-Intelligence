@@ -84,12 +84,12 @@ def test_a13_expired_assessment_new_attempt_retains_receipt(tmp_path,monkeypatch
     result=independent.verify_once(s,claim,approval,transport=provider)
     assert independent.verify_once(s,claim,approval,transport=provider)==result
     assert len(called)==1
-    old={**result,'expires_at':(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()}
+    # Retain the immutable provider response and age the validity metadata.
+    expired=datetime.now(timezone.utc)-timedelta(seconds=1)
     with s.engine.begin() as c:
-        c.execute(text('UPDATE verification_requests SET result_json=:j'),{'j':json.dumps(old)})
-        c.execute(text('UPDATE verification_results SET expires_at=:x'),{'x':datetime.now(timezone.utc)-timedelta(seconds=1)})
+        c.execute(text('UPDATE verification_results SET checked_at=:y,expires_at=:x'),{'x':expired,'y':expired-timedelta(days=30)})
     new=independent.verify_once(s,claim,approval,transport=provider)
-    assert new!=old and len(called)==2
+    assert new==result and len(called)==2
     assert independent.verify_once(s,claim,approval,transport=provider)==new and len(called)==2
     with s.engine.connect() as c:
         assert c.execute(text('SELECT COUNT(*) FROM verification_requests')).scalar_one()==2
