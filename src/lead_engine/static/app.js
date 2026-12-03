@@ -23,7 +23,7 @@ async function loadTitles(){
   const r=await api('titles');
   for(const t of r.items){const o=text('option',t.label);o.value=t.id;o.selected=['finance.cfo','finance.director','finance.controller','exec.md'].includes(t.id);$('lead-titles').append(o);}
 }
-function renderResearch(r){$('research-progress').textContent=r.state+' | '+JSON.stringify(r.jobs||{})+' | Candidate observations: '+(r.candidate_observations||0)+' | New publisher proposals: '+(r.publisher_discovery?.publisher_candidates||0)+' | Live searches: '+(r.publisher_discovery?.live_queries_completed||0);}
+function renderResearch(r){$('research-progress').textContent=r.state+' | Stage errors: '+JSON.stringify(r.stage_errors||{})+' | '+JSON.stringify(r.jobs||{})+' | Candidate observations: '+(r.candidate_observations||0)+' | New publisher proposals: '+(r.publisher_discovery?.publisher_candidates||0)+' | Live searches: '+(r.publisher_discovery?.live_queries_completed||0);}
 function renderLead(r){
   if(r.research)renderResearch(r.research);
   $('lead-progress').textContent=r.state+' — '+r.scanned+' accounts examined; '+r.qualified.length+' / '+r.target+' qualified; '+r.provisional.length+' provisional. Existing graph only.';
@@ -40,13 +40,26 @@ async function advanceLead(id,epoch){
   let r=await api('lead-requests/'+encodeURIComponent(id));
   while(epoch===leadGeneration){
     renderLead(r);$('cancel-leads').disabled=!['queued','running'].includes(r.state);
-    if(!['queued','running'].includes(r.state))return;
+    if(!['queued','running'].includes(r.state))break;
     r=await api('lead-requests/'+encodeURIComponent(id)+'/advance',{});
   }
+  if(epoch!==leadGeneration||r.state!=='completed')return;
+  // No indefinite polling. A blocked worker or required evidence approval is
+  // a visible terminal limitation, not a successful research operation.
+  for(let i=0;i<90&&epoch===leadGeneration;i++){
+    const s=await api('lead-requests/'+encodeURIComponent(id)+'/research');
+    if(epoch!==leadGeneration)return;
+    renderResearch(s);
+    if(!['pending','running','queued','discovering'].includes(s.state))break;
+    if(i===89){$('research-progress').append(text('span',' | Still running; use refresh to resume tracking.'));break;}
+    await new Promise(resolve=>setTimeout(resolve,2000));
+  }
+  if(epoch!==leadGeneration)return;
+  try{await showReviewed(id,epoch);}catch(e){if(epoch===leadGeneration)$('contact-results').replaceChildren(text('p','Reviewed professional results unavailable: '+e.message));}
 }
 $('generate').onclick=()=>run(async()=>{
   const epoch=++leadGeneration;
-  const body={query:$('lead-query').value,count:Number($('lead-count').value),sectors:Array.from(document.querySelectorAll('.sector:checked'),x=>x.value),title_ids:Array.from($('lead-titles').selectedOptions,x=>x.value),custom_titles:$('custom-title').value.trim()?[$('custom-title').value.trim()]:[],match_mode:$('title-mode').value,only_new:$('only-new').checked,request_key:crypto.randomUUID()};
+  const body={query:$('lead-query').value,count:Number($('lead-count').value),sectors:Array.from(document.querySelectorAll('.sector:checked'),x=>x.value),title_ids:Array.from($('lead-titles').selectedOptions,x=>x.value),custom_titles:[...new Set([...($('custom-title').value.trim()?[$('custom-title').value.trim()]:[]),...Array.from($('vocabulary-results').selectedOptions,x=>x.value)])],contacts_per_company:Number($('lead-contacts').value),department:Array.from($('lead-department').selectedOptions,x=>x.value),seniority:Array.from($('lead-seniority').selectedOptions,x=>x.value),location:'IE',company_size:[Number($('size-min').value),Number($('size-max').value)],target_fields:Array.from(document.querySelectorAll('.target-field:checked'),x=>x.value),free_only:true,match_mode:$('title-mode').value,only_new:$('only-new').checked,request_key:crypto.randomUUID()};
   const r=await api('lead-requests',body);if(epoch!==leadGeneration)return;
   activeLead=r.id;$('restore-request').value=r.id;await advanceLead(r.id,epoch);
 });
@@ -60,14 +73,15 @@ $('kw-login').onclick=()=>run(async()=>{
  generation++;clear();const session=await fetch('/auth/session',{cache:'no-store'});if(!session.ok)throw Error('Session unavailable');
  csrf=(await session.json()).csrf;await load();
 });
-$('reviewed-contacts').onclick=()=>run(async()=>{
- if(!activeLead)throw Error('Select a lead request');
- const r=await api('lead-requests/'+encodeURIComponent(activeLead)+'/contacts');
+async function showReviewed(id,epoch){
+ const r=await api('lead-requests/'+encodeURIComponent(id)+'/contacts');
+ if(epoch!==leadGeneration)return;
  $('contact-results').replaceChildren();
- for(const x of r.items){const p=document.createElement('p');p.append(text('strong',x.company_name),text('span',' | '+[x.contact_display_name,x.contact_job_title,x.contact_email_address,x.contact_phone_number||x.company_phone_number].filter(Boolean).join(' | ')));
+ for(const x of r.items){const p=document.createElement('p');p.append(text('strong',x.company_name),text('span',' | '+[x.contact_display_name,x.contact_job_title,x.contact_email_address,x.contact_phone_number?'Direct work line: '+x.contact_phone_number:'',x.department_phone_number?'Department: '+x.department_phone_number:'',x.company_phone_number?'Reception: '+x.company_phone_number:'',x.company_email_address?'Company email: '+x.company_email_address:'',x.department_email_address?'Department email: '+x.department_email_address:'',x.company_contact_page_url?'Company contact page: '+x.company_contact_page_url:''].filter(Boolean).join(' | ')));
  if(x.contact_linkedin_profile_url){const a=text('a','LinkedIn profile');a.href=x.contact_linkedin_profile_url;a.target='_blank';a.rel='noopener noreferrer';p.append(a);}
  $('contact-results').append(p);}
-});
+}
+$('reviewed-contacts').onclick=()=>run(async()=>{if(!activeLead)throw Error('Select a lead request');await showReviewed(activeLead,leadGeneration);});
 $('export-contacts').onclick=()=>run(async()=>{
  if(!activeLead)throw Error('Select a lead request');
  const g=generation;
@@ -113,4 +127,14 @@ $('email-intelligence').onclick=()=>run(async()=>{
      if(p.unresolved_conflicts.length)$('email-research-results').append(text('p',p.unresolved_conflicts.join('; ')));
    }
  }
+});
+
+$('vocabulary-search').onclick=()=>run(async()=>{
+ const r=await api('title-vocabulary?q='+encodeURIComponent($('vocabulary-query').value));
+ const picked=new Set(Array.from($('vocabulary-results').selectedOptions,x=>x.value));
+ const options=new Map(Array.from($('vocabulary-results').selectedOptions,x=>[x.value,x.textContent]));
+ for(const v of r.items)if(v.label.length<=100)options.set(v.label,v.label+' ('+v.source+')');
+ $('vocabulary-results').replaceChildren();
+ for(const [value,label] of options){const o=text('option',label);o.value=value;o.selected=picked.has(value);$('vocabulary-results').append(o);}
+ if(!r.items.length)$('status').textContent='No imported occupation labels available';
 });

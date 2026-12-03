@@ -195,7 +195,7 @@ def project(store,c,company_id,body,*,include_mailbox=False,methods=None,target_
         bad={(r['person_id'],r['email']) for r in examples if reverse_conflict(store,c,r['email'],r['person_id'],company_id,equivalent_ids=roles[r['person_id']]['equivalent_person_ids'])}
         examples=[r for r in examples if (r['person_id'],r['email']) not in bad]
     full_patterns=[p for d in known for p in scoped_patterns(examples,d)] if 'pattern' in methods else []
-    people=reviewed_people(store,c,company_id,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=getattr(body,'contacts_per_company',2),only_person_id=target_person_id)
+    people=reviewed_people(store,c,company_id,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=getattr(body,'contacts_per_company',2),only_person_id=target_person_id or getattr(body,'person_id',None),department=getattr(body,'department',()),seniority=getattr(body,'seniority',()))
     weights=scoring_weights()
     outputs=[]
     for person in people:

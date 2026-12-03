@@ -243,3 +243,9 @@ CREATE POLICY kw_document_evidence_worker ON professional_document_evidence FOR 
 DROP POLICY IF EXISTS kw_document_evidence_review ON professional_document_evidence;
 CREATE POLICY kw_document_evidence_review ON professional_document_evidence FOR SELECT TO kw_contact_reader,kw_contact_reviewer,kw_contact_verifier
  USING (EXISTS(SELECT 1 FROM entities e WHERE e.id=company_id));
+
+-- Narrow operational receipts; no raw contact data.
+GRANT SELECT,INSERT,DELETE ON worker_command_receipts TO kw_contact_worker;
+GRANT SELECT,INSERT,UPDATE,DELETE ON research_stage_failures TO kw_contact_worker;
+GRANT SELECT ON research_stage_failures TO kw_api;
+GRANT EXECUTE ON FUNCTION public.kw_company_channel_allowed(text) TO kw_api,kw_contact_reader,kw_contact_worker,kw_contact_reviewer,kw_contact_verifier;

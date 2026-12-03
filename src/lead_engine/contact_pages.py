@@ -174,6 +174,8 @@ def collect(store,job,*,fetcher=fetch):
     exp=datetime.fromisoformat(manifest['expires_at'])
     if exp.tzinfo is None or exp<=datetime.now(timezone.utc):raise PermissionError('Expired approval')
     allowed=set(manifest['allowed_fields'])
+    if allowed&{'role','profile','email','phone','company_channel','company_profile'}:
+        allowed=allowed&set(manifest.get('target_fields',('role','profile','email','phone','company_channel','company_profile')))|({'pattern_examples'} if 'pattern_examples' in allowed and not manifest.get('person_id') and 'email' in manifest.get('target_fields',('email',)) else set())
     if not allowed or not allowed<={'role','profile','email','phone','company_channel','company_profile','pattern_examples','mail_domain_discovery','company_identity_discovery'}:raise PermissionError('Invalid field approval')
     domain=manifest['domain'].lower();seed=manifest['url']
     with store.engine.connect() as c:websites=reviewed_websites(c,manifest['company_id'])
@@ -264,6 +266,7 @@ def collect(store,job,*,fetcher=fetch):
                 native=sid+':'+key('candidate',[company_id,item['name'].casefold(),item['title'].casefold()])
                 # Check the deterministic ID before attempting an INSERT (RLS
                 # intentionally hides suppressed identities).
+                if manifest.get('person_id') and key('person',native)!=manifest['person_id']:continue
                 if store.blocked(c,key('person',native),company_id):continue
                 pid=store.entity(c,'person',native,item['name'])
                 role={'title':item['title']}

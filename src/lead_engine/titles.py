@@ -52,6 +52,16 @@ def match_title(actual,targets,mode='equivalent',custom=()):
             aliases={normalized(x) for x in concept['aliases'] if normalized(x) not in {'fd','fc','gm','md'}}
             if title in aliases:
                 return {'match':'equivalent','concept':t,'scope':'group' if title.startswith('group ') else 'as_reported'}
+    # Compound roles must consist entirely of independently recognized
+    # occupational titles. A modifier anywhere in the compound remains a veto.
+    if mode!='exact':
+        segments=[x.strip() for x in re.split(r'\s+(?:and|&)\s+|\s*[/;]\s*',actual,flags=re.I)]
+        if len(segments)>1 and all(segments):
+            all_matches=[match_title(x,list(CONCEPTS),'equivalent') for x in segments]
+            if all(all_matches):
+                for part in segments:
+                    found=match_title(part,targets,mode,custom)
+                    if found:return {**found,'compound':True}
     if mode=='related':
         for t in targets:
             for r in CONCEPTS[t]['related']:
@@ -69,3 +79,12 @@ def linkedin_reference(url):
         if '%' in p.path:return None
         return 'https://www.linkedin.com'+p.path.rstrip('/')
     except (ValueError,TypeError):return None
+
+def role_seniority(actual,concept=None):
+    if concept in {'exec.owner','exec.founder'}:return 'owner'
+    if concept in {'finance.cfo','exec.ceo','ops.coo','it.cio'}:return 'c_suite'
+    title=normalized(actual)
+    if 'director' in title:return 'director'
+    if title.startswith('head of '):return 'head'
+    if 'manager' in title:return 'manager'
+    return 'professional' if concept else None

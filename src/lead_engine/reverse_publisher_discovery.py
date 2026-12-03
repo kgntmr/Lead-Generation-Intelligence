@@ -70,7 +70,7 @@ def discover(store,request_id,approval,*,searcher=None):
         for company in accounts:
             cid=company['id']
             if store.blocked(c,cid):continue
-            selected={r['person_id'] for r in reviewed_people(store,c,cid,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=body.contacts_per_company)}
+            selected={r['person_id'] for r in reviewed_people(store,c,cid,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=body.contacts_per_company,only_person_id=body.person_id,department=body.department,seniority=body.seniority)}
             for rid,r in sorted(eligible_records(store,c,cid).items()):
                 if r['person_id'] not in selected or (cid,r['email']) in seen:continue
                 existing=key('publisher_reverse_search',[request_id,cid,r['person_id'],r['email'],a.provider])

@@ -1,5 +1,5 @@
 """Private reviewed role/profile projection. No online personal-data collection."""
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 import json
 from sqlalchemy import select
 from .store import entities,claims
@@ -8,10 +8,10 @@ from .titles import match_title,linkedin_reference
 
 def fresh(r,max_days=60):
     if not current(r) or r['origin_status']=='inferred':return False
-    try:return 0 <= (datetime.now(timezone.utc)-datetime.fromisoformat(r['observed_at'])).days <= max_days
+    try:return timedelta(0) <= datetime.now(timezone.utc)-datetime.fromisoformat(r['observed_at']) <= timedelta(days=max_days)
     except (ValueError,TypeError):return False
 
-def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,approved=False,limit=3,only_person_id=None):
+def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,approved=False,limit=3,only_person_id=None,department=(),seniority=()):
     """Call only from an approved private operator context, not company-only API."""
     if not approved:raise PermissionError('Explicit professional-data approval required')
     if not 1<=limit<=3:raise ValueError('Contact limit')
@@ -36,6 +36,10 @@ def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,
         if not isinstance(value,dict) or not isinstance(value.get('title'),str):continue
         match=match_title(value['title'],target_ids,mode,custom)
         if not match:continue
+        from .titles import CONCEPTS,role_seniority
+        concept=match.get('concept')
+        if department and (not concept or CONCEPTS[concept]['function'] not in department):continue
+        if seniority and role_seniority(value['title'],concept) not in seniority:continue
         profiles=[]
         for r in c.execute(select(claims).where(claims.c.subject_id==role['subject_id'],claims.c.object_id==company_id,claims.c.predicate=='professional_profile',claims.c.status=='accepted')).mappings():
             if not fresh(r) or not claim_allowed(c,r):continue

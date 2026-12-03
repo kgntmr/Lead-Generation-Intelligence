@@ -49,7 +49,8 @@ def provenance(c,r):
 
 def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id=None):
     """No personal field unless explicitly reviewed; conflicts abstain."""
-    if store.blocked(c,company_id):return []
+    person_id=person_id or getattr(body,'person_id',None)
+    if store.blocked(c,company_id) or (person_id and store.blocked(c,person_id,company_id)):return []
     company=c.execute(select(entities).where(entities.c.id==company_id,entities.c.kind.in_(['legal_entity','trading_business','buying_account']))).mappings().first()
     if not company:return []
     base={k:'' for k in FIELDS}; ev={}
@@ -68,7 +69,7 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
             if len(current_domains)==1:
                 v=next(iter(current_domains));r=c.execute(select(claims).where(claims.c.id==current_domains[v][0]['claim_id'])).mappings().one()
             else:v=None
-        if pred=='company_profile':v=company_profile(v)
+        if pred=='company_profile':v=company_profile(v) if 'company_profile' in getattr(body,'target_fields',('company_profile',)) else None
         if isinstance(v,str):setfield(base,ev,col,v,r)
     a=assessment_for(store,c,company_id)
     base['company_qualification_status']=a['status'];base['company_qualification_reason']='; '.join(a['reasons'])
@@ -78,17 +79,18 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
             setfield(base,ev,col,q.get(k),r)
     from .demand import fallback
     channel_cols={'switchboard':'company_phone_number','department_phone':'department_phone_number','general_email':'company_email_address','department_email':'department_email_address','contact_page':'company_contact_page_url'}
-    for ch in fallback(store,c,company_id):
+    requested=set(getattr(body,'target_fields',('role','profile','email','phone','company_channel','company_profile')))
+    for ch in (fallback(store,c,company_id) if 'company_channel' in requested else []):
         col=channel_cols[ch['kind']]
         source_claim=c.execute(select(claims).where(claims.c.id==ch['evidence_id'])).mappings().first()
         if not source_claim or not claim_allowed(c,source_claim) or base[col]:continue
         if ch['kind'] in {'switchboard','department_phone'} and not fixed_line(ch['value']):continue
-        base[col]=ch['value'];ev[col]={'claim_id':ch['evidence_id'],'locator':ch['locator'],'observed_at':ch['observed_at']}
+        base[col]=ch['value'];ev[col]=provenance(c,source_claim)
         if base['best_contact_channel']=='none':base['best_contact_channel']=ch['kind']
-    people=reviewed_people(store,c,company_id,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=getattr(body,'contacts_per_company',2),only_person_id=person_id)
+    people=reviewed_people(store,c,company_id,body.title_ids,body.match_mode,body.custom_titles,approved=True,limit=getattr(body,'contacts_per_company',2),only_person_id=person_id,department=getattr(body,'department',()),seniority=getattr(body,'seniority',()))
     from .email_intelligence import enabled,project
     enhanced=enabled() if enhanced is None else enhanced
-    research={x['person_id']:x for x in project(store,c,company_id,body,include_mailbox=True,target_person_id=person_id)['people']} if enhanced else {}
+    research={x['person_id']:x for x in project(store,c,company_id,body,include_mailbox=True,target_person_id=person_id)['people']} if enhanced and 'email' in requested else {}
     out=[]
     for person in people or [None]:
         row=base.copy(); evidence=ev.copy()
@@ -101,12 +103,12 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
             setfield(row,evidence,'contact_job_title',person['title'],role)
             for col,k in [('contact_first_name','first_name'),('contact_last_name','last_name'),('contact_location_country','country'),('contact_location_city','city'),('contact_industry','industry'),('contact_seniority','seniority')]:
                 if isinstance(data.get(k),str):setfield(row,evidence,col,data[k],role)
-            if person['linkedin_url']:
+            if 'profile' in requested and person['linkedin_url']:
                 pr=c.execute(select(claims).where(claims.c.id==person['linkedin_evidence'][0])).mappings().one()
                 setfield(row,evidence,'contact_linkedin_profile_url',person['linkedin_url'],pr);row['contact_profile_checked_at']=pr['observed_at']
                 head=json.loads(pr['value_json']).get('headline')
                 if isinstance(head,str):setfield(row,evidence,'contact_linkedin_headline',head,pr)
-            if enhanced:
+            if enhanced and 'email' in requested:
                 findings=research.get(pid,{})
                 candidates=findings.get('ranked_candidates',[])
                 if candidates and candidates[0]['status']=='observed' and findings['final_enrichment_status'].startswith('OBSERVED_'):
@@ -120,7 +122,7 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
                         setfield(row,evidence,'company_domain',top['domain'],d)
                     row['best_contact_channel']='direct_work_email'
                     if top.get('mailbox_assessment'):row.update(top['mailbox_assessment'])
-            else:
+            elif not enhanced and 'email' in requested:
                 email,er=unique(accepted(c,pid,'professional_email_candidate',company_id))
                 if isinstance(email,dict) and email.get('association_reviewed') is True and email.get('origin') in {'published','approved_provider'}:
                     from .domain_context import role_domains
@@ -130,7 +132,7 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
                         row['best_contact_channel']='direct_work_email'
                         mailbox=mailbox_assessment(c,er['id'])
                         if mailbox:row.update(mailbox)
-            phone,pr=unique(accepted(c,pid,'professional_phone',company_id))
+            phone,pr=unique(accepted(c,pid,'professional_phone',company_id)) if 'phone' in requested else (None,None)
             if isinstance(phone,dict) and phone.get('owner')=='person' and phone.get('published') is True and phone.get('association_reviewed') is True:
                 line=fixed_line(phone.get('value'))
                 if line and line[0] not in {row['company_phone_number'],row['department_phone_number']}:

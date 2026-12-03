@@ -116,10 +116,21 @@ def verify_once(store,claim_id,approval,*,transport=None,api_key=None):
         elif c.dialect.name=='sqlite':c.exec_driver_sql('BEGIN IMMEDIATE')
         else:raise RuntimeError('Unsupported database')
         address=eligible(store,c,claim_id,approval)
-        prior=c.execute(text('SELECT state,result_json FROM verification_requests WHERE id=:id'),{'id':rid}).mappings().first()
-        if prior:
-            if prior['state']=='completed':return json.loads(prior['result_json'])
-            raise PermissionError('Prior request needs review; retry blocked')
+        # Follow a deterministic attempt chain under the same reservation lock.
+        # An expired successful receipt stays immutable; its successor gets a
+        # new reservation. Ambiguous submissions still require review.
+        for _ in range(approval.max_requests+1):
+            prior=c.execute(text('SELECT state,result_json FROM verification_requests WHERE id=:id'),{'id':rid}).mappings().first()
+            if not prior:break
+            if prior['state']!='completed':raise PermissionError('Prior request needs review; retry blocked')
+            try:
+                result=json.loads(prior['result_json'])
+                expiry=datetime.fromisoformat(result['expires_at'])
+                if expiry.tzinfo is None:raise ValueError('Naive expiry')
+            except (ValueError,TypeError,KeyError):raise PermissionError('Invalid historical receipt requires review') from None
+            if expiry>datetime.now(timezone.utc):return result
+            rid=key('verification_refresh',[rid])
+        else:raise PermissionError('Provider budget exhausted')
         count,cents=c.execute(text('SELECT COUNT(*),COALESCE(SUM(reserved_cents),0) FROM verification_requests WHERE provider=:p AND policy_version=:v'),{'p':PROVIDER,'v':approval.version}).one()
         if count>=approval.max_requests or cents+approval.per_request_cents>approval.max_cents:raise PermissionError('Provider budget exhausted')
         c.execute(text("""INSERT INTO verification_requests(id,candidate_claim,provider,policy_version,state,reserved_cents,requested_at)

@@ -3,7 +3,7 @@
 Fixed TLS upstream, owner allowlist, server-side short-lived token, live /auth/me
 on every request. This is delegated login, not a cross-domain SSO cookie.
 """
-import os,secrets,time,threading,json
+import os,secrets,time,threading,json,hashlib
 from dataclasses import dataclass
 import httpx
 from fastapi import HTTPException,Request
@@ -81,7 +81,39 @@ class Sessions:
         with self.lock:
             if self.sessions.get(sid) is not s:raise HTTPException(401,'Session ended')
         return {'sub':s['sub'],'roles':['owner'],'csrf':s['csrf']}
+    def issue_mcp_token(self,request):
+        self.user(request)
+        sid=request.cookies.get(COOKIE,'')
+        token=secrets.token_urlsafe(32)
+        with self.lock:
+            self.prune()
+            if sid not in self.sessions:raise HTTPException(401,'Session ended')
+            # Only the hash is retained. The credential expires/revokes with
+            # this authenticated Komova session; no upstream token is exposed.
+            self.sessions[sid]['mcp_digest']=hashlib.sha256(token.encode()).hexdigest()
+            lifetime=max(0,int(self.sessions[sid]['expires']-time.monotonic()))
+        return {'token':token,'expires_in':lifetime,'scope':'owner_mcp'}
+    def mcp_user(self,request):
+        header=request.headers.get('authorization','')
+        if not header:return self.user(request)
+        if not header.startswith('Bearer ') or len(header)>120:raise HTTPException(401,'Invalid MCP credential')
+        digest=hashlib.sha256(header[7:].encode()).hexdigest()
+        with self.lock:
+            self.prune()
+            found=next(((sid,s) for sid,s in self.sessions.items() if s.get('mcp_digest') and secrets.compare_digest(s['mcp_digest'],digest)),None)
+        if not found:raise HTTPException(401,'MCP credential unavailable')
+        sid,s=found
+        try:sub=self.profile(s['token'])
+        except HTTPException:
+            with self.lock:self.sessions.pop(sid,None)
+            raise
+        with self.lock:
+            if self.sessions.get(sid) is not s or s.get('mcp_digest')!=digest or s['expires']<=time.monotonic() or s['sub']!='komova:'+sub:raise HTTPException(401,'MCP session ended')
+        return {'sub':s['sub'],'roles':['owner']}
     def routes(self,app):
+        if os.environ.get('KW_MCP_ENABLED')=='1':
+            @app.post('/auth/mcp-token')
+            def mint_mcp_token(request:Request):return self.issue_mcp_token(request)
         @app.post('/auth/komova/login')
         async def login(request:Request):
             if request.headers.get('origin')!=ORIGIN or request.headers.get('content-type','').split(';')[0]!='application/json':

@@ -1,0 +1,81 @@
+"""Small stateless Streamable HTTP MCP adapter for authenticated owner tools.
+
+Protocol revisions supported: 2025-03-26, 2025-06-18, 2025-11-25.
+No external URL, arbitrary SQL, contact approval, or provider bypass tool.
+All operations call the existing authenticated route/service functions.
+"""
+import json,re
+from fastapi import Depends,HTTPException,Request
+from fastapi.responses import JSONResponse,Response
+from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
+from .demand import LeadRequest
+
+VERSIONS=('2025-03-26','2025-06-18','2025-11-25')
+ORIGIN='https://leads.komodoworks.com'
+ID_SCHEMA={'type':'object','properties':{'request_id':{'type':'string','pattern':'^lead_request:[a-f0-9]{32}$'}},'required':['request_id'],'additionalProperties':False}
+
+def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,titles):
+    tools=[
+        {'name':'generate_leads','description':'Create an owner-scoped lead request and advance the bounded company selection. Research uses existing approved sources and budgets.','inputSchema':LeadRequest.model_json_schema()},
+        {'name':'advance_leads','description':'Advance an existing owned request by one bounded batch.','inputSchema':ID_SCHEMA},
+        {'name':'lead_status','description':'Get owned request status, limitations and stage errors.','inputSchema':ID_SCHEMA},
+        {'name':'reviewed_contacts','description':'Read the currently reviewed contacts and company fallbacks for an owned request. No inferred email is treated as observed.','inputSchema':ID_SCHEMA},
+        {'name':'start_research','description':'Request a finite approved-source worker wake.','inputSchema':ID_SCHEMA},
+        {'name':'cancel_research','description':'Cancel the owned research request.','inputSchema':ID_SCHEMA},
+        {'name':'list_titles','description':'List available curated title concepts.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}},
+    ]
+    def rpc_error(ident,code,message):
+        return JSONResponse({'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':message}})
+    def dispatch(message,u):
+        ident=message.get('id')
+        method=message['method'];params=message.get('params',{})
+        if method=='initialize':
+            wanted=params.get('protocolVersion')
+            result={'protocolVersion':wanted if wanted in VERSIONS else VERSIONS[-1],'capabilities':{'tools':{'listChanged':False}},'serverInfo':{'name':'KomodoWorks Contact Intelligence','version':'0.5.0'}}
+        elif method=='ping':result={}
+        elif method=='tools/list':result={'tools':tools}
+        elif method=='tools/call':
+            name=params.get('name');args=params.get('arguments',{})
+            if not isinstance(args,dict):return rpc_error(ident,-32602,'Invalid tool arguments')
+            try:
+                if name=='generate_leads':
+                    body=LeadRequest.model_validate(args)
+                    rid=create(body,u)['id'];data=advance(rid,u)
+                elif name=='list_titles':
+                    if args:return rpc_error(ident,-32602,'Unexpected arguments')
+                    data=titles(u)
+                else:
+                    if name not in {'advance_leads','lead_status','reviewed_contacts','start_research','cancel_research'}:return rpc_error(ident,-32602,'Unknown tool')
+                    if set(args)!={'request_id'} or not isinstance(args['request_id'],str) or not re.fullmatch(r'lead_request:[a-f0-9]{32}',args['request_id']):return rpc_error(ident,-32602,'Invalid request ID')
+                    fn={'advance_leads':advance,'lead_status':status,'reviewed_contacts':contacts,'start_research':research,'cancel_research':cancel}[name]
+                    data=fn(args['request_id'],u)
+                result={'content':[{'type':'text','text':json.dumps(data,ensure_ascii=False,default=str)}],'isError':False}
+            except ValidationError:return rpc_error(ident,-32602,'Invalid lead request')
+            except HTTPException as exc:
+                result={'content':[{'type':'text','text':f'Operation unavailable ({exc.status_code}). Check request ownership, permissions and worker configuration.'}],'isError':True}
+            except (ValueError,PermissionError,KeyError):
+                result={'content':[{'type':'text','text':'Operation unavailable; request or approval could not be established.'}],'isError':True}
+        else:return rpc_error(ident,-32601,'Method not found')
+        return JSONResponse({'jsonrpc':'2.0','id':ident,'result':result})
+    @app.post('/mcp')
+    async def mcp(request:Request,u=Depends(authenticate)):
+        if 'owner' not in u['roles']:raise HTTPException(403,'Forbidden')
+        origin=request.headers.get('origin')
+        if origin is not None and origin!=ORIGIN:raise HTTPException(403,'Invalid origin')
+        if request.headers.get('content-type','').split(';')[0]!='application/json':raise HTTPException(415,'JSON required')
+        protocol=request.headers.get('mcp-protocol-version')
+        if protocol is not None and protocol not in VERSIONS:raise HTTPException(400,'Unsupported protocol version')
+        raw=bytearray()
+        async for part in request.stream():
+            raw.extend(part)
+            if len(raw)>65536:raise HTTPException(413,'Request too large')
+        try:message=json.loads(raw)
+        except (ValueError,UnicodeError):return rpc_error(None,-32700,'Parse error')
+        if not isinstance(message,dict) or message.get('jsonrpc')!='2.0' or not isinstance(message.get('method'),str) or not isinstance(message.get('params',{}),dict):
+            return rpc_error(None,-32600,'Invalid request')
+        if 'id' not in message:
+            if message['method'] in {'notifications/initialized','notifications/cancelled'}:return Response(status_code=202)
+            return rpc_error(None,-32600,'Unsupported notification')
+        if type(message['id']) not in {str,int}:return rpc_error(None,-32600,'Invalid request ID')
+        return await run_in_threadpool(dispatch,message,u)

@@ -19,8 +19,8 @@ def accept(store,claim_id,reviewer):
         r=c.execute(q).mappings().one()
         if r['status']!='pending' or r['origin_status']=='inferred' or r['predicate'] not in ALLOWED|COMPANY_ALLOWED or store.blocked(c,r['subject_id'],r['object_id']):raise PermissionError('Claim not reviewable')
         from .contact_policy import claim_allowed
-        from datetime import datetime,timezone
-        if not claim_allowed(c,r) or not 0<=(datetime.now(timezone.utc)-datetime.fromisoformat(r['observed_at'])).days<=60:raise PermissionError('Stale or revoked evidence')
+        from datetime import datetime,timezone,timedelta
+        if not claim_allowed(c,r) or not timedelta(0)<=datetime.now(timezone.utc)-datetime.fromisoformat(r['observed_at'])<=timedelta(days=60):raise PermissionError('Stale or revoked evidence')
         v=json.loads(r['value_json'])
         if isinstance(v,dict) and v.get('published_on'):
             from datetime import date
@@ -48,11 +48,19 @@ def accept(store,claim_id,reviewer):
             if r['predicate']=='company_profile' and not company_profile(v):raise ValueError('Invalid company profile')
             if r['predicate']=='business_channel':
                 if not isinstance(v,dict) or v.get('owner')!='company' or v.get('published') is not True:raise PermissionError('Unreviewed company channel')
-                if v.get('kind')=='switchboard':
+                if v.get('kind') in {'switchboard','department_phone'}:
                     if not fixed_line(v.get('value')):raise ValueError('Invalid fixed business line')
-                elif v.get('kind')=='general_email':
+                elif v.get('kind') in {'general_email','department_email'}:
                     import re
                     if not re.fullmatch(r'(?:finance|accounts|operations|info|sales|reception|office|contact|enquiries)@[A-Za-z0-9.-]+\.[A-Za-z]{2,}',v.get('value','')):raise ValueError('Invalid company inbox')
+                elif v.get('kind')=='contact_page':
+                    from .discovery_scope import clean_url
+                    from .email_intelligence import domains
+                    from .discovery_scope import reviewed_websites
+                    from urllib.parse import urlsplit
+                    url=clean_url(v.get('value',''))
+                    hosts=set(domains(store,c,r['subject_id']))|reviewed_websites(c,r['subject_id'])
+                    if urlsplit(url).hostname.removeprefix('www.') not in hosts:raise PermissionError('Official contact page not established')
                 else:raise ValueError('Invalid company channel')
             store.review(c,claim_id,'accepted');audit_event(c,reviewer,'company_contact_review',claim_id)
             return claim_id

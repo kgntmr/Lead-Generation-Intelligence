@@ -237,6 +237,10 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     def title_options(u=Depends(read)):return {'items':list(CONCEPTS.values()),'taxonomy':'curated_seed'}
     @app.post('/v1/lead-requests',status_code=202)
     def create_request(body:demand.LeadRequest,u=Depends(demand_role)):
+        if body.person_id:
+            # Individual watch requests are created through the existing
+            # reviewed watch workflow; arbitrary scoped IDs are not accepted.
+            raise HTTPException(403,'Professional scope requires an approved watch')
         try:return {'id':demand.submit(store,u['sub'],body)}
         except ValueError:raise HTTPException(409,'Request conflict or capacity limit')
     @app.get('/v1/lead-requests/{ident}')
@@ -269,6 +273,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             try:record=demand.find_request(c,u['sub'],ident)
             except KeyError:raise HTTPException(404,'Request unavailable') from None
             body=demand.LeadRequest.model_validate_json(record['request_json'])
+            if 'email' not in body.target_fields:raise HTTPException(403,'Email research not selected for this request')
             ids=c.execute(select(demand.results.c.entity_id).where(demand.results.c.request_id==ident).limit(200)).scalars().all()
         with contact_reader.engine.begin() as c:
             locked(c)
@@ -302,6 +307,14 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         from fastapi.responses import Response
         data=contacts(ident,u)
         return Response(render_csv(data['items']),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename="komodoworks-leads.csv"'})
+    if os.environ.get('KW_MCP_ENABLED')=='1':
+        from .mcp_transport import attach
+        def mcp_auth(request:Request,auth:HTTPAuthorizationCredentials|None=Depends(bearer)):
+            u=sessions.mcp_user(request) if komova_config else user(request,auth)
+            if 'owner' not in u['roles']:raise HTTPException(403,'Forbidden')
+            return u
+        attach(app,mcp_auth,create=create_request,advance=request_advance,status=request_status,
+               contacts=contacts,research=research,cancel=research_cancel,titles=title_options)
     static=Path(__file__).parent/'static';app.mount('/assets',StaticFiles(directory=static),name='assets')
     @app.get('/')
     def index():return FileResponse(static/'index.html')

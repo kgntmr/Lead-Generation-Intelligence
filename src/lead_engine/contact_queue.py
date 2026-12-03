@@ -30,6 +30,25 @@ wakes=Table('professional_wakes',m,
 host_quotas=Table('professional_host_quotas',m,
     Column('id',String(80),primary_key=True),Column('used',Integer,nullable=False))
 NEW_TABLES=(bindings,tasks,wakes,host_quotas)
+stage_failures=Table('research_stage_failures',m,
+    Column('request_id',ForeignKey('lead_requests.id'),primary_key=True),
+    Column('stage',String(32),primary_key=True),Column('error_code',String(80),nullable=False),
+    Column('observed_at',DateTime(timezone=True),nullable=False))
+
+def record_stage_failure(store,request_id,stage,exc):
+    if stage not in {'worker','publisher_search','reverse_search','email_enrichment'}:raise ValueError('Unknown stage')
+    code=type(exc).__name__[:80]
+    with store.engine.begin() as c:
+        if c.dialect.name=='postgresql':
+            from sqlalchemy.dialects.postgresql import insert
+        else:
+            from sqlalchemy.dialects.sqlite import insert
+        values=dict(request_id=request_id,stage=stage,error_code=code,observed_at=utcnow())
+        c.execute(insert(stage_failures).values(**values).on_conflict_do_update(index_elements=['request_id','stage'],set_={'error_code':code,'observed_at':values['observed_at']}))
+
+def clear_stage_failure(store,request_id,stage):
+    with store.engine.begin() as c:
+        c.execute(stage_failures.delete().where(stage_failures.c.request_id==request_id,stage_failures.c.stage==stage))
 
 def register(store,manifest,*,defer_prerequisites=False):
     required={'company_id','source_id','url','approved_by','licence','purpose','expires_at','allowed_fields','domain','permission_ref','version'}
@@ -157,7 +176,7 @@ def manifest_for(c,job,*,lock_policy=False):
     p=c.execute(q).mappings().one()
     if not p['enabled'] or aware(p['expires_at'])<=utcnow() or p['wake_state']=='cancelled' or p['adapter']!='professional_page':raise PermissionError('Source or request no longer approved')
     body=LeadRequest.model_validate_json(p['request_json'])
-    return {**{k:p[k] for k in ('company_id','source_id','url','approved_by','licence','purpose','domain')},'expires_at':aware(p['expires_at']).isoformat(),'allowed_fields':json.loads(p['allowed_fields']),'title_ids':body.title_ids,'match_mode':body.match_mode,'custom_titles':body.custom_titles,'scope':read_scope(c,p['id'])}
+    return {**{k:p[k] for k in ('company_id','source_id','url','approved_by','licence','purpose','domain')},'expires_at':aware(p['expires_at']).isoformat(),'allowed_fields':json.loads(p['allowed_fields']),'title_ids':body.title_ids,'match_mode':body.match_mode,'custom_titles':body.custom_titles,'scope':read_scope(c,p['id']),'person_id':body.person_id,'target_fields':body.target_fields,'department':body.department,'seniority':body.seniority}
 
 def reserve_host(c,domain,limit=10):
     ident=key('professional_host',[utcnow().date().isoformat(),domain])
@@ -206,8 +225,11 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=Non
     if search_approval is None and fetcher is None:search_approval=publisher_discovery.Approval.from_env()
     if search_approval is not None:
         begin_discovery(store,request_id)
-        try:publisher_discovery.discover(store,request_id,search_approval,searcher=searcher)
-        except PermissionError:
+        try:
+            publisher_discovery.discover(store,request_id,search_approval,searcher=searcher)
+            clear_stage_failure(store,request_id,'publisher_search')
+        except PermissionError as exc:
+            record_stage_failure(store,request_id,'publisher_search',exc)
             if state(store,request_id)['state']=='cancelled':return state(store,request_id)
             # An expired or unavailable search approval must not stop already
             # permitted publisher collection.
@@ -234,18 +256,20 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=Non
     if reverse_approval is None and fetcher is None:
         reverse_approval=reverse_publisher_discovery.ReverseApproval.from_env()
     if reverse_approval is not None and research_controls.active('reverse_discovery') and state(store,request_id)['state']!='cancelled':
-        try:reverse_publisher_discovery.discover(store,request_id,reverse_approval,searcher=reverse_searcher)
-        except PermissionError:pass  # cancellation/expired disclosure remains fail-closed
+        try:
+            reverse_publisher_discovery.discover(store,request_id,reverse_approval,searcher=reverse_searcher)
+            clear_stage_failure(store,request_id,'reverse_search')
+        except PermissionError as exc:record_stage_failure(store,request_id,'reverse_search',exc)
     if email_intelligence.enabled():
-        try:email_intelligence.refresh_request(store,request_id,dns_enabled=(dns_resolver is not None) if fetcher is not None else None,dns_resolver=dns_resolver)
+        try:
+            email_intelligence.refresh_request(store,request_id,dns_enabled=(dns_resolver is not None) if fetcher is not None else None,dns_resolver=dns_resolver)
+            clear_stage_failure(store,request_id,'email_enrichment')
         except Exception as exc:
             # Do not log addresses or exception payloads; retain explicit stage failure.
             import logging
             logging.getLogger(__name__).warning('email_enrichment_failed type=%s',type(exc).__name__)
-            result=state(store,request_id)
-            result['email_enrichment_error']=type(exc).__name__
-            result['state']='partial' if result['state']!='cancelled' else 'cancelled'
-            return result
+            record_stage_failure(store,request_id,'email_enrichment',exc)
+            return state(store,request_id)
     return state(store,request_id)
 
 def state(store,request_id):
@@ -259,11 +283,13 @@ def state(store,request_id):
         for value in c.execute(select(jobs.c.result).join(tasks,tasks.c.job_id==jobs.c.id).where(tasks.c.request_id==request_id,jobs.c.state=='completed')).scalars():
             if value:receipts.append(json.loads(value))
         state='cancelled' if wake=='cancelled' else 'pending' if wake=='pending' else 'running' if wake=='discovering' or counts.get('running') or counts.get('queued') else 'partial' if counts.get('blocked') or counts.get('failed') or any(r.get('document_failures') for r in receipts) else 'completed' if counts else 'blocked_no_approved_sources'
+        stage_errors=dict(c.execute(select(stage_failures.c.stage,stage_failures.c.error_code).where(stage_failures.c.request_id==request_id)).all())
+        if stage_errors and state!='cancelled':state='partial' if receipts else 'failed'
         discovery=publisher_discovery.summary(c,request_id)
         if state=='blocked_no_approved_sources' and discovery['publisher_candidates']:state='source_review_required'
         elif state=='blocked_no_approved_sources' and discovery['states']:state='source_search_incomplete'
         diagnostics={'documents_retrieved':sum(r.get('retrieved',r.get('documents',0)) for r in receipts),'duplicate_documents':sum(r.get('duplicates',0) for r in receipts),'published_email_observations':sum(r.get('published_emails',0) for r in receipts),'company_observations':sum(r.get('company_observations',0) for r in receipts),'source_errors':errors,'source_failures':counts.get('blocked',0)+counts.get('failed',0),'distinct_sources':len({d['url'] for r in receipts for d in r.get('document_receipts',[])})}
-        return {'state':state,'jobs':counts,'collection_diagnostics':diagnostics,'publisher_discovery':discovery,'reverse_discovery':reverse_publisher_discovery.summary(c,request_id),'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts),'email_enrichment':email_intelligence.summary(c,request_id) if email_intelligence.enabled() else {'state':'disabled'}}
+        return {'state':state,'jobs':counts,'stage_errors':stage_errors,'collection_diagnostics':diagnostics,'publisher_discovery':discovery,'reverse_discovery':reverse_publisher_discovery.summary(c,request_id),'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts),'email_enrichment':email_intelligence.summary(c,request_id) if email_intelligence.enabled() else {'state':'disabled'}}
 
 def cancel(store,request_id):
     with store.engine.begin() as c:

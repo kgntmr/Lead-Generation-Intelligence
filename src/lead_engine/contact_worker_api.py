@@ -4,8 +4,8 @@ from fastapi import FastAPI,BackgroundTasks,HTTPException,Request
 from pydantic import BaseModel,Field
 from sqlalchemy import text
 from .store import Store
-from .contact_queue import enqueue,run_request,cancel,begin_discovery
-from .wake import authorised
+from .contact_queue import enqueue,run_request,cancel,begin_discovery,record_stage_failure,clear_stage_failure
+from .wake import authorised,consume
 
 class Command(BaseModel):
     request_id:str=Field(max_length=80)
@@ -31,14 +31,18 @@ def create_app(store=None,secret=None,fetcher=None):
             if not ok:raise RuntimeError('Unsafe contact worker principal')
     app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
     lock=threading.Lock()
-    def verify(request,action,body):
-        if not authorised(secret,action,body.request_id,request.headers.get('x-kw-wake-timestamp',''),request.headers.get('x-kw-wake-signature','')):
+    def verify(request,action,body,*,persist=False):
+        args=(secret,action,body.request_id,request.headers.get('x-kw-wake-timestamp',''),request.headers.get('x-kw-wake-signature',''),request.headers.get('x-kw-wake-command'))
+        if not (consume(store,*args) if persist else authorised(*args)):
             raise HTTPException(403,'Invalid service identity')
     def execute(ident):
-        try:run_request(store,ident,fetcher=fetcher,search_approval=search_approval)
-        except Exception:
-            # Durable jobs/receipts retained. No raw contact or exception values in logs.
-            pass
+        try:
+            run_request(store,ident,fetcher=fetcher,search_approval=search_approval)
+            clear_stage_failure(store,ident,'worker')
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).error('research_worker_failed type=%s',type(exc).__name__)
+            record_stage_failure(store,ident,'worker',exc)
         finally:lock.release()
     @app.get('/health')
     def health():return {'status':'alive'}
@@ -46,6 +50,10 @@ def create_app(store=None,secret=None,fetcher=None):
     def run(body:Command,request:Request,background:BackgroundTasks):
         verify(request,'run',body)
         if not lock.acquire(blocking=False):raise HTTPException(503,'Worker busy; retry persisted request')
+        try:
+            verify(request,'run',body,persist=True)
+        except Exception:
+            lock.release();raise
         try:
             if search_approval is not None:begin_discovery(store,body.request_id)
             else:enqueue(store,body.request_id)
@@ -55,5 +63,5 @@ def create_app(store=None,secret=None,fetcher=None):
         return {'status':'accepted'}
     @app.post('/internal/cancel',status_code=202)
     def stop(body:Command,request:Request):
-        verify(request,'cancel',body);cancel(store,body.request_id);return {'status':'cancelled'}
+        verify(request,'cancel',body,persist=True);cancel(store,body.request_id);return {'status':'cancelled'}
     return app

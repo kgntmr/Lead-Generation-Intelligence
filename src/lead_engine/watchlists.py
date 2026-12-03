@@ -46,7 +46,8 @@ def check_now(store,actor,ident,request_key):
         base=find_request(c,actor,watch['base_request']);scope=json.loads(watch['scope_json'])
         ids=[x for x in scope['account_ids'] if not store.blocked(c,x)]
         if not ids:raise PermissionError('No unsuppressed accounts')
-    body=LeadRequest.model_validate_json(base['request_json']).model_copy(update={'account_ids':ids,'only_new':False,'request_key':key('watchrun',[ident,request_key]).replace(':','_'),'count':len(ids),'include_provisional':True,'query':''})
+        if scope.get('person_id') and store.blocked(c,scope['person_id'],ids[0]):raise PermissionError('Professional suppressed')
+    body=LeadRequest.model_validate_json(base['request_json']).model_copy(update={'account_ids':ids,'person_id':scope.get('person_id'),'only_new':False,'request_key':key('watchrun',[ident,request_key]).replace(':','_'),'count':len(ids),'include_provisional':True,'query':''})
     # Explicit account scope from the saved watch; no unrelated discovery.
     rid=submit(store,actor,body);step(store,actor,rid)
     request_wake(store,actor,rid)
