@@ -19,6 +19,7 @@ from .email_intelligence import project
 from .contact_export import project_company
 from .research_controls import METHODS,experiment_without,allow_fixture_dns
 from contextlib import nullcontext
+from dataclasses import asdict
 from .titles import CONCEPTS
 from .discovery_scope import clean_url
 from .email_patterns import person_token
@@ -147,6 +148,33 @@ def request_ids(store,manifest,variant,mode,*,existing_only=False):
         out[r['id']]=(rid,body)
     return out
 
+def live_protocol():
+    """Freeze non-secret configuration for a comparable live matrix.
+    
+    All variants share the same configured capabilities; method switches
+    disable execution, not configuration. Missing capabilities cannot be
+    silently reported as a completed live ablation.
+    """
+    from .publisher_discovery import Approval
+    from .reverse_publisher_discovery import ReverseApproval
+    if os.environ.get('KW_LIVE_ACQUISITION_EXPERIMENT_APPROVED')!='1':raise PermissionError('Explicit live experiment approval required')
+    if os.environ.get('KW_CONTACT_PROCESSING_APPROVED')!='1':raise PermissionError('Professional data processing approval required')
+    search=Approval.from_env();reverse=ReverseApproval.from_env()
+    if search is None:raise PermissionError('Live matrix requires approved publisher search')
+    if reverse is None:raise PermissionError('Live matrix requires separately approved reverse search')
+    if os.environ.get('KW_EMAIL_DNS_ENABLED')!='1':raise PermissionError('Live matrix requires enabled domain validation')
+    from .email_intelligence import enabled
+    if not enabled():raise PermissionError('Live matrix requires enabled enrichment')
+    # Never hash or serialize API keys. Approval details are private; only the
+    # fingerprint leaves this function. Credential rotations remain possible.
+    configuration={'search':asdict(search),'reverse':asdict(reverse),
+        'settings':{k:os.environ.get(k) for k in (
+            'KW_EMAIL_DNS_ENABLED','KW_EMAIL_DNS_RESOLVERS','KW_EMAIL_DNS_POLICY_SIGNALS',
+            'KW_EMAIL_INTELLIGENCE_ENABLED','KW_EMAIL_CANDIDATE_LIMIT','KW_EMAIL_RANK_WEIGHTS',
+            'KW_COLLECTION_PARALLELISM','KW_PDF_OCR_ENABLED')}}
+    digest=hashlib.sha256(json.dumps(configuration,sort_keys=True).encode()).hexdigest()
+    return search,reverse,digest
+
 def advance(root,mode,variant,corpus_path,approvals,review_ids=(),*,live=False):
     manifest=read_json(Path(root)/'manifest.json');validate_manifest(manifest)
     folder,store=open_variant(root,mode,variant)
@@ -161,14 +189,15 @@ def advance(root,mode,variant,corpus_path,approvals,review_ids=(),*,live=False):
     if live:
         # No fallback to replay and no live provider call without the normal
         # source policy, search budget, processing approval and credentials.
-        if os.environ.get('KW_CONTACT_PROCESSING_APPROVED')!='1':raise PermissionError('Professional data processing approval required')
         config=read_json(corpus_path)
         if config!={'mode':'live_acquisition'}:raise ValueError('Live manifest must not contain replay evidence')
-        from .publisher_discovery import Approval
-        from .reverse_publisher_discovery import ReverseApproval
-        search=Approval.from_env();reverse=ReverseApproval.from_env()
+        search,reverse,protocol_sha=live_protocol()
         fetcher=searcher=dns_resolver=None
-    else:fetcher,search,reverse,searcher,dns_resolver=replay_fetcher(corpus_path)
+    else:
+        fetcher,search,reverse,searcher,dns_resolver=replay_fetcher(corpus_path)
+        protocol_sha=corpus_digest
+    if rounds and any(read_json(p).get('protocol_sha256')!=protocol_sha for p in rounds):
+        raise PermissionError('Research protocol changed between rounds')
     company_ids={x['company_id'] for x in manifest['items']}
     approvals_digest=hashlib.sha256(json.dumps(approvals,sort_keys=True).encode()).hexdigest()
     if rounds and read_json(rounds[0])['approvals_sha256']!=approvals_digest:raise PermissionError('Approval plan changed between rounds')
@@ -194,7 +223,7 @@ def advance(root,mode,variant,corpus_path,approvals,review_ids=(),*,live=False):
             begin=time.monotonic()
             summary[ident]=run_request(store,rid,fetcher=fetcher,max_jobs=manifest['max_jobs_per_wake'],search_approval=search,searcher=searcher,reverse_approval=reverse,reverse_searcher=searcher,dns_resolver=dns_resolver)
             timings[ident]=round(time.monotonic()-begin,6)
-    receipt={'round':len(rounds)+1,'corpus_sha256':corpus_digest,'approvals_sha256':approvals_digest,'registered_sources':registered,'deferred_sources':deferred,'reviewed_claims':reviewed,'elapsed_seconds':round(time.monotonic()-started,6),'external_cost_cents':None if live else 0,'mode':execution_mode,'requests':summary,'worker_seconds_by_target':timings}
+    receipt={'round':len(rounds)+1,'corpus_sha256':corpus_digest,'protocol_sha256':protocol_sha,'approvals_sha256':approvals_digest,'registered_sources':registered,'deferred_sources':deferred,'reviewed_claims':reviewed,'elapsed_seconds':round(time.monotonic()-started,6),'external_cost_cents':None if live else 0,'mode':execution_mode,'requests':summary,'worker_seconds_by_target':timings}
     write_private(folder/('round-%02d.json'%receipt['round']),receipt)
     store.engine.dispose()
     return receipt

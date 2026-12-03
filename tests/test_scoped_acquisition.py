@@ -182,3 +182,61 @@ def test_global_retirement_blocks_scoped_current():
     assert not eligible(rows)
     rows.append(domain({'domain':'example.org','region':'IE','valid_from':'2024-02-01'},'renewed'))
     assert 'example.org' in eligible(rows,{'region':'IE'})
+
+
+def test_warm_graph_reuse_isolation_and_live_protocol_gate(tmp_path,monkeypatch):
+    from lead_engine.acquisition_experiments import live_protocol,copy_seed
+    from lead_engine.publisher_discovery import Approval
+    from lead_engine.reverse_publisher_discovery import ReverseApproval
+    from lead_engine.production_store import utcnow
+    cold=tmp_path/'cold-seed.db'
+    s=Store('sqlite:///'+str(cold))
+    with s.engine.begin() as c:
+        s.source(c,'registry','Synthetic Registry','https://registry.example.org',True)
+        snap=s.snapshot(c,'registry','e'*64)
+        cid=s.entity(c,'legal_entity','CRO:900001','Synthetic Industrial Foods Ltd')
+        s.claim(c,cid,'registry_observation',{'status':'Normal','sector_candidate':'manufacturing'},snap,'synthetic registry',status='observed')
+    s.engine.dispose()
+    warm=tmp_path/'warm-seed.db';copy_seed(cold,warm)
+    s=Store('sqlite:///'+str(warm),create_schema=False)
+    with s.engine.begin() as c:
+        s.claim(c,cid,'mail_domain','example.org',snap,'synthetic reviewed mail domain',status='accepted')
+    s.engine.dispose()
+    spec={'cohort':'synthetic-warm','items':[{'id':'one','company_id':cid,'professional_name':'Alice Example','title_ids':['finance.cfo']}],'max_jobs_per_wake':10,'max_rounds':4}
+    root=initialize(tmp_path/'matrix',spec,cold,warm_seed=warm)
+    assert len(list(root.glob('*/graph.db')))==22
+    def domains_in(mode,variant):
+        _,db=open_variant(root,mode,variant)
+        with db.engine.connect() as c:
+            found=c.execute(select(claims.c.value_json).where(claims.c.predicate=='mail_domain')).scalars().all()
+        db.engine.dispose();return found
+    for v in VARIANTS:
+        assert not domains_in('cold',v)
+        assert bool(domains_in('warm',v))==(v!='without_graph_reuse')
+    _,db=open_variant(root,'warm','full')
+    with db.engine.begin() as c:
+        c.execute(claims.delete().where(claims.c.predicate=='mail_domain'))
+    db.engine.dispose()
+    assert domains_in('warm','baseline_observed_only')
+    assert not domains_in('warm','full')
+    # Missing live capabilities must not produce a live success receipt.
+    monkeypatch.setenv('KW_LIVE_ACQUISITION_EXPERIMENT_APPROVED','1')
+    monkeypatch.setenv('KW_CONTACT_PROCESSING_APPROVED','1')
+    monkeypatch.setenv('KW_EMAIL_INTELLIGENCE_ENABLED','1')
+    monkeypatch.delenv('KW_PUBLISHER_SEARCH_APPROVAL',raising=False)
+    monkeypatch.delenv('KW_REVERSE_EMAIL_SEARCH_APPROVAL',raising=False)
+    config=tmp_path/'live.json';config.write_text('{"mode":"live_acquisition"}')
+    with pytest.raises(PermissionError,match='approved publisher search'):
+        advance(root,'cold','full',config,[],live=True)
+    assert not list((root/'cold_full').glob('round-*.json'))
+    approval=Approval('brave','fixture-reviewer','fixture permission',(utcnow()+timedelta(days=7)).isoformat(),10,5,True,True)
+    monkeypatch.setattr(Approval,'from_env',classmethod(lambda cls:approval))
+    monkeypatch.setattr(ReverseApproval,'from_env',classmethod(lambda cls:ReverseApproval(approval,'fixture separate review',2)))
+    monkeypatch.setenv('KW_EMAIL_DNS_ENABLED','0')
+    with pytest.raises(PermissionError,match='domain validation'):live_protocol()
+    monkeypatch.setenv('KW_EMAIL_DNS_ENABLED','1')
+    monkeypatch.setenv('KW_EMAIL_CANDIDATE_LIMIT','2')
+    _,_,first=live_protocol()
+    monkeypatch.setenv('KW_EMAIL_CANDIDATE_LIMIT','3')
+    _,_,second=live_protocol()
+    assert first!=second and len(first)==len(second)==64

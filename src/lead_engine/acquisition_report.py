@@ -48,7 +48,9 @@ def compare(root,truth_path):
                 r=read_json(f)
                 if r.get('round')!=n or r.get('mode')!=p['mode'] or set(r.get('requests',{}))!=ids:
                     raise ValueError('Invalid round receipt')
-                protocols.add((r['corpus_sha256'],r['approvals_sha256']))
+                protocol=r.get('protocol_sha256')
+                if not isinstance(protocol,str) or len(protocol)!=64 or any(ch not in '0123456789abcdef' for ch in protocol):raise ValueError('Missing research protocol fingerprint')
+                protocols.add((r['corpus_sha256'],r['approvals_sha256'],protocol))
             all_predictions[mode,variant]=p
     if len(execution_modes)!=1 or len(protocols)!=1:raise ValueError('Incomparable execution modes or source protocols')
     truth=read_json(truth_path)
