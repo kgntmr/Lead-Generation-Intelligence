@@ -9,7 +9,7 @@ import csv,hashlib,json,re
 from datetime import datetime,timezone,timedelta
 from urllib.parse import urlsplit
 from sqlalchemy import select,text
-from .contact_benchmark import ORIGINAL,compare,sha,read_json,evaluate,write_private
+from .contact_benchmark import ORIGINAL,compare,sha,read_json,evaluate,write_private,norm,wilson
 from .contact_export import project_company,mailbox_assessment,fixed_line
 from .demand import requests,results,LeadRequest
 from .production_store import verification_results,aware
@@ -18,7 +18,9 @@ from .store import claims
 
 REFERENCE_SHA='d14edc3abc2cbeb80b311fc0f998a7b06cb525cc5cae8ee00752d84314e4cb18'
 GATES={'identity':29,'title':29,'profile':29,'joint':29,'email':27,'mailbox':24,'phone':10,'fallback':29}
-REVIEW_FIELDS={'identity','title','profile','email','mailbox','phone','fallback'}
+REVIEW_FIELDS={'identity','title','profile','email','mailbox','phone','fallback'} | {'field:'+k for k in ORIGINAL}
+INPUT_FIELDS={'company_name','company_domain'}
+SEMANTIC_FIELDS={'company_description','company_employees_range_start','company_employees_range_end','company_industry','contact_industry'}
 FALLBACK_FIELDS=('company_phone_number','department_phone_number','company_email_address','department_email_address','company_contact_page_url')
 IDENTITY=('contact_first_name','contact_last_name')
 def digest(row):
@@ -69,9 +71,10 @@ def matching_field(top,current,k):
         return a==b and bool(a['claim_id'] and a['url'] and a['locator'])
     except (ValueError,TypeError,KeyError):return False
 
-def provider_receipt(c,top,current,decision):
+def provider_receipt(c,top,current,decision,*,positive=True):
     if not matching_field(top,current,'contact_email_address'):return False
-    if current.get('contact_email_address_status')!='deliverable' or current.get('contact_email_catch_all')!='no':return False
+    if positive and (current.get('contact_email_address_status')!='deliverable' or current.get('contact_email_catch_all')!='no'):return False
+    if not positive and current.get('contact_email_address_status') not in {'deliverable','undeliverable','catch_all_unknown','do_not_use'}:return False
     if any(top.get(k)!=current.get(k) for k in ('contact_email_address_status','contact_email_catch_all','contact_mailbox_provider','contact_mailbox_checked_at')):return False
     claim=json.loads(current['field_evidence_refs'])['contact_email_address']['claim_id']
     assessment=mailbox_assessment(c,claim)
@@ -104,7 +107,8 @@ def adjudicate(store,prediction_path,freeze_path,label_path,review_path,referenc
     if len(label_ids)!=len(labels['items']) or set(reviews)-label_ids:raise ValueError('Unexpected review target')
     mapping={x['id']:x for x in pred['predictions']}
     if set(mapping)-label_ids:raise ValueError('Unexpected prediction target')
-    counts=dict.fromkeys(GATES,0);returned=0;unknown=0;failures=0
+    counts=dict.fromkeys(GATES,0);returned=0;unknown=0;failures=0;live_count=0;live_requests=set();joint_email=0
+    fields={k:{'denominator':v['denominator'],'target':v['target_60pct'],'historical_exact':v['top1_exact'],'correct':0,'returned':v['returned_top1'],'discovery_credit_eligible':k not in INPUT_FIELDS} for k,v in historical['fields'].items()}
     judged={k:{'correct':0,'incorrect':0,'unknown':0} for k in REVIEW_FIELDS}
     for label in labels['items']:
         ref=label['reference'];p=mapping.get(label['id'],{});top=(p.get('rows') or [{}])[0]
@@ -121,6 +125,14 @@ def adjudicate(store,prediction_path,freeze_path,label_path,review_path,referenc
         with store.engine.connect() as c:
             current=live_row(store,c,p,top)
             if current is None:unknown+=1;continue
+            # Never grant real-run credit from a self-reported prediction flag.
+            if pred.get('mode')=='actual_api':
+                from .contact_queue import state as research_state
+                rid=p.get('request_id')
+                observed=research_state(store,rid)
+                if rid in live_requests or not observed.get('live_discovery') or not observed.get('receipts') or observed.get('state') not in {'completed','partial'}:
+                    unknown+=1;continue
+                live_requests.add(rid);live_count+=1
             def ok(k):return decisions.get(k,{}).get('status')=='correct'
             def historical_match(k):return compare(k,top.get(k),ref[k]) and matching_field(top,current,k)
             company=compare('company_domain',top.get('company_domain'),ref['company_domain']) and matching_field(top,current,'company_domain')
@@ -129,14 +141,33 @@ def adjudicate(store,prediction_path,freeze_path,label_path,review_path,referenc
             profile=identity and ok('profile') and historical_match('contact_linkedin_profile_url')
             email=identity and ok('email') and historical_match('contact_email_address')
             counts['identity']+=bool(identity);counts['title']+=bool(title);counts['profile']+=bool(profile);counts['joint']+=bool(title and profile);counts['email']+=bool(email)
+            joint_email+=bool(title and profile and email)
+            for k,metric in fields.items():
+                if not norm(ref[k]):continue
+                decision='field:'+k
+                if k=='company_name':valid=company and ok(decision) and compare(k,top.get(k),current.get(k)) and compare(k,top.get(k),ref[k])
+                elif k=='company_domain':valid=company and ok(decision)
+                elif k in IDENTITY:valid=identity
+                elif k=='contact_job_title':valid=title
+                elif k=='contact_linkedin_profile_url':valid=profile
+                elif k=='contact_email_address':valid=email
+                elif k=='contact_email_address_status':valid=email and ok(decision) and provider_receipt(c,top,current,decisions[decision],positive=False)
+                else:
+                    valid=(identity if k.startswith('contact_') else company) and ok(decision) and matching_field(top,current,k)
+                    if k not in SEMANTIC_FIELDS:valid=valid and compare(k,top.get(k),ref[k])
+                metric['correct']+=bool(valid)
             if email and ref['contact_email_address_status']=='deliverable' and ok('mailbox') and provider_receipt(c,top,current,decisions['mailbox']):counts['mailbox']+=1
             if identity and ok('phone') and fixed_line(top.get('contact_phone_number','')) and matching_field(top,current,'contact_phone_number') and current.get('contact_phone_status')=='published_association_reviewed':counts['phone']+=1
             if company and ok('fallback') and any(matching_field(top,current,k) for k in FALLBACK_FIELDS):counts['fallback']+=1
     original=labels['reference_sha256']==REFERENCE_SHA and historical['rows']==47
     # Controlled or incomplete acquisition never passes the original gate.
-    actual=pred.get('mode')=='actual_api' and any(x.get('live_discovery') is True for x in mapping.values())
-    passed=bool(original and actual and len(mapping)==47 and all(counts[k]>=v for k,v in GATES.items()))
-    return {'mode':'independent_reviewer_and_trusted_ledger_adjudication','reference_sha256':labels['reference_sha256'],'predictions_sha256':sha(prediction_path),'review_sha256':sha(review_path),'rows':historical['rows'],'counts':counts,'thresholds':GATES,'decisions':judged,'returned_named_rows':returned,'unadjudicated_or_unavailable_rows':unknown,'failed_accounts':failures,'original_reference':original,'live_acquisition_evidence':actual,'benchmark_pass':passed,'limitations':['Reviewer independence and source correctness are external prerequisites; this command validates evidence linkage and current canonical state, not the reviewer identity.','Run only against a trusted isolated database snapshot with verification ledger read access. No prediction-only provider credit.']}
+    actual=pred.get('mode')=='actual_api' and live_count>0
+    for metric in fields.values():
+        n=metric['denominator'];k=metric['correct'];returned_fields=metric['returned']
+        metric.update(recall=k/n if n else None,precision=k/returned_fields if returned_fields else None,coverage=returned_fields/n if n else None,ci95=wilson(k,n))
+    field_gate=all(v['target'] is None or v['correct']>=v['target'] for v in fields.values())
+    passed=bool(original and actual and len(mapping)==47 and field_gate and all(counts[k]>=v for k,v in GATES.items()))
+    return {'mode':'independent_reviewer_and_trusted_ledger_adjudication','reference_sha256':labels['reference_sha256'],'predictions_sha256':sha(prediction_path),'review_sha256':sha(review_path),'rows':historical['rows'],'counts':counts,'thresholds':GATES,'field_metrics':fields,'field_gate_pass':field_gate,'joint_email_top1':joint_email,'joint_email_proposed_target':27,'trusted_live_rows':live_count,'decisions':judged,'returned_named_rows':returned,'unadjudicated_or_unavailable_rows':unknown,'failed_accounts':failures,'original_reference':original,'live_acquisition_evidence':actual,'benchmark_pass':passed,'limitations':['Reviewer independence and source correctness are external prerequisites; this command validates evidence linkage and current canonical state, not the reviewer identity.','Run only against a trusted isolated database snapshot with verification ledger read access. No prediction-only provider credit.']}
 
 def main():
     import argparse,os
