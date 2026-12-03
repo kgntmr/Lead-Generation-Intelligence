@@ -142,15 +142,44 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
     return out
 
 def mailbox_assessment(c,claim_id):
+    """Only fresh, internally consistent external-business receipts qualify.
+
+    The verifier's restricted append-only result table is authoritative,
+    not a status copied from an export or a candidate. Never fall back to
+    an older positive after a malformed newer external-business receipt.
+    """
+    from datetime import timedelta
     from .production_store import verification_results,utcnow,aware
-    rows=c.execute(select(verification_results).where(verification_results.c.candidate_claim==claim_id,verification_results.c.expires_at>utcnow()).order_by(verification_results.c.checked_at.desc())).mappings()
+    from .independent import PROVIDER
+    moment=utcnow()
+    rows=c.execute(select(verification_results).where(
+        verification_results.c.candidate_claim==claim_id,
+        verification_results.c.provider==PROVIDER,
+        verification_results.c.expires_at>moment
+    ).order_by(verification_results.c.checked_at.desc(),verification_results.c.id.desc()).limit(100)).mappings()
     for r in rows:
-        v=json.loads(r['result'])
-        if v.get('independent') is not True or v.get('mode')!='external_approved_business':continue
-        status={'provider_reports_valid':'deliverable','provider_reports_invalid':'undeliverable','catch_all_unknown_mailbox':'catch_all_unknown','do_not_use':'do_not_use','unknown':'unknown'}.get(v.get('mailbox'),'unknown')
-        if status=='deliverable' and v.get('catch_all')!='no':status='unknown'
-        return {'contact_email_address_status':status,'contact_mailbox_provider':r['provider'],'contact_mailbox_checked_at':aware(r['checked_at']).isoformat(),'contact_email_catch_all':v.get('catch_all','unknown')}
+        try:
+            v=json.loads(r['result'])
+            if not isinstance(v,dict):return None
+            if v.get('mode')!='external_approved_business':continue
+            checked=aware(r['checked_at']);expiry=aware(r['expires_at'])
+            reported=datetime.fromisoformat(v['checked_at']);reported_expiry=datetime.fromisoformat(v['expires_at'])
+            if (v.get('independent') is not True or
+                not re.fullmatch(r'[a-f0-9]{64}',v.get('response_sha256','')) or
+                not reported.tzinfo or not reported_expiry.tzinfo or
+                not timedelta(0)<=moment-checked<=timedelta(days=30) or
+                not timedelta(0)<=moment-reported<=timedelta(days=30) or
+                abs(checked-reported)>timedelta(minutes=1) or
+                not moment<min(expiry,reported_expiry) or
+                expiry>checked+timedelta(days=30) or
+                reported_expiry>reported+timedelta(days=30,seconds=1)):
+                return None
+            status={'provider_reports_valid':'deliverable','provider_reports_invalid':'undeliverable','catch_all_unknown_mailbox':'catch_all_unknown','do_not_use':'do_not_use','unknown':'unknown'}.get(v.get('mailbox'),'unknown')
+            if status=='deliverable' and (v.get('catch_all')!='no' or v.get('provider_status')!='valid'):status='unknown'
+            return {'contact_email_address_status':status,'contact_mailbox_provider':r['provider'],'contact_mailbox_checked_at':checked.isoformat(),'contact_email_catch_all':v.get('catch_all','unknown')}
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError):return None
     return None
+
 
 def csv_cell(v):
     if v is None:return ''

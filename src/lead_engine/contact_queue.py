@@ -96,11 +96,27 @@ def register(store,manifest,*,defer_prerequisites=False):
         if scope is not None:c.execute(scopes.insert().values(policy_id=ident,scope_json=json.dumps(scope,sort_keys=True)))
     return ident
 
-def request_wake(store,actor,request_id):
+def request_wake(store,actor,request_id,*,watch_id=None):
     from .demand import find_request,lock
     with store.engine.begin() as c:
         lock(c,actor);r=find_request(c,actor,request_id)
         if r['state']!='completed':raise ValueError('Finish company selection first')
+        if watch_id is not None:
+            from .watchlists import get,subscriptions
+            from datetime import timedelta
+            from .production_store import aware
+            watch=get(c,actor,watch_id)
+            if watch['state']!='enabled' or aware(watch['expires_at'])<=utcnow():raise PermissionError('Watch not active')
+            scope=json.loads(watch['scope_json'])
+            body=json.loads(r['request_json'])
+            if body.get('person_id')!=scope.get('person_id') or not set(body['account_ids'])<=set(scope['account_ids']) or not body['account_ids']:
+                raise PermissionError('Watch scope changed')
+            previous=watch['last_request']
+            if previous and previous!=request_id:
+                previous_wake=c.execute(select(wakes.c.state).where(wakes.c.request_id==previous)).scalar_one_or_none()
+                active_job=c.execute(select(jobs.c.id).join(tasks,tasks.c.job_id==jobs.c.id).where(tasks.c.request_id==previous,jobs.c.state.in_(['queued','running'])).limit(1)).first()
+                if previous_wake in {'pending','discovering'} or active_job:raise PermissionError('Previous watch check still active')
+            c.execute(update(subscriptions).where(subscriptions.c.id==watch_id).values(last_request=request_id,next_due=utcnow()+timedelta(days=watch['interval_days']) if watch['interval_days'] else None))
         prior=c.execute(select(wakes).where(wakes.c.request_id==request_id)).mappings().first()
         if prior and prior['state']=='cancelled':raise ValueError('Research request cancelled')
         if not prior:insert_once(c,wakes,dict(request_id=request_id,state='pending',updated_at=utcnow()))
@@ -285,7 +301,9 @@ def state(store,request_id):
             if value:receipts.append(json.loads(value))
         state='cancelled' if wake=='cancelled' else 'pending' if wake=='pending' else 'running' if wake=='discovering' or counts.get('running') or counts.get('queued') else 'partial' if counts.get('blocked') or counts.get('failed') or any(r.get('document_failures') for r in receipts) else 'completed' if counts else 'blocked_no_approved_sources'
         stage_errors=dict(c.execute(select(stage_failures.c.stage,stage_failures.c.error_code).where(stage_failures.c.request_id==request_id)).all())
-        if stage_errors and state!='cancelled':state='partial' if receipts else 'failed'
+        # Stage errors remain visible while recoverable work is active. Only
+        # a worker-level crash or exhausted work can terminate progress.
+        if stage_errors and state!='cancelled' and ('worker' in stage_errors or state not in {'pending','running'}):state='partial' if receipts else 'failed'
         discovery=publisher_discovery.summary(c,request_id)
         if state=='blocked_no_approved_sources' and discovery['publisher_candidates']:state='source_review_required'
         elif state=='blocked_no_approved_sources' and discovery['states']:state='source_search_incomplete'

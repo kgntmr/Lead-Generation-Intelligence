@@ -185,7 +185,7 @@ CREATE POLICY kw_contact_verify_ledger ON verification_requests FOR ALL TO kw_co
  USING (EXISTS(SELECT 1 FROM claims c WHERE c.id=candidate_claim AND c.status='accepted' AND c.predicate='professional_email_candidate'))
  WITH CHECK (EXISTS(SELECT 1 FROM claims c WHERE c.id=candidate_claim AND c.status='accepted' AND c.predicate='professional_email_candidate'));
 
-GRANT SELECT,INSERT,UPDATE ON professional_watchlists TO kw_api;
+GRANT SELECT,INSERT,UPDATE,DELETE ON professional_watchlists TO kw_api;
 
 DROP POLICY IF EXISTS kw_company_contact_worker_insert ON claims;
 CREATE POLICY kw_company_contact_worker_insert ON claims FOR INSERT TO kw_contact_worker WITH CHECK (

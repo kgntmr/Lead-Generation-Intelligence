@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id);
 const text=(tag,value)=>{const e=document.createElement(tag);e.textContent=value;return e;};
 async function api(path,body){const g=generation;const headers=sessionMode?{'X-CSRF-Token':csrf}:{Authorization:'Bearer '+token};if(body)headers['Content-Type']='application/json';const r=await fetch('/v1/'+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,cache:'no-store'});if(g!==generation)throw Error('Session changed');if(!r.ok)throw Error('Request failed: '+r.status);const data=await r.json();if(g!==generation)throw Error('Session changed');return data;}
 async function run(fn){try{await fn();$('status').textContent='Ready';}catch(e){$('status').textContent=e.message;}}
-function clear(){for(const id of ['accounts','dossier','graph','signals','health','lead-results','contact-results','publisher-results','email-research-results'])$(id).replaceChildren();cursor=null;$('next').disabled=true;leadGeneration++;$('lead-progress').textContent='No request started';$('restore-request').value='';$('cancel-leads').disabled=true;}
+function clear(){for(const id of ['accounts','dossier','graph','signals','health','lead-results','contact-results','publisher-results','email-research-results','watch-results'])$(id).replaceChildren();cursor=null;$('next').disabled=true;leadGeneration++;$('lead-progress').textContent='No request started';$('restore-request').value='';$('cancel-leads').disabled=true;}
 function show(items){$('accounts').replaceChildren();for(const x of items){const tr=document.createElement('tr');tr.append(text('td',x.label||x.company),text('td',x.kind||'Search result'));const td=document.createElement('td'),b=text('button','View');b.addEventListener('click',()=>run(()=>detail(x.id)));td.append(b);tr.append(td);$('accounts').append(tr);}}
 async function load(after=''){const r=await api('accounts?limit=50&after='+encodeURIComponent(after));show(r.items);cursor=r.next;$('next').disabled=!cursor;await loadTitles();}
 async function detail(id){const p='accounts/'+encodeURIComponent(id);const [d,g,s]=await Promise.all([api(p),api(p+'/graph'),api(p+'/signals')]);$('dossier').replaceChildren(text('h3',d.company),text('p','Qualification: '+d.qualification.status));for(const c of d.claims){$('dossier').append(text('p',c.field+' — '+JSON.stringify(c.value)+' | '+c.locator+' | '+c.observed_at));}$('graph').replaceChildren(...g.relationships.map(x=>text('li',x.entity_id+' (depth '+x.depth+', evidence '+x.via_claim+')')));$('signals').replaceChildren(...s.items.map(x=>text('li',x.type+' — '+x.hypothesis+' (unconfirmed; '+x.evidence_id+')')));}
@@ -79,6 +79,7 @@ async function showReviewed(id,epoch){
  $('contact-results').replaceChildren();
  for(const x of r.items){const p=document.createElement('p');p.append(text('strong',x.company_name),text('span',' | '+[x.contact_display_name,x.contact_job_title,x.contact_email_address,x.contact_phone_number?'Direct work line: '+x.contact_phone_number:'',x.department_phone_number?'Department: '+x.department_phone_number:'',x.company_phone_number?'Reception: '+x.company_phone_number:'',x.company_email_address?'Company email: '+x.company_email_address:'',x.department_email_address?'Department email: '+x.department_email_address:'',x.company_contact_page_url?'Company contact page: '+x.company_contact_page_url:''].filter(Boolean).join(' | ')));
  if(x.contact_linkedin_profile_url){const a=text('a','LinkedIn profile');a.href=x.contact_linkedin_profile_url;a.target='_blank';a.rel='noopener noreferrer';p.append(a);}
+ if(x.canonical_company_id){const watch=text('button',x.canonical_person_id?'Watch this professional':'Watch this company');watch.onclick=()=>run(async()=>{if(epoch!==leadGeneration)throw Error('Request changed');await api('watchlists',{request_id:id,account_ids:[x.canonical_company_id],person_id:x.canonical_person_id||null,interval_days:Number($('watch-interval').value),lifetime_days:60});await showWatches();});p.append(watch);}
  $('contact-results').append(p);}
 }
 $('reviewed-contacts').onclick=()=>run(async()=>{if(!activeLead)throw Error('Select a lead request');await showReviewed(activeLead,leadGeneration);});
@@ -138,3 +139,22 @@ $('vocabulary-search').onclick=()=>run(async()=>{
  for(const [value,label] of options){const o=text('option',label);o.value=value;o.selected=picked.has(value);$('vocabulary-results').append(o);}
  if(!r.items.length)$('status').textContent='No imported occupation labels available';
 });
+
+
+async function showWatches(){
+ const g=generation,r=await api('watchlists');
+ if(g!==generation)return;
+ $('watch-results').replaceChildren();
+ for(const x of r.items){
+   const p=document.createElement('p'),scope=JSON.parse(x.scope_json);
+   p.append(text('span',(scope.person_id?'Professional':'Company')+' watch | '+x.state+' | '+x.interval_days+' day interval'));
+   if(x.last_request)p.append(text('span',' | Last request: '+x.last_request));
+   const action=(label,path,body)=>{const b=text('button',label);b.onclick=()=>run(async()=>{await api('watchlists/'+encodeURIComponent(x.id)+'/'+path,body);await showWatches();});p.append(b);};
+   if(x.state==='enabled'){action('Check now','check',{request_key:crypto.randomUUID()});action('Pause','pause',{});}
+   action('Cancel','cancel',{});
+   if(x.state==='cancelled')action('Delete','delete',{});
+   $('watch-results').append(p);
+ }
+ if(!r.items.length)$('watch-results').append(text('p','No saved watchlists.'));
+}
+$('refresh-watches').onclick=()=>run(showWatches);

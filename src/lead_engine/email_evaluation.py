@@ -43,7 +43,9 @@ def evaluate(predictions,truth):
             totals['evidence_complete']+=bool(top.get('domain_evidence') and (top.get('evidence') or top.get('pattern_evidence_ids')))
             totals['dns_completed']+=top.get('domain_validation',{}).get('mode')=='live' and top['domain_validation']['status'] in {'MAIL_ROUTING_PRESENT','NO_MAIL_SERVICE','DOMAIN_NOT_FOUND'}
             assessment=top.get('mailbox_assessment') or {}
-            totals['independent_mailbox_positive']+=bool(predictions.get('mode') not in {'fixture','contract','synthetic','source_replay'} and is_observed and top.get('mailbox_verification')=='deliverable' and assessment.get('contact_mailbox_provider') and assessment.get('contact_mailbox_checked_at') and assessment.get('contact_email_catch_all')=='no')
+            # This evaluator reads a frozen prediction, not the restricted
+            # verifier ledger. Never turn its self-reported fields into
+            # independent positive-mailbox acceptance credit.
             if correct is not None:
                 totals['evaluable_top1']+=1;totals['evaluable_returned']+=1;totals['top1_correct']+=correct
                 if is_inferred:totals['inference_evaluable']+=1;totals['inference_correct']+=correct
@@ -92,7 +94,7 @@ def evaluate(predictions,truth):
             'top1_ci95':wilson(t['top1_correct'],e),'unevaluable_without_current_truth':n-t['independent_truth'],
             'unevaluable_top1':t['returned']-e,'mean_duration_seconds':sum(times)/len(times) if times else None,'duration_sample_size':len(times),
             'mean_cost_cents':sum(costs)/len(costs) if costs else None,'cost_sample_size':len(costs),'unresolved':n-t['returned'],
-            'limitations':['Recall uses known independently labelled positive targets; incomplete truth may miss valid alternatives.','False-positive rate requires adjudicated rejected as well as returned candidates.','No independent association labels means no association accuracy estimate.']}
+            'limitations':['Recall uses known independently labelled positive targets; incomplete truth may miss valid alternatives.','False-positive rate requires adjudicated rejected as well as returned candidates.','No independent association labels means no association accuracy estimate.','Independent mailbox acceptance requires adjudication against the actual verifier ledger; prediction fields alone receive no credit.']}
 
 def evaluate_frozen(prediction_path,receipt_path,truth_path):
     receipt=read_json(receipt_path)

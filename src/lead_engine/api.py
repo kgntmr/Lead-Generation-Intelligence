@@ -216,13 +216,34 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         except (ValueError,PermissionError):raise HTTPException(409,'Watch unavailable') from None
         if configured():
             try:dispatch(rid)
-            except Exception:pass
+            except Exception:raise HTTPException(503,'Watch check saved; worker dispatch unavailable') from None
         return {'request_id':rid,'research':contact_queue.state(store,rid)}
     @app.post('/v1/watchlists/{ident}/pause')
     def pause_watch(ident:str,u=Depends(owner)):
         try:watchlists.pause(store,u['sub'],ident)
         except KeyError:raise HTTPException(404,'Watch unavailable') from None
+        except PermissionError:raise HTTPException(409,'Watch unavailable') from None
         return {'state':'paused'}
+    @app.post('/v1/watchlists/{ident}/cancel')
+    def cancel_watch(ident:str,u=Depends(owner)):
+        try:rid=watchlists.stop(store,u['sub'],ident)
+        except KeyError:raise HTTPException(404,'Watch unavailable') from None
+        result={'state':'cancelled','research':None}
+        if rid:
+            r=contact_queue.state(store,rid)
+            if r['state'] in {'pending','running','queued','discovering'} or r.get('jobs',{}).get('queued') or r.get('jobs',{}).get('running'):
+                if not configured():raise HTTPException(503,'Watch stopped; active research cancellation requires worker')
+                try:dispatch(rid,'cancel')
+                except Exception:raise HTTPException(503,'Watch stopped; active research cancellation unavailable') from None
+                r=contact_queue.state(store,rid)
+            result['research']=r
+        return result
+    @app.post('/v1/watchlists/{ident}/delete')
+    def delete_watch(ident:str,u=Depends(owner)):
+        try:watchlists.remove(store,u['sub'],ident)
+        except KeyError:raise HTTPException(404,'Watch unavailable') from None
+        except PermissionError:raise HTTPException(409,'Cancel active watch research before deletion') from None
+        return {'state':'deleted'}
     taxonomy_index=None
     if os.environ.get('KW_TITLE_TAXONOMY_PATH'):
         import hashlib

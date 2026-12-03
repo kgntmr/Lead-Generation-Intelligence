@@ -210,3 +210,98 @@ def test_mcp_auth_and_shared_request_services(prod_store,seeded,auth,monkeypatch
         assert other.json()['result']['isError']
         bad=call('tools/call',{'name':'generate_leads','arguments':{'request_key':'mcp-test-002','count':101}})
         assert bad.json()['error']['code']==-32602
+
+
+def test_mailbox_receipt_integrity_and_exact_expiry(prod_store,seeded):
+    from lead_engine.contact_export import mailbox_assessment
+    from lead_engine.production_store import verification_results,utcnow
+    from lead_engine.independent import PROVIDER
+    moment=utcnow()
+    with prod_store.engine.begin() as c:
+        company=seeded['a']
+        pid=prod_store.entity(c,'person','receipt-test:person','Synthetic Person')
+        cl=prod_store.claim(c,pid,'professional_email_candidate',{'email':'synthetic@example.org'},seeded['snap'],'synthetic',object_id=company,status='accepted')
+        def receipt(ident,checked,expiry,**changes):
+            value={'mailbox':'provider_reports_valid','catch_all':'no','provider_status':'valid','mode':'external_approved_business','independent':True,'checked_at':checked.isoformat(),'expires_at':expiry.isoformat(),'response_sha256':'a'*64,**changes}
+            c.execute(verification_results.insert().values(id=ident,candidate_claim=cl,provider=PROVIDER,result=json.dumps(value),checked_at=checked,expires_at=expiry))
+        checked=moment-timedelta(minutes=2);expiry=checked+timedelta(days=30)
+        receipt('receipt-old-valid',checked,expiry)
+        assert mailbox_assessment(c,cl)['contact_email_address_status']=='deliverable'
+        receipt('receipt-malformed',moment-timedelta(minutes=1),moment+timedelta(days=29),response_sha256='fabricated')
+        assert mailbox_assessment(c,cl) is None
+        c.execute(verification_results.delete().where(verification_results.c.id=='receipt-malformed'))
+        receipt('receipt-future',moment+timedelta(hours=1),moment+timedelta(days=30))
+        assert mailbox_assessment(c,cl) is None
+        c.execute(verification_results.delete().where(verification_results.c.id=='receipt-future'))
+        c.execute(verification_results.update().where(verification_results.c.id=='receipt-old-valid').values(expires_at=moment-timedelta(seconds=1)))
+        assert mailbox_assessment(c,cl) is None
+
+def test_watch_cancel_delete_and_scope_race(prod_store,seeded):
+    from lead_engine.watchlists import create,stop,remove,check_now,list_watches
+    from lead_engine.contact_queue import cancel,request_wake
+    company,ident,_,body=fixture(prod_store,seeded)
+    watch=create(prod_store,'synthetic-owner',ident,[company])
+    with pytest.raises(KeyError):stop(prod_store,'other-owner',watch)
+    with pytest.raises(PermissionError):remove(prod_store,'synthetic-owner',watch)
+    rid=check_now(prod_store,'synthetic-owner',watch,'check-first-001')
+    with pytest.raises(PermissionError):check_now(prod_store,'synthetic-owner',watch,'check-overlap-001')
+    assert stop(prod_store,'synthetic-owner',watch)==rid
+    with pytest.raises(PermissionError):check_now(prod_store,'synthetic-owner',watch,'check-second-001')
+    with pytest.raises(PermissionError):request_wake(prod_store,'synthetic-owner',ident,watch_id=watch)
+    with pytest.raises(PermissionError):remove(prod_store,'synthetic-owner',watch)
+    cancel(prod_store,rid)
+    remove(prod_store,'synthetic-owner',watch)
+    assert not list_watches(prod_store,'synthetic-owner')
+
+def test_email_evaluation_no_self_reported_mailbox_credit():
+    from lead_engine.email_evaluation import evaluate
+    address='synthetic@example.org'
+    pred={'cohort':'synthetic','mode':'live_acquisition','items':[{'id':'one','ranked_candidates':[{'email':address,'status':'observed','mailbox_verification':'deliverable','mailbox_assessment':{'contact_mailbox_provider':'fake','contact_mailbox_checked_at':'not-a-timestamp','contact_email_catch_all':'no'}}]}]}
+    truth={'cohort':'synthetic','items':[{'id':'one','independently_established_current_emails':[address]}]}
+    r=evaluate(pred,truth)
+    assert r['counts']['top1_correct']==1
+    assert r['counts']['independent_mailbox_positive']==0
+
+
+def test_private_adjudication_checks_actual_current_evidence(prod_store,seeded,tmp_path):
+    from lead_engine.benchmark_adjudication import adjudicate,digest
+    from lead_engine.contact_review import accept
+    from lead_engine.production_store import source_policies,utcnow
+    company,ident,policy,body=fixture(prod_store,seeded)
+    run_request(prod_store,ident,fetcher=lambda *_:(source_html(),{}))
+    with prod_store.engine.connect() as c:
+        pending=list(c.execute(select(claims).where(claims.c.object_id==company,claims.c.status=='pending')).mappings())
+    for pred in ('works_at','professional_profile','professional_email_candidate','professional_phone'):
+        accept(prod_store,next(x['id'] for x in pending if x['predicate']==pred),'synthetic-reviewer')
+    with prod_store.engine.connect() as c:
+        row=project_company(prod_store,c,company,body,ident)[0]
+    reference=tmp_path/'reference.csv';inp=tmp_path/'input.json';labels=tmp_path/'labels.json'
+    with reference.open('w',newline='') as f:
+        w=csv.DictWriter(f,fieldnames=ORIGINAL);w.writeheader()
+        w.writerow({k:row[k] for k in ORIGINAL})
+    prepare(reference,inp,labels)
+    target=read_json(inp)['items'][0]['id'];p=tmp_path/'pred.json';fr=tmp_path/'freeze.json'
+    write_private(p,{'input_sha256':sha(inp),'reference_sha256':sha(reference),'commit':'synthetic','mode':'contract','predictions':[{'id':target,'request_id':ident,'state':'completed','rows':[row]}]})
+    freeze(p,fr)
+    review=tmp_path/'review.json'
+    write_private(review,{'predictions_sha256':sha(p),'reference_sha256':sha(reference),'reviewer':'synthetic-independent-reviewer','reviewed_at':utcnow().isoformat(),'items':[{'id':target,'row_sha256':digest(row),'decisions':{k:{'status':'correct','evidence_refs':['https://example.org/independent-synthetic-record']} for k in ('identity','title','profile','email','phone','mailbox','fallback')}}]})
+    report=adjudicate(prod_store,p,fr,labels,review,reference)
+    assert report['counts']['joint']==report['counts']['email']==report['counts']['phone']==1
+    assert report['counts']['mailbox']==report['counts']['fallback']==0
+    assert report['benchmark_pass'] is False
+    # Revocation must invalidate even frozen, independently reviewed predictions.
+    with prod_store.engine.begin() as c:
+        c.execute(update(source_policies).where(source_policies.c.id==policy).values(enabled=False))
+    result=adjudicate(prod_store,p,fr,labels,review,reference)
+    assert result['counts']['joint']==result['counts']['email']==result['counts']['phone']==0
+    # Reference bytes, not just asserted digest strings, are authoritative.
+    with reference.open('a') as f:f.write('\n')
+    with pytest.raises(ValueError,match='Reference file hash'):adjudicate(prod_store,p,fr,labels,review,reference)
+
+def test_stage_error_does_not_hide_queued_work(prod_store,seeded):
+    from lead_engine.contact_queue import enqueue,record_stage_failure
+    company,ident,_,body=fixture(prod_store,seeded)
+    enqueue(prod_store,ident)
+    record_stage_failure(prod_store,ident,'publisher_search',RuntimeError('synthetic'))
+    result=state(prod_store,ident)
+    assert result['state']=='running' and result['stage_errors']['publisher_search']=='RuntimeError'
