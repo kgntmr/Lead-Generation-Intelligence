@@ -1,17 +1,218 @@
-name: Offline tests
+name: Lead intelligence CI/CD validation
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: lead-ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  test:
+  unit-contract-security:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -e '.[test]'
-      - run: python -m pytest -q
+      - run: python -m pip install -c requirements/constraints-py311.txt -e '.[test,web]'
+      - run: python -m compileall -q src migrations
+      - run: python -m pytest -q -m 'not e2e and not perf and not postgres' --junitxml=unit.xml -o junit_logging=system-out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: unit-results
+          path: unit.xml
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      db:
+        image: pgvector/pgvector:0.8.7-pg17-bookworm
+        env:
+          POSTGRES_USER: ci_test
+          POSTGRES_PASSWORD: ci_test_only
+          POSTGRES_DB: lead_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci_test -d lead_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      KW_TEST_POSTGRES_URL: postgresql+psycopg://ci_test:ci_test_only@127.0.0.1:5432/lead_ci
+      KW_REQUIRE_POSTGRES: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -c requirements/constraints-py311.txt -e '.[test,web,postgres]'
+      - run: python -m pytest -q -m postgres --junitxml=postgres.xml
+      - run: bash tests/restore_drill.sh "${{ job.services.db.id }}"
+      - run: bash tests/pitr_drill.sh "${{ job.services.db.id }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: postgres-results
+          path: postgres.xml
+  browser-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -c requirements/constraints-py311.txt -e '.[test,web]'
+      - run: python -m playwright install --with-deps chromium
+      - name: Start disposable Keycloak
+        run: |
+          docker run -d --name kw-keycloak -p 127.0.0.1:8081:8080 -v "$PWD/tests/fixtures/kw-ci-realm.json:/opt/keycloak/data/import/kw-ci-realm.json:ro" quay.io/keycloak/keycloak:26.8.2 start-dev --import-realm --hostname=http://127.0.0.1:8081
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:8081/realms/kw-ci/.well-known/openid-configuration >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          docker logs kw-keycloak
+          exit 1
+      - run: python -m pytest -q -m e2e --junitxml=e2e.xml
+        env:
+          KW_REQUIRE_KEYCLOAK: '1'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: browser-results
+          path: e2e.xml
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -c requirements/constraints-py311.txt -e '.[test,web]'
+      - run: python -m pytest -q -s -m perf --junitxml=perf.xml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: performance-results
+          path: perf.xml
+  package:
+    needs: [unit-contract-security, postgres, browser-e2e, performance]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install build
+      - run: python -m build
+      - name: Freeze exact source before image gate
+        run: |
+          git archive --format=tar.gz --prefix=kw-candidate/ HEAD > candidate-source.tar.gz
+          sha256sum candidate-source.tar.gz > candidate-source.sha256
+          git rev-parse HEAD > candidate-source-commit.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-source
+          path: |
+            candidate-source.tar.gz
+            candidate-source.sha256
+            candidate-source-commit.txt
+      - run: docker build -f deploy/Dockerfile -t kw-leads:ci .
+      - name: Execute isolated release image smoke test
+        run: docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m -v "$PWD/scripts/release_smoke.py:/tmp/release_smoke.py:ro" --entrypoint python kw-leads:ci /tmp/release_smoke.py
+      - name: Scan immutable candidate image and generate SBOM
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kw-security"
+          docker save kw-leads:ci -o "$RUNNER_TEMP/kw-leads.tar"
+          scanner=ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          docker pull "$scanner"
+          scan() {
+            docker run --rm -v "$RUNNER_TEMP/kw-leads.tar:/image.tar:ro" -v "$RUNNER_TEMP/kw-security:/reports" "$scanner" "$@"
+          }
+          scan image --input /image.tar --scanners vuln --format json --list-all-pkgs --output /reports/image-vulnerabilities.json
+          scan image --input /image.tar --format cyclonedx --output /reports/image-sbom.cdx.json
+          docker image inspect --format='{{.Id}}' kw-leads:ci > "$RUNNER_TEMP/kw-security/image-id.txt"
+          git rev-parse HEAD > "$RUNNER_TEMP/kw-security/commit.txt"
+          (cd "$RUNNER_TEMP/kw-security" && sha256sum image-sbom.cdx.json image-vulnerabilities.json > SHA256SUMS)
+          python - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "kw-security"
+          report = json.loads((p / "image-vulnerabilities.json").read_text())
+          sbom = json.loads((p / "image-sbom.cdx.json").read_text())
+          assert report.get("Results"), "Missing vulnerability scan results"
+          assert sbom.get("bomFormat") == "CycloneDX" and sbom.get("components"), "Missing SBOM components"
+          findings = [v for r in report["Results"] for v in (r.get("Vulnerabilities") or [])]
+          severe = [v for v in findings if v.get("Severity") in {"HIGH", "CRITICAL"}]
+          print(f"Image vulnerabilities: {len(findings)}; HIGH/CRITICAL: {len(severe)}")
+          PY
+          PYTHONPATH=src python -m lead_engine.release_security \
+            "$RUNNER_TEMP/kw-security/image-vulnerabilities.json" \
+            config/dependency-risk-review.json \
+            "$RUNNER_TEMP/kw-security/dependency-review.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: candidate-security-evidence
+          path: ${{ runner.temp }}/kw-security/
+          if-no-files-found: warn
+      - name: Record immutable build evidence
+        run: |
+          sha256sum dist/* > release-checksums.txt
+          docker image inspect --format='{{.Id}}' kw-leads:ci > image-id.txt
+          docker run --rm --network none --entrypoint python kw-leads:ci -m pip freeze --all > installed-dependencies.txt
+          git rev-parse HEAD > release-commit.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-candidate
+          path: |
+            dist/*
+            release-checksums.txt
+            image-id.txt
+            installed-dependencies.txt
+            release-commit.txt
+
+  live-public-cro:
+    # Explicit, temporary PR-body opt-in. Never use private reference files here.
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[validate-public-cro]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      db:
+        image: pgvector/pgvector:0.8.7-pg17-bookworm
+        env:
+          POSTGRES_USER: ci_test
+          POSTGRES_PASSWORD: ci_test_only
+          POSTGRES_DB: lead_public_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci_test -d lead_public_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      KW_DATABASE_URL: postgresql+psycopg://ci_test:ci_test_only@127.0.0.1:5432/lead_public_ci
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -c requirements/constraints-py311.txt -e '.[postgres,web]'
+      - run: alembic upgrade head
+      - run: python scripts/live_public_cro_validation.py --confirm-disposable-public-data

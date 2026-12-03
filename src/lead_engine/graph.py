@@ -34,6 +34,8 @@ def company_neighbors(store,c,root,max_depth=2,max_new=10):
     for depth in range(1,max_depth+1):
         new=set()
         for r in c.execute(select(claims).where(claims.c.status=='accepted',claims.c.predicate.in_(COMPANY_RELATIONS),claims.c.subject_id.in_(frontier))).mappings():
+            from .intelligence import current
+            if not current(r):continue
             dest=r['object_id']
             if not dest or dest in seen or store.blocked(c,dest):continue
             kind=c.execute(select(entities.c.kind).where(entities.c.id==dest)).scalar_one()

@@ -1,0 +1,69 @@
+import os,threading
+from datetime import timedelta
+import pytest
+from sqlalchemy import event,select,text
+from sqlalchemy.exc import DBAPIError
+from pathlib import Path
+from alembic import command
+from alembic.config import Config
+from lead_engine.store import Store,claims
+from lead_engine.demand import LeadRequest,submit,step
+from lead_engine.contact_queue import register,request_wake,run_request
+from lead_engine.production_store import utcnow
+from lead_engine.contact_export import project_company
+from lead_engine.contact_review import accept
+from test_contact_v05 import source_html
+
+@pytest.mark.postgres
+def test_actual_contact_runtime_roles(monkeypatch):
+    url=os.environ.get('KW_TEST_POSTGRES_URL')
+    if not url:
+        if os.environ.get('KW_REQUIRE_POSTGRES')=='1':pytest.fail('PostgreSQL required')
+        pytest.skip('PostgreSQL unavailable')
+    monkeypatch.setenv('KW_DATABASE_URL',url);command.upgrade(Config('alembic.ini'),'head')
+    admin=Store(url,create_schema=False)
+    with admin.engine.begin() as c:
+        admin.source(c,'contact-pg-domain','Synthetic','https://example.org',True)
+        snap=admin.snapshot(c,'contact-pg-domain','d'*64)
+        company=admin.entity(c,'legal_entity','contact-pg:company','Synthetic Industrial Foods Ltd')
+        admin.claim(c,company,'mail_domain','example.org',snap,'domain',status='accepted')
+        admin.claim(c,company,'registry_observation',{'status':'Normal','sector_candidate':'manufacturing'},snap,'registry',status='observed')
+        c.exec_driver_sql(Path('deploy/roles.sql').read_text())
+    register(admin,{'company_id':company,'source_id':'contact-pg-page','url':'https://example.org/team','approved_by':'synthetic','licence':'fixture','purpose':'professional business contact research','expires_at':(utcnow()+timedelta(days=7)).isoformat(),'allowed_fields':['role','profile','email','phone'],'domain':'example.org','permission_ref':'synthetic source approval','version':1})
+    register(admin,{'company_id':company,'source_id':'contact-pg-publisher','url':'https://industry.example.net/news','approved_by':'synthetic','licence':'fixture','purpose':'professional business contact research','expires_at':(utcnow()+timedelta(days=7)).isoformat(),'allowed_fields':['role'],'domain':'example.org','permission_ref':'synthetic independent publisher approval','version':1,'scope':{'publisher_kind':'third_party','paths':['/news'],'max_documents':1}})
+    monkeypatch.setenv('KW_COLLECTION_PARALLELISM','2')
+    def runtime(role):
+        s=Store(url,create_schema=False)
+        @event.listens_for(s.engine,'connect')
+        def assume(dbapi,_):
+            dbapi.execute('SET ROLE '+role);dbapi.commit()
+        return s
+    api=runtime('kw_api');worker=runtime('kw_contact_worker');reviewer=runtime('kw_contact_reviewer');reader=runtime('kw_contact_reader')
+    body=LeadRequest(count=1,request_key='synthetic-pg-contacts',only_new=False,account_ids=[company])
+    ident=submit(api,'pg-contact-owner',body);step(api,'pg-contact-owner',ident);request_wake(api,'pg-contact-owner',ident)
+    barrier=threading.Barrier(2,timeout=10)
+    def parallel_fetch(policy,_):
+        url=policy['url']
+        if url in {'https://example.org/team','https://industry.example.net/robots.txt'}:barrier.wait()
+        if url.endswith('/robots.txt'):return b'User-agent: *\nDisallow:\n',{}
+        return (source_html() if url.endswith('/team') else b'<html>No records</html>'),{}
+    research=run_request(worker,ident,fetcher=parallel_fetch)
+    assert research['candidate_observations']==1 and research['jobs']=={'completed':2}
+    assert research['documents_researched']==2
+    with worker.engine.begin() as c:
+        pending=list(c.execute(select(claims).where(claims.c.object_id==company,claims.c.status=='pending')).mappings())
+        assert len(pending)==4
+        with pytest.raises(DBAPIError),c.begin_nested():
+            c.execute(text("UPDATE claims SET status='accepted' WHERE id=:id"),{'id':pending[0]['id']})
+    with reader.engine.connect() as c:assert project_company(reader,c,company,body,ident)[0]['contact_display_name']==''
+    for field in ('works_at','professional_profile','professional_email_candidate','professional_phone'):
+        accept(reviewer,next(x['id'] for x in pending if x['predicate']==field),'synthetic-reviewer')
+    with reader.engine.begin() as c:
+        row=project_company(reader,c,company,body,ident)[0]
+        assert row['contact_email_address']=='synthetic.contact@example.org'
+        assert row['contact_phone_number']=='+35312345678'
+        with pytest.raises(DBAPIError),c.begin_nested():c.execute(text('SELECT * FROM verification_requests'))
+    with api.engine.connect() as c:assert not c.execute(select(claims).where(claims.c.object_id==company,claims.c.predicate=='works_at')).first()
+    with admin.engine.begin() as c:admin.suppress(c,row['canonical_person_id'],'synthetic objection')
+    with reader.engine.connect() as c:assert project_company(reader,c,company,body,ident)[0]['contact_display_name']==''
+    for s in (api,worker,reviewer,reader,admin):s.engine.dispose()

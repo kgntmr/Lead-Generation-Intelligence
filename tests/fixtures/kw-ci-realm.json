@@ -1,0 +1,89 @@
+{
+  "realm": "kw-ci",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      {
+        "name": "kw-owner"
+      },
+      {
+        "name": "kw-sales"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "kw-ui",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "synthetic-ci-only-client",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://127.0.0.1:8001/auth/callback"
+      ],
+      "webOrigins": [
+        "http://127.0.0.1:8001"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "profile",
+        "email"
+      ],
+      "protocolMappers": [
+        {
+          "name": "client audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "included.custom.audience": "kw-ui",
+            "lightweight.claim": "true"
+          }
+        },
+        {
+          "name": "application realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ],
+      "fullScopeAllowed": true
+    }
+  ],
+  "users": [
+    {
+      "username": "synthetic-owner",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Synthetic",
+      "lastName": "Owner",
+      "email": "owner@example.org",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "SyntheticOnly-123!",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "kw-owner"
+      ]
+    }
+  ]
+}

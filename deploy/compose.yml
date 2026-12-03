@@ -1,0 +1,46 @@
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    environment:
+      POSTGRES_DB: leads
+      POSTGRES_USER: leads_admin
+      POSTGRES_PASSWORD: ${KW_DB_ADMIN_PASSWORD:?Set a private database password}
+    volumes: [db-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U leads_admin -d leads]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  migration:
+    profiles: [migrate]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: [alembic, upgrade, head]
+    environment:
+      KW_DATABASE_URL: ${KW_MIGRATION_DATABASE_URL:?Set private migration DSN}
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    profiles: [pilot]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      KW_DATABASE_URL: ${KW_RUNTIME_DATABASE_URL:?Set separate restricted runtime DSN}
+      KW_OIDC_ISSUER: ${KW_OIDC_ISSUER:?Set issuer}
+      KW_OIDC_CLIENT_ID: ${KW_OIDC_CLIENT_ID:?Set client ID}
+      KW_OIDC_CLIENT_SECRET: ${KW_OIDC_CLIENT_SECRET:?Set private OIDC client secret}
+      KW_OIDC_REDIRECT_URI: ${KW_OIDC_REDIRECT_URI:?Set exact HTTPS callback}
+      KW_REQUIRE_PRODUCTION_AUTH: '1'
+    ports: ['127.0.0.1:8000:8000']
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  db-data:
