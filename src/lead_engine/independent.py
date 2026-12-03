@@ -129,7 +129,7 @@ def verify_once(store,claim_id,approval,*,transport=None,api_key=None):
             try:
                 result=json.loads(prior['result_json'])
                 if json.loads(receipt['result'])!=result:raise ValueError('Receipt mismatch')
-                expiry=aware(receipt['expires_at'])
+                expiry=min(aware(receipt['expires_at']),datetime.fromisoformat(result['expires_at']))
                 checked=aware(receipt['checked_at'])
                 if expiry>checked+timedelta(days=30) or checked>utcnow():raise ValueError('Invalid assessment validity')
             except (ValueError,TypeError,KeyError,AttributeError):raise PermissionError('Invalid historical receipt requires review') from None
