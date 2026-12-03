@@ -16,13 +16,27 @@ COOKIE='__Host-kw_komova'
 @dataclass(frozen=True)
 class Config:
     allowed_subjects:frozenset
+    access_mode:str='allowlist'
+    research_roles:frozenset=frozenset()
     def __post_init__(self):
-        if not self.allowed_subjects or len(self.allowed_subjects)>20 or any(not isinstance(s,str) or not 1<=len(s)<=200 for s in self.allowed_subjects):
+        if self.access_mode not in {'allowlist','managed_roles'}:raise ValueError('Invalid Komova access mode')
+        if len(self.allowed_subjects)>100 or any(not isinstance(s,str) or not 1<=len(s)<=193 for s in self.allowed_subjects):
+            raise ValueError('Invalid Komova subject allowlist')
+        if self.access_mode=='allowlist' and not self.allowed_subjects:
             raise ValueError('Explicit Komova subject allowlist required')
+        if not self.research_roles<={'member','restricted'} or (self.access_mode=='allowlist' and self.research_roles):
+            raise ValueError('Invalid Komova research roles')
     @classmethod
     def from_env(cls):
         if os.environ.get('KW_KOMOVA_AUTH_ENABLED')!='1':return None
-        return cls(frozenset(s.strip() for s in os.environ.get('KW_KOMOVA_ALLOWED_SUBJECTS','').split(',') if s.strip()))
+        def values(name):return frozenset(s.strip() for s in os.environ.get(name,'').split(',') if s.strip())
+        return cls(values('KW_KOMOVA_ALLOWED_SUBJECTS'),os.environ.get('KW_KOMOVA_ACCESS_MODE','allowlist'),values('KW_KOMOVA_RESEARCH_ROLES'))
+    def access(self,subject,role):
+        if not isinstance(subject,str) or not 1<=len(subject)<=193:return None
+        if self.allowed_subjects and subject not in self.allowed_subjects:return None
+        if role=='admin':return 'owner'
+        if self.access_mode=='managed_roles' and isinstance(role,str) and role in self.research_roles:return 'lead_user'
+        return None
 
 class Sessions:
     def __init__(self,config,client=None):
@@ -34,8 +48,9 @@ class Sessions:
             r=self.client.get(UPSTREAM+'/auth/me',headers={'Authorization':'Bearer '+token,'Accept':'application/json'})
             if r.status_code!=200 or len(r.content)>32000:raise ValueError()
             d=r.json();sub=d.get('id')
-            if not isinstance(sub,str) or sub not in self.config.allowed_subjects or d.get('role')!='admin' or d.get('mustChangePassword') is not False:raise ValueError()
-            return sub
+            role=self.config.access(sub,d.get('role'))
+            if not role or d.get('mustChangePassword') is not False:raise ValueError()
+            return sub,role
         except Exception:raise HTTPException(401,'Komova account unavailable or not authorised') from None
     def prune(self):
         now=time.monotonic()
@@ -55,7 +70,7 @@ class Sessions:
             if r.status_code!=200 or len(r.content)>32000:raise ValueError()
             d=r.json();token=d.get('token')
             if not isinstance(token,str) or not 20<=len(token)<=8192 or d.get('mustChangePassword') is not False:raise ValueError()
-            sub=self.profile(token)
+            sub,role=self.profile(token)
         except Exception:raise HTTPException(401,'Komova login failed') from None
         with self.lock:
             self.prune()
@@ -73,16 +88,16 @@ class Sessions:
         if not s:raise HTTPException(401,'Authentication required')
         if request.method not in ('GET','HEAD','OPTIONS'):
             if request.headers.get('origin')!=ORIGIN or not secrets.compare_digest(s['csrf'],request.headers.get('x-csrf-token','')):raise HTTPException(403,'CSRF check failed')
-        try:sub=self.profile(s['token'])
+        try:sub,role=self.profile(s['token'])
         except HTTPException:
             with self.lock:self.sessions.pop(sid,None)
             raise
         if 'komova:'+sub!=s['sub']:raise HTTPException(401,'Session mismatch')
         with self.lock:
             if self.sessions.get(sid) is not s:raise HTTPException(401,'Session ended')
-        return {'sub':s['sub'],'roles':['owner'],'csrf':s['csrf']}
+        return {'sub':s['sub'],'roles':[role],'csrf':s['csrf']}
     def issue_mcp_token(self,request):
-        self.user(request)
+        u=self.user(request)
         sid=request.cookies.get(COOKIE,'')
         token=secrets.token_urlsafe(32)
         with self.lock:
@@ -92,7 +107,7 @@ class Sessions:
             # this authenticated Komova session; no upstream token is exposed.
             self.sessions[sid]['mcp_digest']=hashlib.sha256(token.encode()).hexdigest()
             lifetime=max(0,int(self.sessions[sid]['expires']-time.monotonic()))
-        return {'token':token,'expires_in':lifetime,'scope':'owner_mcp'}
+        return {'token':token,'expires_in':lifetime,'scope':'owner_mcp' if 'owner' in u['roles'] else 'lead_user_mcp'}
     def mcp_user(self,request):
         header=request.headers.get('authorization','')
         if not header:return self.user(request)
@@ -103,13 +118,13 @@ class Sessions:
             found=next(((sid,s) for sid,s in self.sessions.items() if s.get('mcp_digest') and secrets.compare_digest(s['mcp_digest'],digest)),None)
         if not found:raise HTTPException(401,'MCP credential unavailable')
         sid,s=found
-        try:sub=self.profile(s['token'])
+        try:sub,role=self.profile(s['token'])
         except HTTPException:
             with self.lock:self.sessions.pop(sid,None)
             raise
         with self.lock:
             if self.sessions.get(sid) is not s or s.get('mcp_digest')!=digest or s['expires']<=time.monotonic() or s['sub']!='komova:'+sub:raise HTTPException(401,'MCP session ended')
-        return {'sub':s['sub'],'roles':['owner']}
+        return {'sub':s['sub'],'roles':[role]}
     def routes(self,app):
         if os.environ.get('KW_MCP_ENABLED')=='1':
             @app.post('/auth/mcp-token')

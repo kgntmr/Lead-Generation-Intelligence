@@ -1,4 +1,4 @@
-"""Small stateless Streamable HTTP MCP adapter for authenticated owner tools.
+"""Small stateless Streamable HTTP MCP adapter for authenticated research tools.
 
 Protocol revisions supported: 2025-03-26, 2025-06-18, 2025-11-25.
 No external URL, arbitrary SQL, contact approval, or provider bypass tool.
@@ -17,7 +17,7 @@ ID_SCHEMA={'type':'object','properties':{'request_id':{'type':'string','pattern'
 
 def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,titles):
     tools=[
-        {'name':'generate_leads','description':'Create an owner-scoped lead request and advance the bounded company selection. Research uses existing approved sources and budgets.','inputSchema':LeadRequest.model_json_schema()},
+        {'name':'generate_leads','description':'Create a user-scoped lead request and advance the bounded company selection. Research uses existing approved sources and budgets.','inputSchema':LeadRequest.model_json_schema()},
         {'name':'advance_leads','description':'Advance an existing owned request by one bounded batch.','inputSchema':ID_SCHEMA},
         {'name':'lead_status','description':'Get owned request status, limitations and stage errors.','inputSchema':ID_SCHEMA},
         {'name':'reviewed_contacts','description':'Read the currently reviewed contacts and company fallbacks for an owned request. No inferred email is treated as observed.','inputSchema':ID_SCHEMA},
@@ -60,7 +60,7 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
         return JSONResponse({'jsonrpc':'2.0','id':ident,'result':result})
     @app.post('/mcp')
     async def mcp(request:Request,u=Depends(authenticate)):
-        if 'owner' not in u['roles']:raise HTTPException(403,'Forbidden')
+        if not set(u['roles'])&{'owner','lead_user'}:raise HTTPException(403,'Forbidden')
         origin=request.headers.get('origin')
         if origin is not None and origin!=ORIGIN:raise HTTPException(403,'Invalid origin')
         if request.headers.get('content-type','').split(';')[0]!='application/json':raise HTTPException(415,'JSON required')
