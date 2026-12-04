@@ -345,12 +345,30 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         from fastapi.responses import Response
         data=contacts(ident,u)
         return Response(render_csv(data['items']),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename="komodoworks-leads.csv"'})
+    def spreadsheet_response(ident,u):
+        from .spreadsheet_export import render_xlsx,MIME
+        from .store import now
+        from fastapi.responses import Response
+        state=request_status(ident,u)
+        data=contacts(ident,u)
+        try:
+            body=render_xlsx(data['items'],{'request_id':ident,'state':state['state'],
+                'research_state':state.get('research',{}).get('state','unknown'),
+                'target':state['target'],'generated_at':now()})
+        except ValueError:raise HTTPException(422,'Reviewed spreadsheet exceeds format limits') from None
+        return Response(body,media_type=MIME,headers={'Content-Disposition':'attachment; filename="komodoworks-leads.xlsx"'})
+    @app.get('/v1/lead-requests/{ident}/spreadsheet')
+    def export_spreadsheet(ident:str,u=Depends(lead_access)):
+        return spreadsheet_response(ident,u)
     if os.environ.get('KW_MCP_ENABLED')=='1':
         from .mcp_transport import attach
         def mcp_auth(request:Request,auth:HTTPAuthorizationCredentials|None=Depends(bearer)):
             u=sessions.mcp_user(request) if komova_config else user(request,auth)
             if not set(u['roles'])&({'owner','lead_user'} if komova_config else {'owner'}):raise HTTPException(403,'Forbidden')
             return u
+        @app.get('/mcp/lead-requests/{ident}/spreadsheet')
+        def mcp_spreadsheet(ident:str,u=Depends(mcp_auth)):
+            return spreadsheet_response(ident,u)
         attach(app,mcp_auth,create=create_request,advance=request_advance,status=request_status,list_requests=list_requests,
                contacts=contacts,research=research,cancel=research_cancel,titles=title_options)
     static=Path(__file__).parent/'static';app.mount('/assets',StaticFiles(directory=static),name='assets')

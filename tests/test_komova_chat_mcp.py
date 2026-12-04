@@ -45,6 +45,14 @@ def test_delegated_chat_mcp_scope_and_isolation(prod_store, seeded, monkeypatch)
             ids=dict(c.execute(select(demand.requests.c.actor,demand.requests.c.id)).all())
         ar=ids['komova:admin-a'];br=ids['komova:member-b']
         assert ar!=br
+        workbook_path='/mcp/lead-requests/'+br+'/spreadsheet'
+        assert client.get(workbook_path,headers={'Authorization':'Bearer '+admin}).status_code==404
+        assert client.get(workbook_path).status_code==401
+        workbook=client.get(workbook_path,headers={'Authorization':'Bearer '+member})
+        assert workbook.status_code==200
+        assert workbook.headers['content-type'].startswith('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        assert workbook.content.startswith(b'PK')
+        assert client.get('/v1/lead-requests/'+br+'/spreadsheet',headers={'Authorization':'Bearer '+member}).status_code==401
         def listed(credential,arguments=None):
             r=invoke(credential,'list_lead_requests',arguments or {})['result']
             assert not r['isError']
