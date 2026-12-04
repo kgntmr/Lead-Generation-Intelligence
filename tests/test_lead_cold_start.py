@@ -9,8 +9,8 @@ from lead_engine import demand,contact_queue,wake
 from lead_engine.ingestion import import_cro
 from lead_engine.live_cro import Approval,DATASETS,environment_approvals
 
-def test_empty_request_recovery_after_registry_import(prod_store,app,auth,tmp_path,monkeypatch):
-    client=TestClient(app)
+@pytest.mark.parametrize('legacy_wake',[False,True])
+def test_empty_request_recovery_after_registry_import(prod_store,auth,tmp_path,monkeypatch,legacy_wake):
     h={'Authorization':'Bearer '+auth['token']()}
     calls=[]
     monkeypatch.setattr(wake,'configured',lambda:True)
@@ -34,6 +34,13 @@ def test_empty_request_recovery_after_registry_import(prod_store,app,auth,tmp_pa
     with prod_store.engine.connect() as c:
         assert c.execute(select(func.count()).select_from(contact_queue.wakes)).scalar_one()==0
 
+    if legacy_wake:
+        # Simulate the old API having already woken an empty request. A later
+        # registry seed must not strand this request behind its stale wake.
+        contact_queue.request_wake(prod_store,'synthetic-operator',rid)
+        assert contact_queue.enqueue(prod_store,rid)==0
+        assert client.get(base,headers=h).json()['research']['state']=='blocked_no_companies'
+
     # Import from a synthetic approved registry-format snapshot; only
     # provisional status is warranted until actual size/turnover evidence.
     registry=tmp_path/'companies.csv'
@@ -47,6 +54,8 @@ def test_empty_request_recovery_after_registry_import(prod_store,app,auth,tmp_pa
     assert resumed['selected_companies']==1
     assert not resumed['qualified']
     assert [r['company'] for r in resumed['provisional']]==['Alpha Foods Ltd']
+    assert calls==[(rid,)]
+    client.post(base+'/advance',headers=h)
     assert calls==[(rid,)]
     assert client.post('/v1/lead-requests',json=body,headers=h).json()['id']==rid
     with prod_store.engine.connect() as c:
@@ -65,6 +74,26 @@ def test_meaningful_company_keywords_not_removed(prod_store,tmp_path):
         assert result['selected_companies']==expected
         assert not result['selection_retry_available']
         if not expected:assert result['selection_outcome']=='no_matching_companies'
+
+def test_live_mode_reports_receipts_not_configuration(prod_store,app,auth,monkeypatch,tmp_path):
+    p=tmp_path/'companies.csv'
+    p.write_text('company_num,company_name,company_status,nace_v2_code\n1,Alpha Foods Ltd,Normal,10.51\n')
+    import_cro(prod_store,p)
+    client=TestClient(app)
+    h={'Authorization':'Bearer '+auth['token']()}
+    rid=client.post('/v1/lead-requests',json={'request_key':'live-mode-test'},headers=h).json()['id']
+    base='/v1/lead-requests/'+rid
+    demand.step(prod_store,'synthetic-operator',rid)
+    before=client.get(base,headers=h).json()
+    assert before['selection_mode']==before['mode']=='existing_graph_only'
+    assert before['live_discovery'] is False
+    monkeypatch.setattr(contact_queue,'state',lambda *_:{'state':'source_review_required','live_discovery':False,'publisher_discovery':{'live_queries_completed':1}})
+    searched=client.get(base,headers=h).json()
+    assert searched['live_discovery'] and searched['mode']=='existing_graph_with_live_publisher_search'
+    assert searched['selection_mode']=='existing_graph_only'
+    monkeypatch.setattr(contact_queue,'state',lambda *_:{'state':'completed','live_discovery':True})
+    collected=client.get(base,headers=h).json()
+    assert collected['live_discovery'] and collected['mode']=='existing_graph_with_live_collection'
 
 def test_cro_company_seed_independent_approval(monkeypatch):
     def manifest(name):
