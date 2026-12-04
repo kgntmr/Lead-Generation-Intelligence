@@ -22,6 +22,10 @@ def test_managed_roles_fail_closed(monkeypatch):
 
 
 def test_shared_requests_and_mcp_isolated(prod_store,seeded,monkeypatch):
+    # A worker wake requires an eligible company selection. The shared auth
+    # fixture supplies a description but no structured sector observation.
+    with prod_store.engine.begin() as c:
+        prod_store.claim(c,seeded['a'],'registry_observation',{'status':'Normal','sector_candidate':'manufacturing'},seeded['snap'],'synthetic registry',status='observed')
     monkeypatch.setenv('KW_MCP_ENABLED','1')
     monkeypatch.delenv('KW_RESEARCH_WAKE_SECRET',raising=False)
     profiles={'admin':{'id':'a','role':'admin'},'member':{'id':'b','role':'member'},
@@ -60,7 +64,9 @@ def test_shared_requests_and_mcp_isolated(prod_store,seeded,monkeypatch):
             assert member.get('/v1/lead-requests/'+ar+path).status_code==404
         for path in ('/advance','/export','/research','/research-cancel','/cancel','/resume'):
             assert member.post('/v1/lead-requests/'+ar+path,headers=hm,json={}).status_code==404
-        assert member.post('/v1/lead-requests/'+mr+'/advance',headers=hm,json={}).status_code==200
+        advanced=member.post('/v1/lead-requests/'+mr+'/advance',headers=hm,json={})
+        assert advanced.status_code==200 and advanced.json()['selected_companies']==1
+        assert dispatched==[]
         assert member.get('/v1/lead-requests/'+mr+'/contacts').status_code==200
         csv=member.post('/v1/lead-requests/'+mr+'/export',headers=hm,json={})
         assert csv.status_code==200 and csv.headers['content-type'].startswith('text/csv')
