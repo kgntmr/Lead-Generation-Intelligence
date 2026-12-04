@@ -225,7 +225,7 @@ def step(store,actor,ident):
             c.execute(results.insert().values(request_id=ident,entity_id=row['id'],status_at_discovery=kind));counts[kind]+=1
         done=counts['qualified']>=body.count or scanned>=MAX_SCANNED or len(rows)<BATCH
         c.execute(update(requests).where(requests.c.id==ident).values(state='completed' if done else 'running',cursor=cursor,scanned=scanned,updated_at=now()))
-        return retry_empty
+        return True
 
 def change(store,actor,ident,action):
     with store.engine.begin() as c:
