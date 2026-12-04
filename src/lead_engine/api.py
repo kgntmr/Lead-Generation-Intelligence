@@ -304,10 +304,10 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     @app.post('/v1/lead-requests/{ident}/advance')
     def request_advance(ident:str,u=Depends(demand_role)):
         try:
-            recovered=demand.step(store,u['sub'],ident)
+            advanced=demand.step(store,u['sub'],ident)
             r=research_state(ident,u['sub'])
             research_state_now=r['research']['state']
-            should_wake=research_state_now=='not_requested' or (recovered and research_state_now=='blocked_no_approved_sources')
+            should_wake=research_state_now=='not_requested' or (advanced and research_state_now=='blocked_no_approved_sources')
             if r['state']=='completed' and r['selected_companies'] and set(u['roles'])&{'owner','lead_user'} and configured() and should_wake:
                 try:r['research']=start_research(ident,u['sub'])
                 except HTTPException as exc:
