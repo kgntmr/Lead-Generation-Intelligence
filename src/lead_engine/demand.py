@@ -108,6 +108,18 @@ def submit(store,actor,body):
         c.execute(requests.insert().values(id=ident,actor=actor,request_json=value,state='queued',cursor='',scanned=0,created_at=now(),updated_at=now()))
     return ident
 
+def selection_query(body):
+    """Structured sector/country filters already express generic market briefs.
+
+    Keep all other lexical terms (including company names) unchanged. Never
+    broaden a query which names a sector outside its structured selection.
+    """
+    q=tokens(body.query)
+    scope={'company','companies','business','businesses','in','ireland','irish','republic','of','the'}
+    if q <= (scope | set(body.sectors)):
+        return set()
+    return q
+
 def candidate(store,c,row,body):
     ident=row['id']
     if store.blocked(c,ident):return None
@@ -128,7 +140,7 @@ def candidate(store,c,row,body):
         elif current(r) and isinstance(v,str):terms.append(v[:2000])
     explicit_unknown=bool(ident in body.account_ids and body.include_provisional and unknown_activity and not sectors and not other_modern_activity)
     if not sectors.intersection(body.sectors) and not explicit_unknown:return None
-    q=tokens(body.query)
+    q=selection_query(body)
     if q and not q.issubset(tokens(' '.join(terms)+' '+' '.join(sectors))):return None
     a=assessment_for(store,c,ident)
     if a['status'] in {'ineligible','suppressed'}:return None
@@ -172,10 +184,23 @@ def fallback(store,c,ident):
     order={'department_phone':0,'department_email':1,'switchboard':2,'general_email':3,'contact_page':4}
     return sorted(opts,key=lambda x:(order[x['kind']],x['evidence_id']))[:5]
 
+def scan_query(c,actor,ident,body,cursor):
+    q=select(entities).where(entities.c.kind.in_(ACCOUNT_KINDS),entities.c.id>cursor,
+        ~entities.c.id.in_(select(suppressions.c.entity_id)))
+    if body.account_ids:q=q.where(entities.c.id.in_(body.account_ids))
+    if body.only_new:
+        previous=select(results.c.entity_id).join(requests,requests.c.id==results.c.request_id).where(requests.c.actor==actor,requests.c.id!=ident)
+        q=q.where(~entities.c.id.in_(previous))
+    return q
+
 def step(store,actor,ident):
     with store.engine.begin() as c:
         lock(c,actor);r=find_request(c,actor,ident)
-        if r['state'] not in {'queued','running'}:return
+        # A cold graph may have been populated since an earlier zero-scan
+        # completion. Resume the same owned ID, preserving its parameters and
+        # existing idempotency key. Never replay a completed non-empty scan.
+        retry_empty=r['state']=='completed' and r['scanned']==0 and not r['cursor']
+        if r['state'] not in {'queued','running'} and not retry_empty:return
         body=LeadRequest.model_validate_json(r['request_json'])
         # Refresh prior results at each checkpoint. Keep no stale qualified count.
         kept=c.execute(select(results.c.entity_id,results.c.status_at_discovery).where(results.c.request_id==ident)).all()
@@ -187,12 +212,9 @@ def step(store,actor,ident):
             kind='qualified' if fresh['qualification']['status']=='qualified' else 'provisional'
             counts[kind]+=1
             c.execute(results.update().where(results.c.request_id==ident,results.c.entity_id==eid).values(status_at_discovery=kind))
-        q=select(entities).where(entities.c.kind.in_(ACCOUNT_KINDS),entities.c.id>r['cursor'],~entities.c.id.in_(select(suppressions.c.entity_id)))
-        if body.account_ids:q=q.where(entities.c.id.in_(body.account_ids))
-        if body.only_new:
-            previous=select(results.c.entity_id).join(requests,requests.c.id==results.c.request_id).where(requests.c.actor==actor,requests.c.id!=ident)
-            q=q.where(~entities.c.id.in_(previous))
+        q=scan_query(c,actor,ident,body,r['cursor'])
         rows=list(c.execute(q.order_by(entities.c.id).limit(BATCH)).mappings())
+        if retry_empty and not rows:return
         scanned=r['scanned'];cursor=r['cursor']
         for row in rows:
             if counts['qualified']>=body.count or scanned>=MAX_SCANNED:break
@@ -203,6 +225,7 @@ def step(store,actor,ident):
             c.execute(results.insert().values(request_id=ident,entity_id=row['id'],status_at_discovery=kind));counts[kind]+=1
         done=counts['qualified']>=body.count or scanned>=MAX_SCANNED or len(rows)<BATCH
         c.execute(update(requests).where(requests.c.id==ident).values(state='completed' if done else 'running',cursor=cursor,scanned=scanned,updated_at=now()))
+        return True
 
 def change(store,actor,ident,action):
     with store.engine.begin() as c:
@@ -224,4 +247,16 @@ def status(store,actor,ident):
             item['linkedin_status']='unavailable'
             item['requested_titles']=body.title_ids
             out['qualified' if item['qualification']['status']=='qualified' else 'provisional'].append(item)
-        return {'id':ident,'state':r['state'],'scanned':r['scanned'],'target':body.count,'qualified':out['qualified'][:body.count],'provisional':out['provisional'][:body.count],'mode':'existing_graph_only','live_discovery':False,'paid_requests':0,'requested_title_ids':body.title_ids,'custom_titles':body.custom_titles,'match_mode':body.match_mode}
+        selected=len(out['qualified'])+len(out['provisional'])
+        retry_available=False
+        outcome=r['state']
+        if r['state']=='completed':
+            if not selected:
+                graph_available=c.execute(select(entities.c.id).where(entities.c.kind.in_(ACCOUNT_KINDS),
+                    ~entities.c.id.in_(select(suppressions.c.entity_id))).limit(1)).first() is not None
+                outcome='no_matching_companies' if graph_available else 'company_seed_required'
+                if r['scanned']==0 and not r['cursor']:
+                    retry_available=c.execute(scan_query(c,actor,ident,body,'').limit(1)).first() is not None
+            else:
+                outcome='target_met' if len(out['qualified'])>=body.count else 'qualification_shortfall'
+        return {'id':ident,'state':r['state'],'scanned':r['scanned'],'target':body.count,'qualified':out['qualified'][:body.count],'provisional':out['provisional'][:body.count],'mode':'existing_graph_only','live_discovery':False,'paid_requests':0,'requested_title_ids':body.title_ids,'custom_titles':body.custom_titles,'match_mode':body.match_mode,'selection_outcome':outcome,'selected_companies':selected,'selection_retry_available':retry_available}

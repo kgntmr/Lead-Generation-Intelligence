@@ -35,6 +35,28 @@ python deploy/provision_roles.py
 ```
 Expected revision: 0011_remediation. Provision requires KW_API_DB_PASSWORD and KW_WORKER_DB_PASSWORD. For the contact stage, inject KW_CONTACT_READER_DB_PASSWORD, KW_CONTACT_WORKER_DB_PASSWORD, KW_CONTACT_REVIEWER_DB_PASSWORD and KW_CONTACT_VERIFIER_DB_PASSWORD as appropriate; missing optional credentials do not silently create logins. Existing runtime logins cause the bootstrap to fail rather than rotate secrets; apply a separately reviewed roles.sql/grant reconciliation and credential rotation procedure. Confirm restricted memberships, RLS, no table ownership/administrator privileges. Never put migration credentials in runtime services.
 
+## 3a. Populate the company graph (separate finite owner task)
+
+Migrations and role provisioning do **not** populate the registry. A healthy API and worker can therefore return a zero-scan completed selection. Check the owned request status: `selection_outcome=company_seed_required` means no unsuppressed company accounts are visible to the selection role. Do not retry the worker or manufacture another request.
+
+Run the following using the **same approved release image** as the API/worker, only on the private owner maintenance task, not as the API or contact worker startup command. Use the existing reviewed `KW_CRO_COMPANIES_APPROVAL` manifest; independently confirm its current expiry, exact dataset, URL and licence. Never log the manifest, credentials or raw records.
+
+```bash
+set -euo pipefail
+umask 077
+test -n "${KW_MIGRATION_DATABASE_URL:?}"
+test -n "${KW_CRO_COMPANIES_APPROVAL:?}"
+private_root=$(mktemp -d)
+trap 'rm -rf "$private_root"' EXIT
+KW_DATABASE_URL="$KW_MIGRATION_DATABASE_URL" python -m lead_engine.live_cro --from-env --dataset companies --private-root "$private_root" --live
+```
+
+Check the actual receipt and positive `unique_candidates` count. Registry import is content-hash idempotent and only creates provisional candidates; turnover, headcount, role, email and delivery evidence still need independent validation. Run filings independently if the separate approval is valid (`--dataset filings_2024`); the filing index is not financial figures. Do not rerun role provisioning on an initialized database. If the bulk endpoint responds with a redirect, changed catalogue or other rejected response, stop: do not weaken the pinned-host and approval rules. An owner may instead import a separately acquired, licence-reviewed, hash-verified private CRO snapshot through the existing `kw-leads import-cro` command, recording the acquisition receipt separately.
+
+Recover the exact existing request with `list_lead_requests`, inspect `lead_status`, and call `advance_leads` on the same ID when `selection_retry_available=true`. No new request or change of search parameters is needed. A completed scan with no eligible match must be reported separately from an unseeded graph. A nonzero provisional selection is not a qualified lead count.
+
+After company selection, the approved-source worker may still be blocked. For publisher search, set an independently reviewed free-credit approval (`KW_PUBLISHER_SEARCH_APPROVAL`) and matching provider credential (`KW_BRAVE_SEARCH_API_KEY` or `KW_PARALLEL_API_KEY`) on the private contact worker only. Confirm provider hard cap, expiry, daily/monthly/request limits and terms. A publisher candidate is not source permission. Activate actual reviewed per-company sources through the existing `lead_engine.publisher_discovery` / `lead_engine.contact_queue` owner commands; never let a chat agent approve a source or automatically promote search results. Re-wake the same request after approval. Keep the API and worker pinned to the same approved commit. Verify real nonzero collection receipts and reviewed contacts; an empty XLSX or green health check is not acceptance.
+
 ## 4. API service configuration
 Set Railway secrets/variables privately:
 - KW_DATABASE_URL: restricted kw_api_login PostgreSQL DSN, private host.

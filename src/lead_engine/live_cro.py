@@ -127,16 +127,30 @@ def acquire(store, approval, root, *, enabled=False, downloader=download):
     importer = import_cro if approval.dataset=='companies' else import_filings
     return {'receipt':receipt,'import':importer(store,final)}
 
+def environment_approvals(dataset=None):
+    """Load exact owner-approved manifests; company seed is independent of filings."""
+    selected=(dataset,) if dataset else tuple(DATASETS)
+    result=[]
+    for name in selected:
+        if name not in DATASETS:raise ValueError('Unknown CRO dataset')
+        approval=Approval(**json.loads(os.environ['KW_CRO_'+name.split('_')[0].upper()+'_APPROVAL']))
+        if approval.dataset!=name:raise PermissionError('CRO environment approval dataset mismatch')
+        approval.validate()
+        result.append(approval)
+    return result
+
 def main():
     parser=argparse.ArgumentParser()
     selection=parser.add_mutually_exclusive_group(required=True)
     selection.add_argument('--approval',type=Path)
     selection.add_argument('--from-env',action='store_true')
+    parser.add_argument('--dataset',choices=tuple(DATASETS),help='Select one approved dataset from the environment')
     parser.add_argument('--private-root',required=True,type=Path)
     parser.add_argument('--live',action='store_true')
     args=parser.parse_args()
     if not args.live:raise PermissionError('Explicit live source activation required')
-    approvals=[Approval(**json.loads(os.environ[k])) for k in ('KW_CRO_COMPANIES_APPROVAL','KW_CRO_FILINGS_APPROVAL')] if args.from_env else [Approval(**json.loads(args.approval.read_text()))]
+    if args.dataset and not args.from_env:parser.error('--dataset requires --from-env')
+    approvals=environment_approvals(args.dataset) if args.from_env else [Approval(**json.loads(args.approval.read_text()))]
     for a in approvals:a.validate()
     store=Store(create_schema=False)
     for a in approvals:print(json.dumps(acquire(store,a,args.private_root,enabled=True)))
