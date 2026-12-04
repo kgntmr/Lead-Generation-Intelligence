@@ -88,10 +88,10 @@ $('export-contacts').onclick=()=>run(async()=>{
  if(!activeLead)throw Error('Select a lead request');
  const g=generation;
  const h=sessionMode?{'X-CSRF-Token':csrf}:{Authorization:'Bearer '+token};
- const r=await fetch('/v1/lead-requests/'+encodeURIComponent(activeLead)+'/export',{method:'POST',headers:h,cache:'no-store'});
+ const r=await fetch('/v1/lead-requests/'+encodeURIComponent(activeLead)+'/spreadsheet',{method:'GET',headers:h,cache:'no-store'});
  if(!r.ok||g!==generation)throw Error('Export unavailable');
  const blob=await r.blob();if(g!==generation)throw Error('Session changed');
- const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='komodoworks-leads.csv';a.click();URL.revokeObjectURL(url);
+ const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='komodoworks-leads.xlsx';a.click();URL.revokeObjectURL(url);
 });
 
 $('run-research').onclick=()=>run(async()=>{if(!activeLead)throw Error('Select a lead request');renderResearch(await api('lead-requests/'+encodeURIComponent(activeLead)+'/research',{}));});
