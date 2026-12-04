@@ -164,12 +164,24 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     from .wake import configured,dispatch
     def research_state(ident,actor):
         result=demand.status(store,actor,ident)
-        result['research']=contact_queue.state(store,ident)
+        research=contact_queue.state(store,ident)
+        # A completed scan is not a completed lead request. No selected
+        # companies means there is no permitted per-company research scope.
+        if (result['state']=='completed' and not result['selected_companies']
+                and research['state'] in {'not_requested','blocked_no_approved_sources'}):
+            research={**research,'state':'blocked_no_companies',
+                'blocker':result['selection_outcome'],
+                'selection_retry_available':result['selection_retry_available']}
+        result['research']=research
         return result
     def start_research(ident,actor):
-        with store.engine.connect() as c:
-            try:demand.find_request(c,actor,ident)
-            except KeyError:raise HTTPException(404,'Request unavailable') from None
+        try:selection=research_state(ident,actor)
+        except KeyError:raise HTTPException(404,'Request unavailable') from None
+        if selection['state']!='completed':raise HTTPException(409,'Finish company selection first')
+        if not selection['selected_companies']:
+            return {**selection['research'],'state':'blocked_no_companies',
+                'blocker':selection['selection_outcome'],
+                'selection_retry_available':selection['selection_retry_available']}
         if not configured():raise HTTPException(503,'Research worker is not configured')
         try:contact_queue.request_wake(store,actor,ident)
         except KeyError:raise HTTPException(404,'Request unavailable') from None
@@ -182,10 +194,8 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         return start_research(ident,u['sub'])
     @app.get('/v1/lead-requests/{ident}/research')
     def research_status(ident:str,u=Depends(lead_access)):
-        with store.engine.connect() as c:
-            try:demand.find_request(c,u['sub'],ident)
-            except KeyError:raise HTTPException(404,'Request unavailable') from None
-        return contact_queue.state(store,ident)
+        try:return research_state(ident,u['sub'])['research']
+        except KeyError:raise HTTPException(404,'Request unavailable') from None
     @app.post('/v1/lead-requests/{ident}/research-cancel')
     def research_cancel(ident:str,u=Depends(lead_access)):
         with store.engine.connect() as c:
@@ -287,9 +297,10 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         try:
             demand.step(store,u['sub'],ident)
             r=research_state(ident,u['sub'])
-            if r['state']=='completed' and set(u['roles'])&{'owner','lead_user'} and configured() and r['research']['state']=='not_requested':
+            if r['state']=='completed' and r['selected_companies'] and set(u['roles'])&{'owner','lead_user'} and configured() and r['research']['state']=='not_requested':
                 try:r['research']=start_research(ident,u['sub'])
-                except HTTPException:r['research']=contact_queue.state(store,ident)
+                except HTTPException as exc:
+                    r['research']={**contact_queue.state(store,ident),'wake_error':'worker_dispatch_unavailable' if exc.status_code==503 else 'worker_request_rejected'}
             return r
         except KeyError:raise HTTPException(404,'Request unavailable')
     def request_change(ident:str,action:Literal['cancel','resume'],u):
