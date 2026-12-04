@@ -201,7 +201,7 @@ def test_mcp_auth_and_shared_request_services(prod_store,seeded,auth,monkeypatch
         assert call('tools/list',role='researcher').status_code==403
         assert call('tools/list',origin='https://unrelated.example.org').status_code==403
         assert call('initialize',{'protocolVersion':'2025-11-25'}).json()['result']['protocolVersion']=='2025-11-25'
-        assert len(call('tools/list').json()['result']['tools'])==7
+        assert {t['name'] for t in call('tools/list').json()['result']['tools']}=={'list_lead_requests','generate_leads','advance_leads','lead_status','reviewed_contacts','start_research','cancel_research','list_titles'}
         r=call('tools/call',{'name':'generate_leads','arguments':{'request_key':'mcp-test-001','count':1}})
         assert not r.json()['result']['isError']
         data=json.loads(r.json()['result']['content'][0]['text']);ident=data['id']
