@@ -14,13 +14,14 @@ from .demand import LeadRequest
 VERSIONS=('2025-03-26','2025-06-18','2025-11-25')
 ORIGIN='https://leads.komodoworks.com'
 ID_SCHEMA={'type':'object','properties':{'request_id':{'type':'string','pattern':'^lead_request:[a-f0-9]{32}$'}},'required':['request_id'],'additionalProperties':False}
+CONTACT_SCHEMA={**ID_SCHEMA,'properties':{**ID_SCHEMA['properties'],'offset':{'type':'integer','minimum':0,'maximum':600},'limit':{'type':'integer','minimum':1,'maximum':5}}}
 
 def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,titles):
     tools=[
-        {'name':'generate_leads','description':'Create a user-scoped lead request and advance the bounded company selection. Research uses existing approved sources and budgets.','inputSchema':LeadRequest.model_json_schema()},
+        {'name':'generate_leads','description':'Create a user-scoped lead request and advance company selection. Supply a unique request_key (8-80 letters/digits/_/-), count (1-100), optional query, sectors (manufacturing, wholesale, distribution) and curated title_ids from list_titles. Free approved sources only.','inputSchema':LeadRequest.model_json_schema()},
         {'name':'advance_leads','description':'Advance an existing owned request by one bounded batch.','inputSchema':ID_SCHEMA},
         {'name':'lead_status','description':'Get owned request status, limitations and stage errors.','inputSchema':ID_SCHEMA},
-        {'name':'reviewed_contacts','description':'Read the currently reviewed contacts and company fallbacks for an owned request. No inferred email is treated as observed.','inputSchema':ID_SCHEMA},
+        {'name':'reviewed_contacts','description':'Read reviewed contacts and company fallbacks for an owned request. For chat/CRM use offset=0, limit=1-5, then follow next_offset until null. Distinguish company fallbacks from personal contacts. No inferred email is treated as observed.','inputSchema':CONTACT_SCHEMA},
         {'name':'start_research','description':'Request a finite approved-source worker wake.','inputSchema':ID_SCHEMA},
         {'name':'cancel_research','description':'Cancel the owned research request.','inputSchema':ID_SCHEMA},
         {'name':'list_titles','description':'List available curated title concepts.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}},
@@ -47,9 +48,17 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
                     data=titles(u)
                 else:
                     if name not in {'advance_leads','lead_status','reviewed_contacts','start_research','cancel_research'}:return rpc_error(ident,-32602,'Unknown tool')
-                    if set(args)!={'request_id'} or not isinstance(args['request_id'],str) or not re.fullmatch(r'lead_request:[a-f0-9]{32}',args['request_id']):return rpc_error(ident,-32602,'Invalid request ID')
+                    allowed={'request_id','offset','limit'} if name=='reviewed_contacts' else {'request_id'}
+                    if 'request_id' not in args or set(args)-allowed or not isinstance(args['request_id'],str) or not re.fullmatch(r'lead_request:[a-f0-9]{32}',args['request_id']):return rpc_error(ident,-32602,'Invalid request ID')
+                    paged=name=='reviewed_contacts' and ('offset' in args or 'limit' in args)
+                    if paged:
+                        offset=args.get('offset',0);limit=args.get('limit',3)
+                        if type(offset) is not int or not 0<=offset<=600 or type(limit) is not int or not 1<=limit<=5:return rpc_error(ident,-32602,'Invalid contact page')
                     fn={'advance_leads':advance,'lead_status':status,'reviewed_contacts':contacts,'start_research':research,'cancel_research':cancel}[name]
                     data=fn(args['request_id'],u)
+                    if paged:
+                        rows=data['items'];page=rows[offset:offset+limit]
+                        data={**data,'items':page,'offset':offset,'total':len(rows),'next_offset':offset+len(page) if offset+len(page)<len(rows) else None}
                 result={'content':[{'type':'text','text':json.dumps(data,ensure_ascii=False,default=str)}],'isError':False}
             except ValidationError:return rpc_error(ident,-32602,'Invalid lead request')
             except HTTPException as exc:

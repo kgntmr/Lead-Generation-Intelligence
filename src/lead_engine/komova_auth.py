@@ -3,7 +3,7 @@
 Fixed TLS upstream, owner allowlist, server-side short-lived token, live /auth/me
 on every request. This is delegated login, not a cross-domain SSO cookie.
 """
-import os,secrets,time,threading,json,hashlib
+import os,secrets,time,threading,json,hashlib,re
 from dataclasses import dataclass
 import httpx
 from fastapi import HTTPException,Request
@@ -108,9 +108,23 @@ class Sessions:
             self.sessions[sid]['mcp_digest']=hashlib.sha256(token.encode()).hexdigest()
             lifetime=max(0,int(self.sessions[sid]['expires']-time.monotonic()))
         return {'token':token,'expires_in':lifetime,'scope':'owner_mcp' if 'owner' in u['roles'] else 'lead_user_mcp'}
+    def delegated_mcp_user(self,token):
+        # This grant is scoped to the MCP endpoint. Only Komova verifies
+        # its signature, expiry, current account role and password epoch.
+        if os.environ.get('KW_KOMOVA_CHAT_MCP_ENABLED')!='1' or not re.fullmatch(r'kli1_[A-Za-z0-9_-]{1,2048}',token):
+            raise HTTPException(401,'Delegated MCP credential unavailable')
+        try:
+            r=self.client.get(UPSTREAM+'/auth/lead-mcp/me',headers={'Authorization':'Bearer '+token,'Accept':'application/json'})
+            if r.status_code!=200 or len(r.content)>32000:raise ValueError()
+            d=r.json();sub=d.get('id');role=self.config.access(sub,d.get('role'))
+            if d.get('audience')!='lead-intelligence-mcp' or d.get('mustChangePassword') is not False or not role:raise ValueError()
+            return {'sub':'komova:'+sub,'roles':[role]}
+        except Exception:raise HTTPException(401,'Delegated MCP account unavailable or not authorised') from None
     def mcp_user(self,request):
         header=request.headers.get('authorization','')
         if not header:return self.user(request)
+        if header.startswith('Bearer kli1_'):
+            return self.delegated_mcp_user(header[7:])
         if not header.startswith('Bearer ') or len(header)>120:raise HTTPException(401,'Invalid MCP credential')
         digest=hashlib.sha256(header[7:].encode()).hexdigest()
         with self.lock:
