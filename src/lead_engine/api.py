@@ -173,15 +173,24 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
                 'blocker':result['selection_outcome'],
                 'selection_retry_available':result['selection_retry_available']}
         result['research']=research
+        # The selector itself is always graph-based; the overall request can
+        # subsequently execute live approved-source discovery. Report receipts,
+        # not a configured flag, as evidence of actual external activity.
+        result['selection_mode']=result['mode']
+        live_collection=research.get('live_discovery') is True
+        live_search=research.get('publisher_discovery',{}).get('live_queries_completed',0)>0
+        result['live_discovery']=live_collection or live_search
+        if live_collection:result['mode']='existing_graph_with_live_collection'
+        elif live_search:result['mode']='existing_graph_with_live_publisher_search'
         return result
     def start_research(ident,actor):
         try:selection=research_state(ident,actor)
         except KeyError:raise HTTPException(404,'Request unavailable') from None
         if selection['state']!='completed':raise HTTPException(409,'Finish company selection first')
         if not selection['selected_companies']:
-            return {**selection['research'],'state':'blocked_no_companies',
-                'blocker':selection['selection_outcome'],
-                'selection_retry_available':selection['selection_retry_available']}
+            if selection['research']['state']!='blocked_no_companies':
+                raise HTTPException(409,'No selected company scope for research')
+            return selection['research']
         if not configured():raise HTTPException(503,'Research worker is not configured')
         try:contact_queue.request_wake(store,actor,ident)
         except KeyError:raise HTTPException(404,'Request unavailable') from None
@@ -295,9 +304,11 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     @app.post('/v1/lead-requests/{ident}/advance')
     def request_advance(ident:str,u=Depends(demand_role)):
         try:
-            demand.step(store,u['sub'],ident)
+            recovered=demand.step(store,u['sub'],ident)
             r=research_state(ident,u['sub'])
-            if r['state']=='completed' and r['selected_companies'] and set(u['roles'])&{'owner','lead_user'} and configured() and r['research']['state']=='not_requested':
+            research_state_now=r['research']['state']
+            should_wake=research_state_now=='not_requested' or (recovered and research_state_now=='blocked_no_approved_sources')
+            if r['state']=='completed' and r['selected_companies'] and set(u['roles'])&{'owner','lead_user'} and configured() and should_wake:
                 try:r['research']=start_research(ident,u['sub'])
                 except HTTPException as exc:
                     r['research']={**contact_queue.state(store,ident),'wake_error':'worker_dispatch_unavailable' if exc.status_code==503 else 'worker_request_rejected'}
