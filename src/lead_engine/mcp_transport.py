@@ -16,8 +16,9 @@ ORIGIN='https://leads.komodoworks.com'
 ID_SCHEMA={'type':'object','properties':{'request_id':{'type':'string','pattern':'^lead_request:[a-f0-9]{32}$'}},'required':['request_id'],'additionalProperties':False}
 CONTACT_SCHEMA={**ID_SCHEMA,'properties':{**ID_SCHEMA['properties'],'offset':{'type':'integer','minimum':0,'maximum':600},'limit':{'type':'integer','minimum':1,'maximum':5}}}
 
-def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,titles):
+def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,titles,list_requests):
     tools=[
+        {'name':'list_lead_requests','description':'Recover your own recent lead request IDs and selection parameters without creating or changing requests. Newest creation first; limit 1-10, default 5. Match the intended request before resuming; never guess an ID.','inputSchema':{'type':'object','properties':{'limit':{'type':'integer','minimum':1,'maximum':10}},'additionalProperties':False}},
         {'name':'generate_leads','description':'Create a user-scoped lead request and advance company selection. Supply a unique request_key (8-80 letters/digits/_/-), count (1-100), optional query, sectors (manufacturing, wholesale, distribution) and curated title_ids from list_titles. Free approved sources only.','inputSchema':LeadRequest.model_json_schema()},
         {'name':'advance_leads','description':'Advance an existing owned request by one bounded batch.','inputSchema':ID_SCHEMA},
         {'name':'lead_status','description':'Get owned request status, limitations and stage errors.','inputSchema':ID_SCHEMA},
@@ -43,6 +44,10 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
                 if name=='generate_leads':
                     body=LeadRequest.model_validate(args)
                     rid=create(body,u)['id'];data=advance(rid,u)
+                elif name=='list_lead_requests':
+                    limit=args.get('limit',5)
+                    if set(args)-{'limit'} or type(limit) is not int or not 1<=limit<=10:return rpc_error(ident,-32602,'Invalid request list limit')
+                    data=list_requests(limit,u)
                 elif name=='list_titles':
                     if args:return rpc_error(ident,-32602,'Unexpected arguments')
                     data=titles(u)

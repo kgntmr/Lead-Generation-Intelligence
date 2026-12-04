@@ -45,6 +45,19 @@ def test_delegated_chat_mcp_scope_and_isolation(prod_store, seeded, monkeypatch)
             ids=dict(c.execute(select(demand.requests.c.actor,demand.requests.c.id)).all())
         ar=ids['komova:admin-a'];br=ids['komova:member-b']
         assert ar!=br
+        def listed(credential,arguments=None):
+            r=invoke(credential,'list_lead_requests',arguments or {})['result']
+            assert not r['isError']
+            return json.loads(r['content'][0]['text'])
+        assert [x['request_id'] for x in listed(admin)['items']]==[ar]
+        assert [x['request_id'] for x in listed(member)['items']]==[br]
+        assert listed(restricted)['items']==[]
+        assert listed(member)['items'][0]['request_key']=='delegated-key-01'
+        assert invoke(member,'list_lead_requests',{'limit':True})['error']['code']==-32602
+        assert invoke(member,'list_lead_requests',{'limit':11})['error']['code']==-32602
+        assert invoke(member,'list_lead_requests',{'actor':'komova:admin-a'})['error']['code']==-32602
+        with prod_store.engine.connect() as c:
+            assert dict(c.execute(select(demand.requests.c.actor,demand.requests.c.id)).all())==ids
         assert invoke(member,'lead_status',{'request_id':ar})['result']['isError']
         assert invoke(restricted,'reviewed_contacts',{'request_id':br,'limit':1})['result']['isError']
         page=invoke(member,'reviewed_contacts',{'request_id':br,'offset':0,'limit':1})['result']
@@ -65,3 +78,20 @@ def test_delegated_chat_mcp_scope_and_isolation(prod_store, seeded, monkeypatch)
         monkeypatch.setenv('KW_KOMOVA_CHAT_MCP_ENABLED','0')
         assert rpc(restricted).status_code==401
         assert calls and set(calls)=={UPSTREAM+'/auth/lead-mcp/me'}
+
+def test_recent_request_recovery_order_and_bounds(prod_store):
+    from lead_engine import demand
+    from sqlalchemy import update
+    actor='synthetic-recovery'
+    ids=[]
+    for i in range(3):
+        rid=demand.submit(prod_store,actor,demand.LeadRequest(request_key='recovery-key-'+str(i)))
+        ids.append(rid)
+        with prod_store.engine.begin() as c:
+            c.execute(update(demand.requests).where(demand.requests.c.id==rid).values(created_at='2026-12-01T00:00:0'+str(i)+'Z'))
+    demand.submit(prod_store,'other-recovery',demand.LeadRequest(request_key='recovery-key-other'))
+    result=demand.recent_requests(prod_store,actor,2)
+    assert [r['request_id'] for r in result['items']]==ids[::-1][:2]
+    assert result['has_more'] is True
+    assert demand.recent_requests(prod_store,actor,10)['has_more'] is False
+    assert demand.recent_requests(prod_store,'no-such-actor')['items']==[]

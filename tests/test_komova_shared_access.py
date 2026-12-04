@@ -82,7 +82,7 @@ def test_shared_requests_and_mcp_isolated(prod_store,seeded,monkeypatch):
             # Use a client with no cookies: remote bearer access only.
             return denied.post('/mcp',headers={'Authorization':'Bearer '+minted['token']},
                 json={'jsonrpc':'2.0','id':1,'method':method,'params':params or {}})
-        assert len(rpc('tools/list').json()['result']['tools'])==7
+        assert len(rpc('tools/list').json()['result']['tools'])==8
         assert rpc('tools/call',{'name':'lead_status','arguments':{'request_id':ar}}).json()['result']['isError']
         assert not rpc('tools/call',{'name':'reviewed_contacts','arguments':{'request_id':mr}}).json()['result']['isError']
         # Role revocation and account deletion take effect on the next call.

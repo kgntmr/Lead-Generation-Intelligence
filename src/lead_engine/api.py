@@ -267,6 +267,9 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         return {'items':title_search(taxonomy_index,q) if taxonomy_index else [],'version':taxonomy_index['version'] if taxonomy_index else None}
     @app.get('/v1/titles')
     def title_options(u=Depends(read)):return {'items':list(CONCEPTS.values()),'taxonomy':'curated_seed'}
+    @app.get('/v1/lead-requests')
+    def list_requests(limit:int=Query(default=5,ge=1,le=10),u=Depends(demand_role)):
+        return demand.recent_requests(store,u['sub'],limit)
     @app.post('/v1/lead-requests',status_code=202)
     def create_request(body:demand.LeadRequest,u=Depends(demand_role)):
         if body.person_id:
@@ -348,7 +351,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             u=sessions.mcp_user(request) if komova_config else user(request,auth)
             if not set(u['roles'])&({'owner','lead_user'} if komova_config else {'owner'}):raise HTTPException(403,'Forbidden')
             return u
-        attach(app,mcp_auth,create=create_request,advance=request_advance,status=request_status,
+        attach(app,mcp_auth,create=create_request,advance=request_advance,status=request_status,list_requests=list_requests,
                contacts=contacts,research=research,cancel=research_cancel,titles=title_options)
     static=Path(__file__).parent/'static';app.mount('/assets',StaticFiles(directory=static),name='assets')
     @app.get('/')

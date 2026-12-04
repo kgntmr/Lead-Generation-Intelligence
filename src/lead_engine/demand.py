@@ -74,6 +74,21 @@ def find_request(c,actor,ident):
     if not row:raise KeyError('Request unavailable')
     return dict(row)
 
+def recent_requests(store,actor,limit=5):
+    """Bounded, read-only recovery of this actor's existing requests."""
+    if type(limit) is not int or not 1<=limit<=10:raise ValueError('Invalid request limit')
+    with store.engine.connect() as c:
+        rows=c.execute(select(requests).where(requests.c.actor==actor)
+            .order_by(requests.c.created_at.desc(),requests.c.id.desc()).limit(limit+1)).mappings().all()
+        items=[]
+        for r in rows[:limit]:
+            body=LeadRequest.model_validate_json(r['request_json'])
+            items.append({'request_id':r['id'],'state':r['state'],'created_at':r['created_at'],
+                'updated_at':r['updated_at'],'request_key':body.request_key,'query':body.query,
+                'count':body.count,'sectors':body.sectors,'title_ids':body.title_ids,
+                'custom_titles':body.custom_titles,'scanned':r['scanned']})
+        return {'items':items,'has_more':len(rows)>limit,'order':'newest_created_first'}
+
 def submit(store,actor,body):
     ident=key('lead_request',[actor,body.request_key])
     value=body.model_dump_json()
