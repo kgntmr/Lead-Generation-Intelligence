@@ -13,6 +13,7 @@ from .store import m, entities, claims, suppressions, key, now
 from .intelligence import ACCOUNT_KINDS, current, tokens
 from .qualification import assessment_for
 from .titles import CONCEPTS
+from .corpus import corpus_state
 
 SECTORS={'manufacturing','wholesale','distribution'}
 DEFAULT_TITLES=['finance.cfo','finance.director','finance.controller','exec.md']
@@ -156,7 +157,8 @@ def candidate(store,c,row,body):
             a={'status':'provisional','reasons':['requested employee interval not established']}
     if explicit_unknown and a['status']=='qualified':a={'status':'provisional','reasons':['registry activity unknown; independent sector review required']}
     if a['status']!='qualified' and not body.include_provisional:return None
-    return {'id':ident,'company':row['label'],'qualification':a,'sector_candidates':sorted(sectors),'evidence_ids':evidence_ids}
+    recognition=[{'list':v.get('list'),'year':v.get('year')} for v in (json.loads(x) for x in c.execute(select(claims.c.value_json).where(claims.c.subject_id==ident,claims.c.predicate=='recognition',claims.c.status.in_(['observed','accepted'])).limit(20)).scalars())]
+    return {'id':ident,'company':row['label'],'qualification':a,'sector_candidates':sorted(sectors),'evidence_ids':evidence_ids,'recognition':recognition}
 
 def fallback(store,c,ident):
     """Only accepted company-owned channels, never personal phones/emails."""
@@ -259,4 +261,4 @@ def status(store,actor,ident):
                     retry_available=c.execute(scan_query(c,actor,ident,body,'').limit(1)).first() is not None
             else:
                 outcome='target_met' if len(out['qualified'])>=body.count else 'qualification_shortfall'
-        return {'id':ident,'state':r['state'],'scanned':r['scanned'],'target':body.count,'qualified':out['qualified'][:body.count],'provisional':out['provisional'][:body.count],'mode':'existing_graph_only','live_discovery':False,'paid_requests':0,'requested_title_ids':body.title_ids,'custom_titles':body.custom_titles,'match_mode':body.match_mode,'selection_outcome':outcome,'selected_companies':selected,'selection_retry_available':retry_available}
+        return {'id':ident,'state':r['state'],'scanned':r['scanned'],'target':body.count,'qualified':out['qualified'][:body.count],'provisional':out['provisional'][:body.count],'mode':'existing_graph_only','live_discovery':False,'paid_requests':0,'requested_title_ids':body.title_ids,'custom_titles':body.custom_titles,'match_mode':body.match_mode,'selection_outcome':outcome,'selected_companies':selected,'selection_retry_available':retry_available,'corpus':corpus_state(c)}

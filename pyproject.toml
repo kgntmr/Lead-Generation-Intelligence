@@ -14,6 +14,7 @@ semantic = ["sentence-transformers>=3.3,<6"]
 [project.scripts]
 kw-leads = "lead_engine.cli:main"
 kw-worker = "lead_engine.worker:main"
+kw-cro-bootstrap = "lead_engine.live_cro:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 [tool.pytest.ini_options]
