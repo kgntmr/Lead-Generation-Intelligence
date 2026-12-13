@@ -153,3 +153,18 @@ def test_a7_verifier_cap_enforced_and_inferred_never_sent():
     assert status('a@example.ie',origin='published',verifier=v)['verified'] is True
     status('b@example.ie',origin='published',verifier=v)
     assert status('c@example.ie',origin='published',verifier=v)['mailbox_status']=='not_checked' and len(calls)==2
+
+def test_cli_recognition_and_website_commands(tmp_path,capsys):
+    db='sqlite:///'+str(tmp_path/'c.db')
+    from lead_engine.store import Store
+    st=Store(db)
+    with st.engine.begin() as c:
+        st.source(c,'awards','Synthetic awards','https://awards.example.org',True)
+        e=st.entity(c,'legal_entity','CRO:654321','Synthetic Precision Engineering Limited')
+    (tmp_path/'list.html').write_bytes(LIST);(tmp_path/'index.html').write_bytes(SITE)
+    cli(['--db',db,'recognition-import','awards',str(tmp_path/'list.html'),'https://awards.example.org/2026','--list-id','synthetic','--year','2026'])
+    assert json.loads(capsys.readouterr().out)['resolved']==1
+    cli(['--db',db,'resolve-website',e,'awards','synthprec.ie',str(tmp_path/'index.html')])
+    out=json.loads(capsys.readouterr().out)
+    assert out['status']=='verified' and out['claim_id']
+    with st.engine.connect() as c:assert reviewed_websites(c,e)=={'synthprec.ie'}

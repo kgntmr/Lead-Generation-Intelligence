@@ -19,6 +19,8 @@ def main(argv=None):
     s=sub.add_parser('assess');s.add_argument('entity_id')
     s=sub.add_parser('approve-local-source');s.add_argument('id');s.add_argument('publisher');s.add_argument('url');s.add_argument('--origin-family',required=True)
     s=sub.add_parser('add-evidence');s.add_argument('entity_id');s.add_argument('source_id');s.add_argument('file',type=Path);s.add_argument('locator');s.add_argument('value',type=Path,help='JSON file with financial evidence fields')
+    s=sub.add_parser('recognition-import',help='Parse a saved award/list page and attach recognition claims');s.add_argument('source_id');s.add_argument('file',type=Path);s.add_argument('base_url');s.add_argument('--list-id',required=True);s.add_argument('--year',type=int,required=True)
+    s=sub.add_parser('resolve-website',help='Verify saved pages of one candidate domain against a CRO entity');s.add_argument('entity_id');s.add_argument('source_id');s.add_argument('domain');s.add_argument('pages',type=Path,nargs='+');s.add_argument('--address-token',action='append',default=[])
     s=sub.add_parser('review');s.add_argument('claim_id');s.add_argument('decision',choices=['accepted','rejected','retracted'])
     s=sub.add_parser('suppress');s.add_argument('entity_id');s.add_argument('reason')
     s=sub.add_parser('graph');s.add_argument('path',type=Path);s.add_argument('--root');s.add_argument('--limit',type=int,default=5000)
@@ -55,6 +57,18 @@ def main(argv=None):
             elif a.command=='add-evidence':
                 from .evidence_intake import validate;record=validate(json.loads(a.value.read_text(encoding='utf-8')))
                 snap=store.snapshot(c,a.source_id,sha_file(a.file));ident=store.claim(c,a.entity_id,'qualification_evidence',record,snap,a.locator);result={'claim_id':ident,'status':'pending'}
+            elif a.command=='recognition-import':
+                from .recognition import parse_list,resolve_entries
+                raw=a.file.read_bytes();snap=store.snapshot(c,a.source_id,sha_file(a.file))
+                stats,review=resolve_entries(store,c,parse_list(raw,a.base_url),snap,list_id=a.list_id,year=a.year);result={**stats,'review':review}
+            elif a.command=='resolve-website':
+                from .site_identity import verify_site,record_website
+                e=c.execute(select(entities).where(entities.c.id==a.entity_id)).mappings().one()
+                cro=e['native_id'].removeprefix('CRO:') if (e['native_id'] or '').startswith('CRO:') else None
+                pages=[(f'https://{a.domain}/{p.name}',p.read_bytes()) for p in a.pages]
+                check=verify_site(pages,e['label'],cro_number=cro,address_tokens=a.address_token)
+                import hashlib;snap=store.snapshot(c,a.source_id,hashlib.sha256(b''.join(r for _,r in pages)).hexdigest())
+                result={**check,'claim_id':record_website(store,c,a.entity_id,a.domain,check,snap)}
             elif a.command=='review':store.review(c,a.claim_id,a.decision);result={'claim_id':a.claim_id,'status':a.decision}
             elif a.command=='suppress':store.suppress(c,a.entity_id,a.reason);result={'status':'suppressed'}
             elif a.command=='graph':
