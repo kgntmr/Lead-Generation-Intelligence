@@ -17,5 +17,10 @@ def corpus_state(c):
     if not imports and not accounts:state='empty'
     elif not accounts:state='imported_no_candidates'
     else:state='seeded'
+    from datetime import timedelta,datetime
+    from .production_store import aware,utcnow
+    stale=last is not None and aware(datetime.fromisoformat(last) if isinstance(last,str) else last)+timedelta(hours=36)<=utcnow()
     return {'state':state,'import_runs':imports,'accounts':accounts,'last_import_at':last,
-        'bootstrap_command':None if state=='seeded' else 'kw-cro-bootstrap --from-env --live --private-root <dir>'}
+        'bootstrap_command':None if state=='seeded' else 'kw-cro-bootstrap --from-env --live --private-root <dir>',
+        # W1/A1: daily scheduled refresh (Railway cron); flagged when overdue.
+        'refresh_due':stale,'refresh_command':'kw-cro-bootstrap --from-env --dataset companies --live --refresh --private-root <dir>'}

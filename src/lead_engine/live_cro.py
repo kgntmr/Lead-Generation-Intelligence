@@ -147,11 +147,29 @@ def main():
     parser.add_argument('--dataset',choices=tuple(DATASETS),help='Select one approved dataset from the environment')
     parser.add_argument('--private-root',required=True,type=Path)
     parser.add_argument('--live',action='store_true')
+    parser.add_argument('--refresh',action='store_true',help='Scheduled daily refresh: skip if imported within 20h; then re-import approved recognition lists')
     args=parser.parse_args()
     if not args.live:raise PermissionError('Explicit live source activation required')
     if args.dataset and not args.from_env:parser.error('--dataset requires --from-env')
     approvals=environment_approvals(args.dataset) if args.from_env else [Approval(**json.loads(args.approval.read_text()))]
     for a in approvals:a.validate()
     store=Store(create_schema=False)
+    if args.refresh and not refresh_due(store):
+        print(json.dumps({'refresh':'skipped_recent_import'}));return
     for a in approvals:print(json.dumps(acquire(store,a,args.private_root,enabled=True)))
+    if args.refresh:
+        from .site_resolution import Approval as SiteApproval,import_recognition
+        site=SiteApproval.from_env()
+        if site is not None and site.recognition_lists:print(json.dumps({'recognition':import_recognition(store,site)}))
+
+def refresh_due(store,hours=20):
+    """A1 daily refresh is idempotent: an unchanged snapshot replays, and a
+    run imported within the window is not re-downloaded."""
+    from datetime import timedelta
+    from sqlalchemy import select,func
+    from .store import runs
+    from .production_store import aware,utcnow
+    with store.engine.connect() as c:
+        last=c.execute(select(func.max(runs.c.finished_at)).where(runs.c.source_id=='S01')).scalar_one()
+    return last is None or aware(datetime.fromisoformat(last) if isinstance(last,str) else last)+timedelta(hours=hours)<=utcnow()
 if __name__=='__main__':main()

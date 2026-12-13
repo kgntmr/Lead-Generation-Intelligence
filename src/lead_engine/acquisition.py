@@ -42,6 +42,12 @@ def validate_policy(p, runtime, now=None):
     return fields
 
 
+class HTTPStatusError(IOError):
+    """Non-200 final status (still an IOError for existing callers)."""
+    def __init__(self,status):
+        super().__init__('Source HTTP failure');self.status=status
+
+
 def public_ips(host, resolver=socket.getaddrinfo):
     records=resolver(host,443,type=socket.SOCK_STREAM)
     ips=sorted({x[4][0] for x in records})
@@ -88,7 +94,7 @@ def fetch(p,runtime,*,resolver=socket.getaddrinfo,connection=PinnedHTTPS):
             if host.endswith(('.internal','.local','.localhost','.invalid')):raise PermissionError('Non-public redirect target')
             return None,{**meta,'redirect_target':target,'redirect_status':response.status}
         if response.status in (401,403,429) or 300<=response.status<400:raise PermissionError('Access denied, rate limited or redirect')
-        if response.status!=200:raise IOError('Source HTTP failure')
+        if response.status!=200:raise HTTPStatusError(response.status)
         if response.getheader('Content-Encoding','identity').lower()!='identity':raise ValueError('Compressed payload rejected')
         size=response.getheader('Content-Length')
         if size and int(size)>MAX_BYTES:raise ValueError('Payload limit')

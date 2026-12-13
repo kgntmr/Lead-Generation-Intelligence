@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, ConfigDict, model_validator
 from sqlalchemy import Table, Column, String, Text, Integer, ForeignKey, select, update, func, text
 import json,re
 from urllib.parse import urlsplit
-from .store import m, entities, claims, suppressions, key, now
+from .store import m, entities, claims, suppressions, snapshots, key, now
 from .intelligence import ACCOUNT_KINDS, current, tokens
 from .qualification import assessment_for
 from .titles import CONCEPTS
@@ -121,6 +121,13 @@ def selection_query(body):
         return set()
     return q
 
+def superseded_registry_snapshots(c):
+    """CRO company-register snapshots older than the latest imported one."""
+    from .store import runs
+    latest=c.execute(select(runs.c.snapshot_id).where(runs.c.source_id=='S01').order_by(runs.c.finished_at.desc()).limit(1)).scalar_one_or_none()
+    if latest is None:return set()
+    return set(c.execute(select(snapshots.c.id).where(snapshots.c.source_id=='S01',snapshots.c.id!=latest)).scalars())
+
 def candidate(store,c,row,body):
     ident=row['id']
     if store.blocked(c,ident):return None
@@ -128,8 +135,12 @@ def candidate(store,c,row,body):
         claims.c.predicate.in_(['registry_observation','qualification_evidence','description','technology','business_event']),
         claims.c.status.in_(['accepted','observed']))).mappings())
     sectors=set();terms=[row['label']]; evidence_ids=[];unknown_activity=False;other_modern_activity=False
+    superseded=superseded_registry_snapshots(c)
     for r in evidence:
         if r['status']=='accepted' and not current(r):continue
+        # W1/A1: after a CRO refresh only the latest register snapshot counts;
+        # a company absent from it (e.g. dissolved) is no longer selected.
+        if r['predicate']=='registry_observation' and r['snapshot_id'] in superseded:continue
         v=json.loads(r['value_json'])
         if r['predicate']=='registry_observation' and isinstance(v,dict):
             if str(v.get('status','')).casefold()!='normal':continue
@@ -214,13 +225,28 @@ def step(store,actor,ident):
             kind='qualified' if fresh['qualification']['status']=='qualified' else 'provisional'
             counts[kind]+=1
             c.execute(results.update().where(results.c.request_id==ident,results.c.entity_id==eid).values(status_at_discovery=kind))
+        taken={eid for eid,_ in kept}
+        if r['scanned']==0 and not r['cursor']:
+            # W1/A3: recognition-listed companies are considered first (a
+            # priority signal only; qualification rules are unchanged).
+            listed=select(claims.c.subject_id).where(claims.c.predicate=='recognition',claims.c.status.in_(['observed','accepted']))
+            for row in c.execute(scan_query(c,actor,ident,body,'').where(entities.c.id.in_(listed)).order_by(entities.c.id).limit(BATCH)).mappings():
+                if counts['qualified']>=body.count:break
+                if row['id'] in taken:continue
+                item=candidate(store,c,row,body)
+                if not item:continue
+                kind='qualified' if item['qualification']['status']=='qualified' else 'provisional'
+                if counts[kind]>=body.count:continue
+                c.execute(results.insert().values(request_id=ident,entity_id=row['id'],status_at_discovery=kind));counts[kind]+=1;taken.add(row['id'])
         q=scan_query(c,actor,ident,body,r['cursor'])
         rows=list(c.execute(q.order_by(entities.c.id).limit(BATCH)).mappings())
         if retry_empty and not rows:return
         scanned=r['scanned'];cursor=r['cursor']
         for row in rows:
             if counts['qualified']>=body.count or scanned>=MAX_SCANNED:break
-            scanned+=1;cursor=row['id'];item=candidate(store,c,row,body)
+            scanned+=1;cursor=row['id']
+            if row['id'] in taken:continue
+            item=candidate(store,c,row,body)
             if not item:continue
             kind='qualified' if item['qualification']['status']=='qualified' else 'provisional'
             if counts[kind]>=body.count:continue

@@ -40,6 +40,16 @@ class Approval:
         if self.controlled_only and not self.controlled_addresses:raise PermissionError('Controlled address allowlist required')
         if not self.controlled_only and (not self.processing_approval_ref or not self.business_claim_ids or len(self.business_claim_ids)>100):raise PermissionError('Reviewed business-contact approval and explicit claim allowlist required')
 
+    @classmethod
+    def from_env(cls):
+        """Owner approval (O4) from KW_ZEROBOUNCE_APPROVAL; absent means EUR 0.
+        Used only by the verifier-role task, never by the contact worker."""
+        raw=os.environ.get('KW_ZEROBOUNCE_APPROVAL')
+        if not raw:return None
+        data=json.loads(raw)
+        for k in ('controlled_addresses','business_claim_ids'):data[k]=tuple(data.get(k,()))
+        a=cls(**data);a.validate();return a
+
 def normalize_response(raw,address,*,mode='contract'):
     if not isinstance(raw,dict) or normalize_email(str(raw.get('address','')))!=address:
         raise ValueError('Provider address mismatch')
@@ -160,17 +170,42 @@ def verify_once(store,claim_id,approval,*,transport=None,api_key=None):
         raise RuntimeError('Provider result unavailable; no automatic retry') from None
 
 
+def verify_request(store,request_id,approval,*,transport=None):
+    """Verifier-role task: verify only allowlisted claims belonging to this request's
+    companies, within the approval's reserved budget. One attempt per claim;
+    ambiguous results stay review_required (verify_once never retries)."""
+    from .demand import results
+    approval.validate()
+    if approval.controlled_only:return {'state':'controlled_only','checked':0}
+    with store.engine.connect() as c:
+        companies=set(c.execute(select(results.c.entity_id).where(results.c.request_id==request_id)).scalars())
+        ids=[i for i in approval.business_claim_ids if c.execute(select(claims.c.object_id).where(claims.c.id==i)).scalar_one_or_none() in companies]
+    out={'state':'completed','checked':0,'skipped':0}
+    for claim_id in ids[:approval.max_requests]:
+        try:verify_once(store,claim_id,approval,transport=transport);out['checked']+=1
+        except PermissionError as exc:
+            if 'budget exhausted' in str(exc):out['state']='budget_exhausted';break
+            out['skipped']+=1
+        except RuntimeError:out['skipped']+=1
+    return out
+
+
 def main():
     import argparse
     from pathlib import Path
     from .store import Store
     parser=argparse.ArgumentParser(description='Explicit approved controlled mailbox verification')
     parser.add_argument('--approval',required=True,type=Path)
-    parser.add_argument('--claim-id',required=True)
+    target=parser.add_mutually_exclusive_group(required=True)
+    target.add_argument('--claim-id')
+    target.add_argument('--request',help='Verify the approved claim allowlist for one request (verifier role)')
     parser.add_argument('--live',action='store_true')
     args=parser.parse_args()
     if not args.live:raise PermissionError('Explicit live flag required')
-    approval=Approval(**json.loads(args.approval.read_text()))
-    print(json.dumps(verify_once(Store(create_schema=False),args.claim_id,approval)))
+    data=json.loads(args.approval.read_text())
+    for k in ('controlled_addresses','business_claim_ids'):data[k]=tuple(data.get(k,()))
+    approval=Approval(**data)
+    store=Store(create_schema=False)
+    print(json.dumps(verify_request(store,args.request,approval) if args.request else verify_once(store,args.claim_id,approval)))
 
 if __name__=='__main__':main()

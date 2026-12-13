@@ -1,0 +1,193 @@
+"""W1: the automatic path from a request to contact research, without search.
+
+Synthetic fixtures only (example-style domains, no real companies or people).
+"""
+import json
+from datetime import timedelta
+import pytest
+from sqlalchemy import select
+from lead_engine.acquisition import HTTPStatusError
+from lead_engine.contact_queue import run_request, request_wake
+from lead_engine.contact_export import project_company
+from lead_engine.demand import LeadRequest, submit, step, status
+from lead_engine.discovery_scope import reviewed_websites
+from lead_engine.production_store import utcnow, source_policies
+from lead_engine.site_resolution import Approval, resolve_request, import_recognition
+from lead_engine.store import claims, runs, key
+from lead_engine import independent
+
+SITE = 'syntheticindustrialfoods.ie'
+HOME = ('<html><head><title>Synthetic Industrial Foods</title></head><body><main>'
+        '<p>Synthetic Industrial Foods Ltd, food manufacturing in Ireland.</p>'
+        '<p>Contact us at info@' + SITE + '</p>'
+        '<footer>Synthetic Industrial Foods Ltd. Registered in Ireland No. 900001. &copy; 2026</footer>'
+        '</main></body></html>').encode()
+PERSON = {'@context': 'https://schema.org', '@type': 'Person', 'name': 'Synthetic Contact', 'givenName': 'Synthetic',
+          'familyName': 'Contact', 'jobTitle': 'CFO', 'email': 'synthetic.contact@' + SITE,
+          'worksFor': {'@type': 'Organization', 'name': 'Synthetic Industrial Foods Ltd'}}
+CONTACT = ('<html><body><main><script type="application/ld+json">' + json.dumps(PERSON) + '</script>'
+           '<p>Published 12 March 2026</p></main></body></html>').encode()
+
+
+def approval(**kw):
+    base = dict(approved_by='synthetic owner', permission_ref='O3 synthetic', expires_at=(utcnow() + timedelta(days=7)).isoformat(),
+                max_companies=10, max_fetches=60)
+    base.update(kw)
+    return Approval(**base)
+
+
+def site_fetcher(pages, calls=None):
+    def fetch(policy, _runtime):
+        url = policy['url']
+        if calls is not None:
+            calls.append(url)
+        if url in pages:
+            return pages[url], {}
+        raise HTTPStatusError(404)
+    return fetch
+
+
+def cold_request(store, seeded, *, count=1):
+    with store.engine.begin() as c:
+        store.claim(c, seeded['a'], 'registry_observation', {'status': 'Normal', 'sector_candidate': 'manufacturing'},
+                    seeded['snap'], 'registry', status='observed')
+    body = LeadRequest(count=count, request_key='w1-fixture-' + str(count), account_ids=[seeded['a']], only_new=False)
+    ident = submit(store, 'synthetic-owner', body)
+    step(store, 'synthetic-owner', ident)
+    request_wake(store, 'synthetic-owner', ident)
+    return ident, body
+
+
+def test_cold_start_reaches_contact_research_without_search(prod_store, seeded):
+    store = prod_store
+    ident, body = cold_request(store, seeded)
+    pages = {f'https://{SITE}/': HOME, f'https://{SITE}/contact': CONTACT}
+    calls = []
+    out = resolve_request(store, ident, approval(), fetcher=site_fetcher(pages, calls))
+    assert out['outcomes'] == {'verified': 1}
+    r = run_request(store, ident, fetcher=site_fetcher(pages, calls))
+    with store.engine.connect() as c:
+        assert reviewed_websites(c, seeded['a']) == {SITE}
+        policies = list(c.execute(select(source_policies)).mappings())
+        assert {p['url'] for p in policies} >= {f'https://{SITE}/', f'https://{SITE}/contact'}
+        roles = [json.loads(x['value_json']) for x in c.execute(select(claims).where(claims.c.predicate == 'works_at')).mappings()]
+    # Contact research actually ran on the verified site (no search, no operator step).
+    assert r['documents_researched'] >= 1 and r['candidate_observations'] >= 1
+    assert roles and roles[0]['title'] == 'CFO'
+    assert roles[0]['evidence_date'] == '2026-03-12' and roles[0]['evidence_date_basis'] == 'dated_news'
+    assert roles[0]['source_category'] == 'first_party'
+    # Named roles still need the existing human review before export (unchanged).
+    with store.engine.connect() as c:
+        assert project_company(store, c, seeded['a'], body, ident)[0]['contact_display_name'] == ''
+    # A repeat wake neither re-resolves the site nor replays collection.
+    before = len(calls)
+    again = resolve_request(store, ident, approval(), fetcher=site_fetcher(pages, calls))
+    assert again['outcomes'] == {'already_resolved': 1} and again['fetches'] == 0
+    run_request(store, ident, fetcher=lambda *_: pytest.fail('Unexpected replay'))
+
+
+def test_unverified_and_conflicting_sites_never_reach_contact_stage(prod_store, seeded):
+    store = prod_store
+    ident, _ = cold_request(store, seeded)
+    other = HOME.replace(b'No. 900001', b'No. 123456')
+    resolve_request(store, ident, approval(), fetcher=site_fetcher({f'https://{SITE}/': other}))
+    r = run_request(store, ident, fetcher=lambda *_: pytest.fail('No collection without a verified site'))
+    with store.engine.connect() as c:
+        assert reviewed_websites(c, seeded['a']) == set()
+        assert not list(c.execute(select(source_policies)))
+        attempt = [json.loads(v) for v in c.execute(select(claims.c.value_json).where(claims.c.predicate == 'site_resolution')).scalars()]
+    assert attempt and attempt[0]['status'] == 'conflict'
+    assert r['state'] == 'blocked_no_approved_sources'
+
+
+def test_robots_disallow_and_fetch_budget_are_enforced(prod_store, seeded):
+    store = prod_store
+    ident, _ = cold_request(store, seeded)
+    calls = []
+    pages = {f'https://{SITE}/robots.txt': b'User-agent: *\nDisallow: /\n', f'https://{SITE}/': HOME}
+    out = resolve_request(store, ident, approval(), fetcher=site_fetcher(pages, calls))
+    assert f'https://{SITE}/' not in calls
+    assert out['fetches'] <= 60
+    tight = resolve_request(store, ident, approval(max_fetches=1), fetcher=site_fetcher({}, []))
+    assert tight['fetches'] <= 1
+
+
+def test_contact_worker_never_resolves_sites_itself(prod_store, seeded, monkeypatch):
+    store = prod_store
+    ident, _ = cold_request(store, seeded)
+    monkeypatch.delenv('KW_FIRST_PARTY_APPROVAL', raising=False)
+    assert Approval.from_env() is None
+    r = run_request(store, ident, fetcher=lambda *_: pytest.fail('Worker must not fetch candidate sites'))
+    assert r['state'] == 'blocked_no_approved_sources'
+    from lead_engine.site_resolution import pending_requests
+    with store.engine.connect() as c:
+        assert ident in pending_requests(c)
+
+
+def test_recognition_import_prioritises_selection(prod_store, seeded):
+    store = prod_store
+    listing = ('<html><body><main><table><tr><td>Synthetic Packaging Ltd</td>'
+               '<td><a href="https://syntheticpackaging.ie/">site</a></td></tr></table></main></body></html>').encode()
+    lists = ({'url': 'https://awards.example.org/2026', 'list_id': 'synthetic-awards', 'year': 2026},)
+    result = import_recognition(store, approval(recognition_lists=lists),
+                                fetcher=site_fetcher({'https://awards.example.org/2026': listing}))
+    assert result[0]['state'] == 'imported' and result[0]['resolved'] == 1
+    with store.engine.begin() as c:
+        for ent in (seeded['a'], seeded['b']):
+            store.claim(c, ent, 'registry_observation', {'status': 'Normal', 'sector_candidate': 'manufacturing'},
+                        seeded['snap'], 'registry ' + ent, status='observed')
+    body = LeadRequest(count=1, request_key='w1-priority', only_new=False)
+    ident = submit(store, 'synthetic-owner', body)
+    step(store, 'synthetic-owner', ident)
+    selected = status(store, 'synthetic-owner', ident)['selected_companies']
+    assert selected >= 1
+    picked = [x['id'] for x in status(store, 'synthetic-owner', ident)['provisional']]
+    assert picked[0] == seeded['b']
+
+
+def test_cro_refresh_supersedes_absent_companies(prod_store, seeded, tmp_path):
+    from lead_engine.ingestion import import_cro
+    store = prod_store
+    first = tmp_path / 'c1.csv'
+    first.write_text('company_num,company_name,company_status,nace_v2_code\n900001,Synthetic Industrial Foods Ltd,Normal,10.11\n', encoding='utf-8')
+    import_cro(store, first)
+    with store.engine.begin() as c:
+        c.execute(runs.update().values(finished_at=(utcnow() - timedelta(days=1)).isoformat()))
+    body = LeadRequest(count=1, request_key='w1-refresh-a', only_new=False)
+    a = submit(store, 'synthetic-owner', body);step(store, 'synthetic-owner', a)
+    assert status(store, 'synthetic-owner', a)['selected_companies'] == 1
+    second = tmp_path / 'c2.csv'
+    second.write_text('company_num,company_name,company_status,nace_v2_code\n900002,Synthetic Packaging Ltd,Normal,10.11\n', encoding='utf-8')
+    import_cro(store, second)
+    b = submit(store, 'synthetic-owner', LeadRequest(count=5, request_key='w1-refresh-b', only_new=False));step(store, 'synthetic-owner', b)
+    names = {x['company'] for x in status(store, 'synthetic-owner', b)['provisional']}
+    assert 'Synthetic Industrial Foods Ltd' not in names and 'Synthetic Packaging Ltd' in names
+    with store.engine.connect() as c:
+        from lead_engine.corpus import corpus_state
+        s = corpus_state(c)
+    assert s['refresh_due'] is False and '--refresh' in s['refresh_command']
+
+
+def test_mailbox_stage_is_off_at_zero_and_controlled_only(prod_store, seeded, monkeypatch):
+    store = prod_store
+    ident, _ = cold_request(store, seeded)
+    monkeypatch.delenv('KW_ZEROBOUNCE_APPROVAL', raising=False)
+    assert independent.Approval.from_env() is None
+    # A zero budget cannot even be approved.
+    monkeypatch.setenv('KW_ZEROBOUNCE_APPROVAL', json.dumps({'version': 'v', 'approved_by': 'o', 'dpa_reference': 'pending',
+        'expires_at': (utcnow() + timedelta(days=1)).isoformat(), 'max_requests': 1, 'max_cents': 0, 'per_request_cents': 0, 'enabled': True}))
+    with pytest.raises(PermissionError):
+        independent.Approval.from_env()
+    ok = independent.Approval(version='v', approved_by='o', dpa_reference='d', expires_at=(utcnow() + timedelta(days=1)).isoformat(),
+                              max_requests=1, max_cents=1, per_request_cents=1, enabled=True, controlled_addresses=('a@example.org',))
+    assert independent.verify_request(store, ident, ok, transport=lambda *_: pytest.fail('No provider call'))['state'] == 'controlled_only'
+
+
+def test_export_reports_obfuscated_origin(prod_store, seeded):
+    store = prod_store
+    ident, body = cold_request(store, seeded)
+    with store.engine.begin() as c:
+        store.claim(c, seeded['a'], 'email_obfuscation', {'url': f'https://{SITE}/contact'}, seeded['snap'], 'cf', status='observed')
+    with store.engine.connect() as c:
+        row = project_company(store, c, seeded['a'], body, ident)[0]
+    assert row['contact_email_origin'] == 'unknown' and row['contact_email_address_status'] == 'obfuscated_on_site'

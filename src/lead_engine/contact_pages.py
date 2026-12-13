@@ -226,6 +226,12 @@ def collect(store,job,*,fetcher=fetch):
             title_ids=list(CONCEPTS) if 'pattern_examples' in allowed and {'role','email'}<=allowed else manifest['title_ids']
             args=(domain,company_name,title_ids,manifest['match_mode'],manifest['custom_titles'])
             published=publication_date(raw) if research_controls.active('document_mining') and document_kind(raw)=='html' else None
+            # W1/A6: page freshness (published > dated news > copyright year).
+            from .freshness import page_freshness
+            page_fresh=page_freshness(raw) if document_kind(raw)=='html' else {'date':None,'basis':'undated'}
+            # W1/A7: detect (never decode) publisher email obfuscation.
+            from .contact_status import obfuscated_email
+            obfuscated=bool(first_party and document_kind(raw)=='html' and obfuscated_email(raw))
             obs=[]
             if 'role' in allowed:
                 if document_kind(raw)=='html':obs=parse_people(raw,*args,aliases=aliases)
@@ -258,6 +264,7 @@ def collect(store,job,*,fetcher=fetch):
             category='identity_only' if allowed=={'company_identity_discovery'} else 'first_party' if first_party else 'third_party'
             method='pdf_ocr' if raw.startswith(b'%PDF-') and any('(OCR' in x['locator'] for x in obs) else 'pdf_text' if raw.startswith(b'%PDF-') else 'html_jsonld_visible' if document_kind(raw)=='html' else document_kind(raw)
             doc_id=record(c,job,company_id,snap,url,sha,category,published,method,mode,len(obs)+len(company_obs))
+            if obfuscated:store.claim(c,company_id,'email_obfuscation',{'url':url},snap,document_locator(url,'email-protection'),status='observed')
             receipts.append({'url':url,'sha256':sha,'snapshot_id':snap,'document_evidence_id':doc_id,'method':method,'observations':len(obs)+len(company_obs)})
             for pred,val,loc in company_obs:
                 if (pred=='business_channel' and 'company_channel' in allowed) or (pred=='company_profile' and 'company_profile' in allowed) or (pred=='mail_domain' and allowed=={'mail_domain_discovery'}) or (pred=='company_identity_observation' and allowed=={'company_identity_discovery'}):
@@ -271,6 +278,8 @@ def collect(store,job,*,fetcher=fetch):
                 pid=store.entity(c,'person',native,item['name'])
                 role={'title':item['title']}
                 if published:role['published_on']=published
+                if page_fresh['date']:role['evidence_date']=page_fresh['date'];role['evidence_date_basis']=page_fresh['basis']
+                role['source_category']=category
                 for k in ('first_name','last_name','business_unit','region'):
                     if item.get(k):role[k]=item[k]
                 loc=document_locator(url,item['locator'])

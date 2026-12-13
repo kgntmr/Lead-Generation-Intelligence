@@ -137,6 +137,14 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
                 line=fixed_line(phone.get('value'))
                 if line and line[0] not in {row['company_phone_number'],row['department_phone_number']}:
                     setfield(row,evidence,'contact_phone_number',line[0],pr);row['contact_phone_extension']=line[1];row['contact_phone_type']='office_extension' if line[1] else 'direct_work_line';row['contact_phone_status']='published_association_reviewed';row['contact_phone_evidence_id']=pr['id'];row['best_contact_channel']='direct_work_phone'
+        if 'email' in requested and not row.get('contact_email_address'):
+            # W1/A7: truthful origin when no address is exported.
+            from .contact_status import classify
+            channel=next((row[k] for k in ('department_email_address','company_email_address','department_phone_number','company_phone_number','company_contact_page_url') if row.get(k)),None)
+            hidden=c.execute(select(claims.c.id).where(claims.c.subject_id==company_id,claims.c.predicate=='email_obfuscation').limit(1)).first() is not None
+            origin=classify(channel=channel,obfuscated=hidden)
+            row['contact_email_origin']=origin['address_origin']
+            if origin['address_origin']=='unknown':row['contact_email_address_status']=origin['reason']
         row['field_evidence_refs']=json.dumps(evidence,ensure_ascii=False,sort_keys=True)
         out.append(row)
     return out

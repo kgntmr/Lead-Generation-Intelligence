@@ -1,4 +1,5 @@
 """Private reviewed role/profile projection. No online personal-data collection."""
+from urllib.parse import urlsplit
 from datetime import datetime,timezone,timedelta
 import json
 from sqlalchemy import select
@@ -28,7 +29,18 @@ def reviewed_people(store,c,company_id,target_ids,mode='equivalent',custom=(),*,
     roles=[]
     for group in role_groups.values():
         vals=[json.loads(r['value_json']) for r in group]
-        if all(isinstance(v,dict) and isinstance(v.get('title'),str) for v in vals) and len({v['title'] for v in vals})==1:roles.append(group[0])
+        if not all(isinstance(v,dict) and isinstance(v.get('title'),str) for v in vals):continue
+        if len({v['title'] for v in vals})==1:roles.append(group[0]);continue
+        # W1/A6: on a title conflict the company's own verified site wins when
+        # every first-party observation agrees; otherwise the conflict stays
+        # unresolved (never silently merged).
+        from .freshness import precedence
+        from .discovery_scope import reviewed_websites,split_locator
+        sites=reviewed_websites(c,company_id)
+        obs=[{'url':split_locator(r['locator'])[0] or '','date':v.get('evidence_date') or v.get('published_on'),'row':r,'title':v['title']} for r,v in zip(group,vals)]
+        ranked=precedence(obs,sites)
+        first=[o for o in ranked if any((urlsplit(o['url']).hostname or '').removeprefix('www.')==d for d in sites)]
+        if first and len({o['title'] for o in first})==1:roles.append(first[0]['row'])
     out={}
     for role in roles:
         if not fresh(role) or store.blocked(c,role['subject_id'],company_id):continue
