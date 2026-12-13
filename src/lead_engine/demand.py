@@ -123,10 +123,14 @@ def selection_query(body):
 
 def superseded_registry_snapshots(c):
     """CRO company-register snapshots older than the latest imported one."""
-    # Snapshots, not runs: every role that selects companies can read them.
-    latest=c.execute(select(snapshots.c.id).where(snapshots.c.source_id=='S01').order_by(snapshots.c.retrieved_at.desc(),snapshots.c.id.desc()).limit(1)).scalar_one_or_none()
-    if latest is None:return set()
-    return set(c.execute(select(snapshots.c.id).where(snapshots.c.source_id=='S01',snapshots.c.id!=latest)).scalars())
+    # Read only claims: kw_api cannot read runs or snapshots. Bulk register
+    # imports are the registry_observation claims located at "CSV row N".
+    from sqlalchemy import func
+    bulk=(claims.c.predicate=='registry_observation')&claims.c.locator.like('CSV row %')
+    rows=list(c.execute(select(claims.c.snapshot_id,func.max(claims.c.observed_at)).where(bulk).group_by(claims.c.snapshot_id)))
+    if len(rows)<2:return set()
+    latest=max(rows,key=lambda r:(str(r[1]),r[0]))[0]
+    return {r[0] for r in rows if r[0]!=latest}
 
 def candidate(store,c,row,body):
     ident=row['id']
