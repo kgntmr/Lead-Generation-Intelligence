@@ -123,8 +123,8 @@ def selection_query(body):
 
 def superseded_registry_snapshots(c):
     """CRO company-register snapshots older than the latest imported one."""
-    from .store import runs
-    latest=c.execute(select(runs.c.snapshot_id).where(runs.c.source_id=='S01').order_by(runs.c.finished_at.desc()).limit(1)).scalar_one_or_none()
+    # Snapshots, not runs: every role that selects companies can read them.
+    latest=c.execute(select(snapshots.c.id).where(snapshots.c.source_id=='S01').order_by(snapshots.c.retrieved_at.desc(),snapshots.c.id.desc()).limit(1)).scalar_one_or_none()
     if latest is None:return set()
     return set(c.execute(select(snapshots.c.id).where(snapshots.c.source_id=='S01',snapshots.c.id!=latest)).scalars())
 

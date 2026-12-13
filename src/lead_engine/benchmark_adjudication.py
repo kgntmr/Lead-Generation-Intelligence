@@ -18,11 +18,26 @@ from .store import claims
 
 REFERENCE_SHA='d14edc3abc2cbeb80b311fc0f998a7b06cb525cc5cae8ee00752d84314e4cb18'
 GATES={'identity':29,'title':29,'profile':29,'joint':29,'email':27,'mailbox':24,'phone':10,'fallback':29}
-REVIEW_FIELDS={'identity','title','profile','email','mailbox','phone','fallback'} | {'field:'+k for k in ORIGINAL}
+REVIEW_FIELDS={'identity','title','profile','profile_page','email','mailbox','phone','fallback'} | {'field:'+k for k in ORIGINAL}
 INPUT_FIELDS={'company_name','company_domain'}
 SEMANTIC_FIELDS={'company_description','company_employees_range_start','company_employees_range_end','company_industry','contact_industry'}
 FALLBACK_FIELDS=('company_phone_number','department_phone_number','company_email_address','department_email_address','company_contact_page_url')
 IDENTITY=('contact_first_name','contact_last_name')
+# Owner decision C16(b), 2026-12-13: R07 "profile" credit is either the
+# historical LinkedIn URL, or a person-level professional page published by the
+# company itself on its own domain (the evidence page for the exported name and
+# title), confirmed by the same independent reviewer ('profile_page'). GATES
+# thresholds are unchanged; the two bases are reported separately.
+PROFILE_DEFINITION='linkedin_match_or_reviewed_company_published_person_page'
+def company_person_page(top,current):
+    """The exported title's evidence page is on the company's own domain and
+    unchanged in the trusted ledger. A third-party or aggregator page never counts."""
+    try:url=json.loads(top['field_evidence_refs'])['contact_job_title']['url']
+    except (ValueError,TypeError,KeyError):return False
+    domain=(top.get('company_domain') or '').lower().removeprefix('www.')
+    host=(urlsplit(url).hostname or '').lower().removeprefix('www.')
+    return bool(domain) and urlsplit(url).scheme=='https' and (host==domain or host.endswith('.'+domain)) and matching_field(top,current,'contact_job_title')
+
 def digest(row):
     return hashlib.sha256(json.dumps(row,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
@@ -107,6 +122,7 @@ def adjudicate(store,prediction_path,freeze_path,label_path,review_path,referenc
     if len(label_ids)!=len(labels['items']) or set(reviews)-label_ids:raise ValueError('Unexpected review target')
     mapping={x['id']:x for x in pred['predictions']}
     if set(mapping)-label_ids:raise ValueError('Unexpected prediction target')
+    profile_basis={'linkedin':0,'company_page':0}
     counts=dict.fromkeys(GATES,0);returned=0;unknown=0;failures=0;live_count=0;live_requests=set();joint_email=0
     fields={k:{'denominator':v['denominator'],'target':v['target_60pct'],'historical_exact':v['top1_exact'],'correct':0,'returned':v['returned_top1'],'discovery_credit_eligible':k not in INPUT_FIELDS} for k,v in historical['fields'].items()}
     judged={k:{'correct':0,'incorrect':0,'unknown':0} for k in REVIEW_FIELDS}
@@ -138,7 +154,10 @@ def adjudicate(store,prediction_path,freeze_path,label_path,review_path,referenc
             company=compare('company_domain',top.get('company_domain'),ref['company_domain']) and matching_field(top,current,'company_domain')
             identity=company and ok('identity') and all(historical_match(k) for k in IDENTITY)
             title=identity and ok('title') and historical_match('contact_job_title')
-            profile=identity and ok('profile') and historical_match('contact_linkedin_profile_url')
+            linkedin=identity and ok('profile') and historical_match('contact_linkedin_profile_url')
+            company_page=identity and not linkedin and ok('profile_page') and company_person_page(top,current)
+            profile=linkedin or company_page
+            profile_basis['linkedin']+=bool(linkedin);profile_basis['company_page']+=bool(company_page)
             email=identity and ok('email') and historical_match('contact_email_address')
             counts['identity']+=bool(identity);counts['title']+=bool(title);counts['profile']+=bool(profile);counts['joint']+=bool(title and profile);counts['email']+=bool(email)
             joint_email+=bool(title and profile and email)
@@ -167,7 +186,7 @@ def adjudicate(store,prediction_path,freeze_path,label_path,review_path,referenc
         metric.update(recall=k/n if n else None,precision=k/returned_fields if returned_fields else None,coverage=returned_fields/n if n else None,ci95=wilson(k,n))
     field_gate=all(v['target'] is None or v['correct']>=v['target'] for v in fields.values())
     passed=bool(original and actual and len(mapping)==47 and field_gate and all(counts[k]>=v for k,v in GATES.items()))
-    return {'mode':'independent_reviewer_and_trusted_ledger_adjudication','reference_sha256':labels['reference_sha256'],'predictions_sha256':sha(prediction_path),'review_sha256':sha(review_path),'rows':historical['rows'],'counts':counts,'thresholds':GATES,'field_metrics':fields,'field_gate_pass':field_gate,'joint_email_top1':joint_email,'joint_email_proposed_target':27,'trusted_live_rows':live_count,'decisions':judged,'returned_named_rows':returned,'unadjudicated_or_unavailable_rows':unknown,'failed_accounts':failures,'original_reference':original,'live_acquisition_evidence':actual,'benchmark_pass':passed,'limitations':['Reviewer independence and source correctness are external prerequisites; this command validates evidence linkage and current canonical state, not the reviewer identity.','Run only against a trusted isolated database snapshot with verification ledger read access. No prediction-only provider credit.']}
+    return {'mode':'independent_reviewer_and_trusted_ledger_adjudication','reference_sha256':labels['reference_sha256'],'predictions_sha256':sha(prediction_path),'review_sha256':sha(review_path),'rows':historical['rows'],'counts':counts,'thresholds':GATES,'profile_definition':PROFILE_DEFINITION,'profile_basis':profile_basis,'field_metrics':fields,'field_gate_pass':field_gate,'joint_email_top1':joint_email,'joint_email_proposed_target':27,'trusted_live_rows':live_count,'decisions':judged,'returned_named_rows':returned,'unadjudicated_or_unavailable_rows':unknown,'failed_accounts':failures,'original_reference':original,'live_acquisition_evidence':actual,'benchmark_pass':passed,'limitations':['Reviewer independence and source correctness are external prerequisites; this command validates evidence linkage and current canonical state, not the reviewer identity.','Run only against a trusted isolated database snapshot with verification ledger read access. No prediction-only provider credit.']}
 
 def main():
     import argparse,os

@@ -153,6 +153,8 @@ def test_cro_refresh_supersedes_absent_companies(prod_store, seeded, tmp_path):
     import_cro(store, first)
     with store.engine.begin() as c:
         c.execute(runs.update().values(finished_at=(utcnow() - timedelta(days=1)).isoformat()))
+        from lead_engine.store import snapshots
+        c.execute(snapshots.update().where(snapshots.c.source_id == 'S01').values(retrieved_at=(utcnow() - timedelta(days=1)).isoformat()))
     body = LeadRequest(count=1, request_key='w1-refresh-a', only_new=False)
     a = submit(store, 'synthetic-owner', body);step(store, 'synthetic-owner', a)
     assert status(store, 'synthetic-owner', a)['selected_companies'] == 1
