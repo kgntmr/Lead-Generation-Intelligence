@@ -201,10 +201,26 @@ def fallback(store,c,ident):
     order={'department_phone':0,'department_email':1,'switchboard':2,'general_email':3,'contact_page':4}
     return sorted(opts,key=lambda x:(order[x['kind']],x['evidence_id']))[:5]
 
+# Registry observations are stored as sort_keys JSON (store.claim / bulk.Batch).
+UNKNOWN_ACTIVITY='%"sector_candidate": null%'
+TARGET_ACTIVITY='%"sector_candidate": "%'
+
+def awaiting_sector_evidence():
+    """Accounts whose register entry has no NACE code and nothing else that
+    could give them a sector: no coded register entry and no accepted
+    qualification evidence. They are skipped by the scan (they could never be
+    selected, and would otherwise use up MAX_SCANNED)."""
+    u,k,r=claims.alias('unknown_reg'),claims.alias('coded_reg'),claims.alias('reviewed')
+    coded=select(k.c.subject_id).where(k.c.predicate=='registry_observation',k.c.value_json.like(TARGET_ACTIVITY))
+    reviewed=select(r.c.subject_id).where(r.c.predicate=='qualification_evidence',r.c.status=='accepted')
+    return select(u.c.subject_id).where(u.c.predicate=='registry_observation',u.c.value_json.like(UNKNOWN_ACTIVITY),
+        ~u.c.subject_id.in_(coded),~u.c.subject_id.in_(reviewed))
+
 def scan_query(c,actor,ident,body,cursor):
     q=select(entities).where(entities.c.kind.in_(ACCOUNT_KINDS),entities.c.id>cursor,
         ~entities.c.id.in_(select(suppressions.c.entity_id)))
     if body.account_ids:q=q.where(entities.c.id.in_(body.account_ids))
+    else:q=q.where(~entities.c.id.in_(awaiting_sector_evidence()))
     if body.only_new:
         previous=select(results.c.entity_id).join(requests,requests.c.id==results.c.request_id).where(requests.c.actor==actor,requests.c.id!=ident)
         q=q.where(~entities.c.id.in_(previous))

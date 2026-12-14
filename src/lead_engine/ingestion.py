@@ -25,7 +25,7 @@ def sector(code):
     n=int(match.group(1));return 'manufacturing' if 10<=n<=33 else 'wholesale' if n==46 else None
 
 def import_cro(store,path):
-    sha=sha_file(path); started=now(); stats={'rows':0,'normal':0,'modern_sector_candidates':0,'missing_modern_code':0,'candidate_rows':0,'invalid_registration':0}
+    sha=sha_file(path); started=now(); stats={'rows':0,'normal':0,'modern_sector_candidates':0,'activity_unknown_candidates':0,'missing_modern_code':0,'candidate_rows':0,'invalid_registration':0}
     with store.engine.begin() as c:
         lock_import(c)
         store.source(c,'S01','Companies Registration Office','https://opendata.cro.ie/dataset/companies',True,'CRO-company-register')
@@ -39,9 +39,14 @@ def import_cro(store,path):
             for i,r in enumerate(reader,2):
                 stats['rows']+=1; state=r['company_status'].strip();normal=state.casefold()=='normal';stats['normal']+=normal
                 code=r['nace_v2_code'].strip();category=sector(code);stats['missing_modern_code']+=not bool(code)
-                # Stage only modern NACE candidates; no naive legacy mapping or full historical registry import.
-                if not category or not normal:continue
-                stats['modern_sector_candidates']+=1
+                # Stage target-sector NACE candidates, plus active companies with no
+                # NACE code at all (the register leaves almost every pre-2015
+                # company uncoded). Those are 'activity unknown': never mapped from
+                # the name, and selectable only once reviewed sector evidence
+                # exists (demand.candidate / scan_query). A code outside the
+                # target sectors is still excluded.
+                if not normal or (code and not category):continue
+                stats['modern_sector_candidates' if category else 'activity_unknown_candidates']+=1
                 number=r['company_num'].strip();name=r['company_name'].strip()
                 if not number.isdigit() or not name:stats['invalid_registration']+=1;continue
                 entity=batch.entity('legal_entity','CRO:'+number,name)
