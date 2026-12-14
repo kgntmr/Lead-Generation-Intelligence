@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-import argparse, hashlib, json, os, tempfile, time, zipfile
+import argparse, hashlib, json, os, re, tempfile, time, zipfile
 from .acquisition import checked_url, public_ips, PinnedHTTPS
 from .ingestion import import_cro, import_filings
 from .store import Store
@@ -49,40 +49,64 @@ def check_catalogue(raw, approval):
         raise PermissionError('CRO resource changed; review required')
     return matches[0]
 
+# CRO serves bulk files from its public object-storage bucket via a signed,
+# short-lived 302. Exactly one redirect is followed, only for an approved
+# resource download, only to this bucket and the same resource id.
+BULK_HOST = re.compile(r'[a-z]{2}-[a-z]{3}-[0-9]\.linodeobjects\.com')
+BULK_PREFIX = '/cro-bulk-store-public/dataset/resources/'
+REDIRECTS = {301, 302, 303, 307, 308}
+
+def bulk_redirect(location, approval):
+    """Return the parsed bulk-store URL a CRO redirect may lead to, or refuse."""
+    if approval is None or not location:
+        raise PermissionError('CRO redirect not allowed')
+    target = checked_url(location)
+    _, resource = approval.validate()
+    if not BULK_HOST.fullmatch(target.hostname or '') or not target.path.startswith(BULK_PREFIX + resource + '/'):
+        raise PermissionError('CRO redirect target not allowed')
+    if target.path.rsplit('/', 1)[-1] != DATASETS[approval.dataset][2]:
+        raise PermissionError('CRO redirect file not allowed')
+    return target
+
 def download(url, output, cap, *, resolver=None, connection=PinnedHTTPS, approval=None, deadline=180):
     p = checked_url(url)
     if p.hostname != 'opendata.cro.ie':
         raise PermissionError('Unexpected CRO host')
     if approval is not None:
         approval.validate()
-    ips = public_ips(p.hostname, resolver) if resolver else public_ips(p.hostname)
-    client = connection(p.hostname, ips[0])
     started = time.monotonic(); h = hashlib.sha256(); size = 0
-    try:
-        client.request('GET', p.path + ('?' + p.query if p.query else ''), headers={'User-Agent':'KomodoWorks-Research/0.3','Accept-Encoding':'identity'})
-        response = client.getresponse()
-        if response.status != 200:
-            raise PermissionError(f'CRO response not allowed (HTTP {response.status})')
-        if response.getheader('Content-Encoding','identity').lower() != 'identity':
-            raise PermissionError('CRO response not allowed (unsupported content encoding)')
-        length = response.getheader('Content-Length')
-        if length and int(length) > cap:
-            raise ValueError('Response too large')
-        while True:
-            if time.monotonic() - started > deadline:
-                raise TimeoutError('Download deadline')
-            block = response.read(64 * 1024)
-            if not block:
-                break
-            size += len(block)
-            if size > cap:
+    for hop in range(2):
+        ips = public_ips(p.hostname, resolver) if resolver else public_ips(p.hostname)
+        client = connection(p.hostname, ips[0])
+        try:
+            client.request('GET', p.path + ('?' + p.query if p.query else ''), headers={'User-Agent':'KomodoWorks-Research/0.3','Accept-Encoding':'identity'})
+            response = client.getresponse()
+            if response.status in REDIRECTS and hop == 0 and url == getattr(approval, 'resource_url', None):
+                p = bulk_redirect(response.getheader('Location'), approval)
+                continue
+            if response.status != 200:
+                raise PermissionError(f'CRO response not allowed (HTTP {response.status})')
+            if response.getheader('Content-Encoding','identity').lower() != 'identity':
+                raise PermissionError('CRO response not allowed (unsupported content encoding)')
+            length = response.getheader('Content-Length')
+            if length and int(length) > cap:
                 raise ValueError('Response too large')
-            h.update(block); output.write(block)
-        if not size or (length and size != int(length)):
-            raise ValueError('Incomplete response')
-        return {'sha256':h.hexdigest(),'bytes':size,'etag':response.getheader('ETag'),'last_modified':response.getheader('Last-Modified')}
-    finally:
-        client.close()
+            while True:
+                if time.monotonic() - started > deadline:
+                    raise TimeoutError('Download deadline')
+                block = response.read(64 * 1024)
+                if not block:
+                    break
+                size += len(block)
+                if size > cap:
+                    raise ValueError('Response too large')
+                h.update(block); output.write(block)
+            if not size or (length and size != int(length)):
+                raise ValueError('Incomplete response')
+            return {'sha256':h.hexdigest(),'bytes':size,'etag':response.getheader('ETag'),'last_modified':response.getheader('Last-Modified')}
+        finally:
+            client.close()
+    raise PermissionError('CRO redirect not allowed')
 
 def validate_file(path, dataset):
     if dataset == 'companies':
