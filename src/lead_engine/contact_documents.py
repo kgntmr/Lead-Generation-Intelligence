@@ -101,9 +101,11 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
     soup=BeautifulSoup(raw,'html.parser')
     for t in soup(['script','style','noscript','template','iframe','svg']):t.decompose()
     for t in soup.select('[hidden],[aria-hidden="true"]'):t.decompose()
-    heading=' '.join(t.get_text(' ',strip=True) for t in soup.select('h1,h2')[:12])
+    # Section headings count too: leadership grids are often titled at h3/h4
+    # under a generic page heading such as "Our People".
+    heading=' '.join(t.get_text(' ',strip=True) for t in soup.select('h1,h2,h3,h4')[:24])
     # First-party management context only, never infer employer for third parties.
-    leadership=first_party and bool(re.search(r'\b(?:our\s+team|leadership(?:\s+team)?|management\s+team|executive\s+team|board\s+of\s+directors|meet\s+the\s+team)\b',heading,re.I))
+    leadership=first_party and bool(re.search(r'\b(?:our\s+team|our\s+people|leadership(?:\s+team)?|management\s+team|executive\s+team|board\s+of\s+directors|meet\s+the\s+team)\b',heading,re.I))
     out=[];seen=set()
     def add(name,title,employer,tag,loc,implicit=False):
         if len(out)>=20:return
@@ -121,9 +123,12 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
         elif len(cells)==2 and leadership:add(cells[0],cells[1],None,row,f'HTML table row {i+1}',True)
     # Structured cards: one name heading and one unambiguous role, with explicit
     # employer field unless this is a reviewed first-party leadership directory.
-    cards=soup.select('article,li,[itemtype*="Person"],.team-member,.team-card,.person-card,.profile-card,.executive-card,.bio-card')[:500]
+    # Grid items are often plain divs (class "member") with the name in a
+    # ".name" element rather than a heading; the one-name/one-role rule below
+    # still applies to every card.
+    cards=soup.select('article,li,[itemtype*="Person"],.team-member,.team-card,.person-card,.profile-card,.executive-card,.bio-card,.member,.staff-member,.team-item')[:500]
     for i,card in enumerate(cards):
-        heads=card.select('h2,h3,h4,h5,[itemprop="name"]')
+        heads=card.select('h2,h3,h4,h5,[itemprop="name"],.name,.member-name,.person-name')
         names={clean(h.get_text(' ',strip=True)) for h in heads if plausible_name(clean(h.get_text(' ',strip=True)))}
         if len(names)!=1:continue
         roles={clean(t.get_text(' ',strip=True)) for t in card.select('[itemprop="jobTitle"],.job-title,.role,.position,p,span')[:50] if match_title(clean(t.get_text(' ',strip=True)),target_ids,mode,custom)}
