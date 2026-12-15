@@ -370,3 +370,40 @@ def test_robot_auth_or_rate_limit_is_not_permission():
         def fetch(*_):
             raise HTTPStatusError(status_code)
         assert robots_rules(SITE, approval(), Budget(2), fetch) is None
+
+
+def test_homepage_redirect_is_a_new_candidate_not_ownership_evidence(prod_store, seeded):
+    store = prod_store
+    ident, _ = cold_request(store, seeded)
+    other = 'synthetic-trading-brand.example.org'
+    calls = []
+    def fetch(policy, runtime):
+        url = policy['url']
+        calls.append(url)
+        if url == 'https://' + SITE + '/':
+            return None, {'redirect_target': 'https://' + other + '/'}
+        if url == 'https://' + other + '/':
+            return HOME.replace(SITE.encode(), other.encode()), {}
+        raise HTTPStatusError(404)
+    out = resolve_request(store, ident, approval(), fetcher=fetch)
+    assert out['outcomes'] == {'verified': 1}
+    assert calls.index('https://' + other + '/robots.txt') < calls.index('https://' + other + '/')
+    with store.engine.connect() as c:
+        assert reviewed_websites(c, seeded['a']) == {other}
+
+
+def test_homepage_redirect_without_identity_never_verifies(prod_store, seeded):
+    store = prod_store
+    ident, _ = cold_request(store, seeded)
+    other = 'unrelated.example.org'
+    def fetch(policy, runtime):
+        url = policy['url']
+        if url == 'https://' + SITE + '/':
+            return None, {'redirect_target': 'https://' + other + '/'}
+        if url == 'https://' + other + '/':
+            return b'<html><title>Unrelated company</title></html>', {}
+        raise HTTPStatusError(404)
+    resolve_request(store, ident, approval(), fetcher=fetch)
+    with store.engine.connect() as c:
+        assert reviewed_websites(c, seeded['a']) == set()
+        assert not list(c.execute(select(source_policies)))
