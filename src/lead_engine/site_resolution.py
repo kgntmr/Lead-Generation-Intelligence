@@ -43,7 +43,7 @@ CONTACT_PAGE = re.compile(r'contact|about|our[-_ /]company|team|management|leade
 CONTACT_FIELDS = ['company_channel', 'email', 'pattern_examples', 'phone', 'profile', 'role']
 PURPOSE = 'professional business contact research'
 RECHECK = timedelta(days=30)
-OWNERSHIP_RULE_VERSION = 5
+OWNERSHIP_RULE_VERSION = 6
 USER_AGENT = 'KomodoWorks-Research'
 
 
@@ -311,9 +311,9 @@ def registry_identity(c,company):
                      .order_by(runs.c.finished_at.desc(),runs.c.snapshot_id.desc()).limit(1)).scalar_one_or_none()
     if not latest:return {},[]
     q=select(claims).where(claims.c.subject_id==company['id'],claims.c.snapshot_id==latest,
-                           claims.c.predicate.in_(['registry_site_identity','registry_observation']),
+                           claims.c.predicate.in_(['registry_site_identity','registry_street_identity','registry_observation']),
                            claims.c.status.in_(['observed','accepted']))
-    postal=set();sectors=set();proof=[];current_name=False
+    postal=set();streets=set();sectors=set();proof=[];current_name=False
     for row in c.execute(q).mappings():
         if not fresh({**row,'status':'accepted'}):continue
         value=json.loads(row['value_json'])
@@ -321,11 +321,17 @@ def registry_identity(c,company):
         if row['predicate']=='registry_site_identity':
             digest=value.get('registered_eircode')
             if isinstance(digest,str) and re.fullmatch(r'[0-9a-f]{64}',digest):postal.add(digest);proof.append(row['id'])
+        elif row['predicate']=='registry_street_identity':
+            digest=value.get('digest'); tokens=value.get('tokens')
+            if isinstance(digest,str) and re.fullmatch(r'[0-9a-f]{64}',digest) and type(tokens)is int and 4<=tokens<=20:
+                streets.add((digest,tokens));proof.append(row['id'])
         elif value.get('status')=='Normal' and isinstance(value.get('legal_name'),str) and legal_name(value['legal_name'])==legal_name(company['label']):
             current_name=True;proof.append(row['id'])
             if value.get('sector_candidate') in {'manufacturing','wholesale','distribution'}:sectors.add(value['sector_candidate'])
     if not current_name:return {},[]
+    street=next(iter(streets)) if len(streets)==1 else None
     return {'registered_eircode':next(iter(postal)) if len(postal)==1 else None,
+            'registered_street':{'digest':street[0],'tokens':street[1]} if street else None,
             'sector':next(iter(sectors)) if len(sectors)==1 else None},proof
 
 
@@ -379,7 +385,7 @@ def search_registration_is_first_party(pages, label):
     Search-discovered domains need first-party branding at the home page or
     an explicit legal statement that the named company operates the site.
     """
-    from .site_identity import page_text, branded_name, name_tokens
+    from .site_identity import page_text, branded_name, name_tokens, explicit_site_operator
     phrase = ' '.join(name_tokens(label))
     if not phrase:
         return False
@@ -394,7 +400,7 @@ def search_registration_is_first_party(pages, label):
         path = urlsplit(url).path.rstrip('/')
         if path in ('', '/home', '/index.html', '/index.php') and branded_name(soup, label):
             return True
-        if operator.search(' '.join(name_tokens(text))):
+        if operator.search(' '.join(name_tokens(text))) or explicit_site_operator(text,label):
             return True
     return False
 
@@ -454,20 +460,20 @@ def resolve_company(store, company, approval, budget, fetcher, *, locator=None):
             outcome = 'unreachable' if outcome in {'no_candidate', 'robots_unavailable'} else outcome
             continue
         result = verify_site(pages, label, cro_number=cro, **identity, directory_evidence=directories)
-        if (domain in search_domains and result['basis']=='registration'
+        if (domain in search_domains and result['status']=='verified'
                 and not search_registration_is_first_party(pages, label)):
             result={'status':'unverified','basis':'registration_without_first_party_context','evidence':[]}
         # Do not keep unverified search-result URLs as a search-results database.
         # A failed candidate still receives a company-level attempt receipt below.
         if domain in search_domains and result['status']!='verified':
-            if result['status']=='conflict':
-                # Preserve explicit conflicts observed directly on the website.
+            if result['status']=='conflict' and search_registration_is_first_party(pages,label):
+                # Preserve explicit conflicts on first-party candidates only.
                 pass
             else:
-                outcome = result['status']
+                outcome = 'unverified' if result['status']=='conflict' else result['status']
                 continue
         proof=[]
-        if result['basis']=='corroborated_address':
+        if result['basis'] in {'corroborated_address','corroborated_unique_street'}:
             proof=registry_proof
             result['evidence'].append('https://opendata.cro.ie/dataset/companies')
         elif result['basis']=='corroborated_directories':
@@ -599,6 +605,7 @@ def diagnose_request(store, request_id):
                 value = json.loads(raw)
                 attempts.append({k:value.get(k) for k in ('domain','status','basis','rule_version','evidence_urls')})
             out.append({'company':company['label'],'registered_eircode_available':bool(identity.get('registered_eircode')),
+                        'unique_registered_street_available':bool(identity.get('registered_street')),
                         'verified_websites':sorted(reviewed_websites(c,company['id'])),'attempts':attempts})
     return {'request':request_id,'companies':out,'research':state(store,request_id)}
 
