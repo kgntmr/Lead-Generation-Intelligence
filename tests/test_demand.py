@@ -115,3 +115,23 @@ def test_postgres_demand_concurrent(monkeypatch):
     r=status(store,'synthetic-concurrency',ids[0])
     assert len(r['qualified'])==1 and r['state']=='completed'
     store.engine.dispose()
+
+
+def test_strict_scan_budget_reaches_reviewed_accounts(prod_store, seeded, monkeypatch):
+    from lead_engine import demand
+    monkeypatch.setattr(demand, 'MAX_SCANNED', 1)
+    with prod_store.engine.begin() as c:
+        for i in range(10):
+            add_company(prod_store,c,seeded['snap'],i)
+        target=add_company(prod_store,c,seeded['snap'],11,True)
+        prod_store.claim(c,seeded['a'],'qualification_evidence',{},seeded['snap'],'pending')
+    body=LeadRequest(count=1,request_key='strict-qualified',include_provisional=False)
+    ident=submit(prod_store,'owner',body)
+    step(prod_store,'owner',ident)
+    result=status(prod_store,'owner',ident)
+    assert result['scanned']==1
+    assert [r['id'] for r in result['qualified']]==[target]
+    assert not result['provisional']
+    with prod_store.engine.begin() as c:
+        prod_store.claim(c,target,'qualification_evidence',{},seeded['snap'],'conflict',status='accepted')
+    assert not status(prod_store,'owner',ident)['qualified']

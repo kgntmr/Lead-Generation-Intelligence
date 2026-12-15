@@ -16,7 +16,7 @@ from .titles import linkedin_reference,match_title,CONCEPTS
 from .email_patterns import business_email as named_email
 from .contact_export import fixed_line,company_profile
 from .discovery_scope import crawl,validate_fields as validate_scope,family,in_scope,document_locator,reviewed_websites
-from .contact_documents import parse_visible,company_channels
+from .contact_documents import parse_visible,company_channels,contact_page_channels
 from .domain_context import label as scope_label
 from .public_document import kind as document_kind,blocks as document_blocks
 from . import research_controls
@@ -246,6 +246,10 @@ def collect(store,job,*,fetcher=fetch):
                 company_obs=identity_observations(raw,company_name,registration)
             if allowed&{'company_channel','company_profile'} and document_kind(raw)=='html':
                 company_obs=parse_company(raw,domain,company_name)+company_channels(raw,domain,company_name,first_party)
+                if 'company_channel' in allowed:
+                    for channel in contact_page_channels(raw,url,domain,first_party):
+                        if not any(old[:2]==channel[:2] for old in company_obs):
+                            company_obs.append(channel)
         except (ValueError,TypeError,TimeoutError):
             failures+=1;continue
         except subprocess.TimeoutExpired:
@@ -263,8 +267,10 @@ def collect(store,job,*,fetcher=fetch):
             snap=store.snapshot(c,sid,sha,len(obs)+len(company_obs))
             category='identity_only' if allowed=={'company_identity_discovery'} else 'first_party' if first_party else 'third_party'
             method='pdf_ocr' if raw.startswith(b'%PDF-') and any('(OCR' in x['locator'] for x in obs) else 'pdf_text' if raw.startswith(b'%PDF-') else 'html_jsonld_visible' if document_kind(raw)=='html' else document_kind(raw)
+            if obfuscated and 'email' in allowed:
+                from .document_evidence import PROTECTED_HTML
+                method=PROTECTED_HTML
             doc_id=record(c,job,company_id,snap,url,sha,category,published,method,mode,len(obs)+len(company_obs))
-            if obfuscated:store.claim(c,company_id,'email_obfuscation',{'url':url},snap,document_locator(url,'email-protection'),status='observed')
             receipts.append({'url':url,'sha256':sha,'snapshot_id':snap,'document_evidence_id':doc_id,'method':method,'observations':len(obs)+len(company_obs)})
             for pred,val,loc in company_obs:
                 if (pred=='business_channel' and 'company_channel' in allowed) or (pred=='company_profile' and 'company_profile' in allowed) or (pred=='mail_domain' and allowed=={'mail_domain_discovery'}) or (pred=='company_identity_observation' and allowed=={'company_identity_discovery'}):

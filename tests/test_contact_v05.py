@@ -101,3 +101,39 @@ def test_private_wake_contract(prod_store,seeded):
         stamp=int(time.time())
         assert c.post('/internal/run',headers={'X-KW-Wake-Timestamp':str(stamp),'X-KW-Wake-Signature':signature(secret,'run',ident,stamp)},json={'request_id':ident}).status_code==202
         assert state(prod_store,ident)['candidate_observations']==1
+
+
+def test_contact_page_inbox_outside_footer(prod_store, seeded):
+    from lead_engine.contact_documents import contact_page_channels
+    company, ident, _, body = fixture(prod_store, seeded)
+    url = 'https://example.org/contact-us/'
+    page = b'''<h1>Contact us</h1>
+        <a href="mailto:Info@Example.org?subject=Query">Email</a>
+        <a href="mailto:info@example.org">Email us</a>
+        <a href="mailto:person@example.org">Director</a>
+        <a href="mailto:info@example.org.other">Other</a>
+        <template><a href="mailto:sales@example.org">Hidden</a></template>'''
+    assert not contact_page_channels(page, url, 'example.org', False)
+    assert not contact_page_channels(page, url, 'example.net', True)
+    assert not contact_page_channels(page, url+'team', 'example.org', True)
+    assert not contact_page_channels(b'<h1>Contact us</h1>', url, 'example.org', True)
+    register(prod_store, {'company_id': company, 'source_id': 'synthetic-inbox',
+        'url': url, 'approved_by': 'synthetic', 'licence': 'fixture',
+        'purpose': 'professional business contact research',
+        'expires_at': (utcnow()+timedelta(days=7)).isoformat(),
+        'allowed_fields': ['company_channel'], 'domain': 'example.org',
+        'permission_ref': 'synthetic source approval', 'version': 1})
+    result = run_request(prod_store, ident, fetcher=lambda *_: (page, {}))
+    assert result['state'] == 'completed'
+    with prod_store.engine.connect() as c:
+        pending = list(c.execute(select(claims).where(claims.c.subject_id==company,
+            claims.c.predicate=='business_channel', claims.c.status=='pending')).mappings())
+        assert sorted(json.loads(r['value_json'])['value'] for r in pending)==[url,'info@example.org']
+        assert project_company(prod_store,c,company,body,ident)[0]['best_contact_channel']=='none'
+    for row in pending:
+        accept(prod_store,row['id'],'synthetic-reviewer')
+    with prod_store.engine.connect() as c:
+        lead = project_company(prod_store,c,company,body,ident)[0]
+        assert lead['company_email_address']=='info@example.org'
+        assert lead['company_contact_page_url']==url
+        assert not lead['contact_email_address']

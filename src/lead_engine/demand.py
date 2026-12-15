@@ -132,14 +132,14 @@ def superseded_registry_snapshots(c):
     latest=max(rows,key=lambda r:(str(r[1]),r[0]))[0]
     return {r[0] for r in rows if r[0]!=latest}
 
-def candidate(store,c,row,body):
+def candidate(store,c,row,body,*,superseded=None):
     ident=row['id']
     if store.blocked(c,ident):return None
     evidence=list(c.execute(select(claims).where(claims.c.subject_id==ident,
         claims.c.predicate.in_(['registry_observation','qualification_evidence','description','technology','business_event']),
         claims.c.status.in_(['accepted','observed']))).mappings())
     sectors=set();terms=[row['label']]; evidence_ids=[];unknown_activity=False;other_modern_activity=False
-    superseded=superseded_registry_snapshots(c)
+    if superseded is None:superseded=superseded_registry_snapshots(c)
     for r in evidence:
         if r['status']=='accepted' and not current(r):continue
         # W1/A1: after a CRO refresh only the latest register snapshot counts;
@@ -220,7 +220,15 @@ def scan_query(c,actor,ident,body,cursor):
     q=select(entities).where(entities.c.kind.in_(ACCOUNT_KINDS),entities.c.id>cursor,
         ~entities.c.id.in_(select(suppressions.c.entity_id)))
     if body.account_ids:q=q.where(entities.c.id.in_(body.account_ids))
-    else:q=q.where(~entities.c.id.in_(awaiting_sector_evidence()))
+    if not body.include_provisional:
+        # Without accepted financial evidence an account cannot qualify.
+        # Apply this before the scan cap. candidate() still checks freshness,
+        # conflicts, requested scope, suppression and thresholds.
+        reviewed=select(claims.c.subject_id).where(
+            claims.c.predicate=='qualification_evidence',claims.c.status=='accepted')
+        q=q.where(entities.c.id.in_(reviewed))
+    elif not body.account_ids:
+        q=q.where(~entities.c.id.in_(awaiting_sector_evidence()))
     if body.only_new:
         previous=select(results.c.entity_id).join(requests,requests.c.id==results.c.request_id).where(requests.c.actor==actor,requests.c.id!=ident)
         q=q.where(~entities.c.id.in_(previous))
@@ -237,10 +245,11 @@ def step(store,actor,ident):
         body=LeadRequest.model_validate_json(r['request_json'])
         # Refresh prior results at each checkpoint. Keep no stale qualified count.
         kept=c.execute(select(results.c.entity_id,results.c.status_at_discovery).where(results.c.request_id==ident)).all()
+        superseded=superseded_registry_snapshots(c)
         counts={'qualified':0,'provisional':0}
         for eid,_ in kept:
             e=c.execute(select(entities).where(entities.c.id==eid)).mappings().first()
-            fresh=candidate(store,c,e,body) if e else None
+            fresh=candidate(store,c,e,body,superseded=superseded) if e else None
             if not fresh:c.execute(results.delete().where(results.c.request_id==ident,results.c.entity_id==eid));continue
             kind='qualified' if fresh['qualification']['status']=='qualified' else 'provisional'
             counts[kind]+=1
@@ -253,7 +262,7 @@ def step(store,actor,ident):
             for row in c.execute(scan_query(c,actor,ident,body,'').where(entities.c.id.in_(listed)).order_by(entities.c.id).limit(BATCH)).mappings():
                 if counts['qualified']>=body.count:break
                 if row['id'] in taken:continue
-                item=candidate(store,c,row,body)
+                item=candidate(store,c,row,body,superseded=superseded)
                 if not item:continue
                 kind='qualified' if item['qualification']['status']=='qualified' else 'provisional'
                 if counts[kind]>=body.count:continue
@@ -266,7 +275,7 @@ def step(store,actor,ident):
             if counts['qualified']>=body.count or scanned>=MAX_SCANNED:break
             scanned+=1;cursor=row['id']
             if row['id'] in taken:continue
-            item=candidate(store,c,row,body)
+            item=candidate(store,c,row,body,superseded=superseded)
             if not item:continue
             kind='qualified' if item['qualification']['status']=='qualified' else 'provisional'
             if counts[kind]>=body.count:continue
@@ -286,9 +295,10 @@ def change(store,actor,ident,action):
 def status(store,actor,ident):
     with store.engine.connect() as c:
         r=find_request(c,actor,ident);body=LeadRequest.model_validate_json(r['request_json'])
+        superseded=superseded_registry_snapshots(c)
         out={'qualified':[],'provisional':[]}
         for e in c.execute(select(entities).join(results,results.c.entity_id==entities.c.id).where(results.c.request_id==ident).order_by(entities.c.id)).mappings():
-            item=candidate(store,c,e,body)
+            item=candidate(store,c,e,body,superseded=superseded)
             if not item:continue
             item['contacts']=fallback(store,c,item['id']) if 'company_channel' in body.target_fields else []
             item['people_status']='named_contact_processing_disabled'

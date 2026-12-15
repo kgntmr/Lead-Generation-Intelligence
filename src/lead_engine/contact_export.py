@@ -141,7 +141,9 @@ def project_company(store,c,company_id,body,request_id,*,enhanced=None,person_id
             # W1/A7: truthful origin when no address is exported.
             from .contact_status import classify
             channel=next((row[k] for k in ('department_email_address','company_email_address','department_phone_number','company_phone_number','company_contact_page_url') if row.get(k)),None)
-            hidden=c.execute(select(claims.c.id).where(claims.c.subject_id==company_id,claims.c.predicate=='email_obfuscation').limit(1)).first() is not None
+            from .document_evidence import protected_email_seen
+            # Also read legacy local observations collected before receipt tracking.
+            hidden=protected_email_seen(c,company_id,request_id) or c.execute(select(claims.c.id).where(claims.c.subject_id==company_id,claims.c.predicate=='email_obfuscation').limit(1)).first() is not None
             origin=classify(channel=channel,obfuscated=hidden)
             row['contact_email_origin']=origin['address_origin']
             if origin['address_origin']=='unknown':row['contact_email_address_status']=origin['reason']

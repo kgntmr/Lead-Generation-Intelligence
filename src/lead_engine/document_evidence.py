@@ -22,6 +22,21 @@ documents=Table('professional_document_evidence',m,
     Column('retrieved_at',DateTime(timezone=True),nullable=False),
     Column('expires_at',DateTime(timezone=True),nullable=False))
 
+# Page metadata, not a contact claim. Keep it under the receipt's existing
+# expiry, request ownership and suppression controls.
+PROTECTED_HTML = 'html_jsonld_visible_email_protected'
+
+
+def protected_email_seen(c, company_id, request_id):
+    return c.execute(select(documents.c.id).where(
+        documents.c.company_id == company_id,
+        documents.c.request_id == request_id,
+        documents.c.source_category == 'first_party',
+        documents.c.extraction_method == PROTECTED_HTML,
+        documents.c.expires_at > utcnow(),
+    ).limit(1)).first() is not None
+
+
 def record(c,job,company_id,snapshot_id,url,sha,category,published,method,mode,count):
     from .contact_queue import tasks
     request_id=c.execute(select(tasks.c.request_id).where(tasks.c.job_id==job['id'])).scalar_one()

@@ -46,7 +46,7 @@ def test_actual_contact_runtime_roles(monkeypatch):
         url=policy['url']
         if url in {'https://example.org/team','https://industry.example.net/robots.txt'}:barrier.wait()
         if url.endswith('/robots.txt'):return b'User-agent: *\nDisallow:\n',{}
-        return (source_html() if url.endswith('/team') else b'<html>No records</html>'),{}
+        return (source_html()+b'<a href="/cdn-cgi/l/email-protection">protected</a>' if url.endswith('/team') else b'<html>No records</html>'),{}
     research=run_request(worker,ident,fetcher=parallel_fetch)
     assert research['candidate_observations']==1 and research['jobs']=={'completed':2}
     assert research['documents_researched']==2
@@ -55,7 +55,13 @@ def test_actual_contact_runtime_roles(monkeypatch):
         assert len(pending)==4
         with pytest.raises(DBAPIError),c.begin_nested():
             c.execute(text("UPDATE claims SET status='accepted' WHERE id=:id"),{'id':pending[0]['id']})
-    with reader.engine.connect() as c:assert project_company(reader,c,company,body,ident)[0]['contact_display_name']==''
+    with reader.engine.connect() as c:
+        from lead_engine.document_evidence import protected_email_seen
+        assert protected_email_seen(c,company,ident)
+        assert not protected_email_seen(c,company,'other-request')
+        projected=project_company(reader,c,company,body,ident)[0]
+        assert projected['contact_display_name']==''
+        assert projected['contact_email_address_status']=='obfuscated_on_site'
     for field in ('works_at','professional_profile','professional_email_candidate','professional_phone'):
         accept(reviewer,next(x['id'] for x in pending if x['predicate']==field),'synthetic-reviewer')
     with reader.engine.begin() as c:

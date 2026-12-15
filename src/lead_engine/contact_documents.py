@@ -178,3 +178,40 @@ def company_channels(raw,domain,company,first_party):
             sig=json.dumps([pred,val],sort_keys=True)
             if sig not in seen:out.append((pred,val,f'HTML company contact block {i+1}'));seen.add(sig)
     return out[:20]
+
+
+def contact_page_channels(raw, url, domain, first_party):
+    """Pending channels from clear contact pages on the reviewed domain."""
+    from urllib.parse import urlsplit
+    from .discovery_scope import clean_url
+    if not first_party:
+        return []
+    try:
+        page = urlsplit(clean_url(url))
+    except (ValueError, PermissionError):
+        return []
+    if page.hostname.removeprefix('www.') != domain:
+        return []
+    if not re.fullmatch(r'/(?:[a-z]{2}/)?(?:pages/)?(?:contact(?:-us)?|get-in-touch)/?', page.path, re.I):
+        return []
+    soup = BeautifulSoup(raw, 'html.parser')
+    for el in soup.select('script,style,template,noscript,[hidden]'):
+        el.decompose()
+    if not any(re.match(r'^(?:contact\b|get in touch\b)', h.get_text(' ', strip=True), re.I)
+               for h in soup.select('h1,h2,title')[:12]):
+        return []
+    inboxes = set()
+    for link in soup.select('a[href]')[:500]:
+        href = link.get('href', '').strip().lower().partition('?')[0]
+        if href.startswith('mailto:'):
+            address = href[7:]
+            local, _, host = address.partition('@')
+            if local in GENERIC and host == domain:
+                inboxes.add(address)
+    if not inboxes and not soup.select_one('form textarea, a[href^="tel:"]'):
+        return []
+    def observation(kind, value):
+        return ('business_channel', {'kind': kind, 'owner': 'company', 'published': True,
+                                     'value': value}, 'First-party contact page: ' + kind)
+    return [observation('contact_page', url)] + [
+        observation('general_email', address) for address in sorted(inboxes)]
