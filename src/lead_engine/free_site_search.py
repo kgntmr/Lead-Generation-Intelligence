@@ -23,6 +23,7 @@ MAX_RESPONSE = 1_000_000
 # site's independent first-party ownership checks.
 DIRECTORIES = EXCLUDED | {'google.com','google.ie','bing.com','wikipedia.org',
     'solocheck.ie','vision-net.ie','irishcompanyinfo.com','companycheck.co.uk',
+    'companycheck.ie','everycompanyever.ie','details.ie','globaldatabase.com',
     'goldenpages.ie','kompass.com','crunchbase.com','opencorporates.com',
     'cro.ie','yell.com','europages.com','businesses.ie','maps.google.com'}
 
