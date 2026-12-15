@@ -115,6 +115,13 @@ class KeylessSearch:
         return result
 
     def links(self,label):
+        return self._search({
+            'objective':'Locate the official Irish company website and public legal or contact page for '+label[:125]+'. Return candidate URLs.',
+            'search_queries':[query_for(label),label[:100]+' Ireland contact'],
+        },lambda rows: candidate_links(rows,label))
+
+    def _search(self,arguments,project):
+        """One bounded lookup. Project the response in memory without caching it."""
         if self.failure or self.attempts>=MAX_QUERIES:return []
         import httpx
         self.attempts+=1
@@ -131,10 +138,7 @@ class KeylessSearch:
                     raise ValueError('Unsupported MCP protocol')
                 self.protocol=version;self.initialized=True
                 self.rpc(client,'notifications/initialized',{},notification=True)
-            query=query_for(label)
-            result=self.rpc(client,'tools/call',{'name':'web_search','arguments':{
-                'objective':'Locate the official Irish company website and public legal or contact page for '+label[:125]+'. Return candidate URLs.',
-                'search_queries':[query,label[:100]+' Ireland contact']}})
+            result=self.rpc(client,'tools/call',{'name':'web_search','arguments':arguments})
             if result.get('isError'):raise SearchUnavailable('tool_error')
             data=result.get('structuredContent')
             if not isinstance(data,dict):
@@ -148,7 +152,7 @@ class KeylessSearch:
             if not isinstance(data,dict) or not isinstance(data.get('results'),list):
                 raise ValueError('Search result contract')
             self.completed+=1
-            return candidate_links(data['results'],label)
+            return project(data['results'][:MAX_RESULTS])
         except SearchUnavailable as exc:
             self.failure=str(exc);return []
         except (ValueError,TypeError,AttributeError,httpx.HTTPError):

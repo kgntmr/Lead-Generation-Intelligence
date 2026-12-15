@@ -160,3 +160,49 @@ def test_html_directory_can_run_without_external_search():
     """)
     rows=recover(account,[page],[],'UNKNOWN')['rows']
     assert [r['contact_email_address'] for r in rows]==['mary.jones@example.org']
+
+
+def test_find_contacts_no_search_without_opt_in_and_no_guess_export():
+    from lead_engine.find_contacts import find
+    team=dict(url='https://example.org/staff',excerpt='## Mary Jones\nCFO\nmary@example.org')
+    report=find(company,'example.org',[team])
+    assert report['search'] is None and report['routing']['status']=='UNKNOWN'
+    assert report['rows'][0]['contact_email_address']=='mary@example.org'
+    assert 'profile_evidence' not in report['rows'][0] and 'email_hypotheses' not in report['rows'][0]
+    for wrong in (dict(team,url='https://not-example.org'),dict(team,contact_email_address='answer')):
+        with pytest.raises(ValueError):
+            find(company,'example.org',[wrong])
+
+
+def test_find_contacts_stops_on_quota_and_preserves_partial_results():
+    import httpx
+    from lead_engine.find_contacts import find
+    from lead_engine.free_site_search import KeylessSearch
+    calls=[]
+    def handler(request):
+        data=json.loads(request.content)
+        assert 'authorization' not in request.headers
+        if data['method']=='initialize':
+            result=dict(protocolVersion='2025-03-26')
+        elif data['method']=='notifications/initialized':
+            return httpx.Response(202)
+        else:
+            assert data['params']['name']=='web_search'
+            assert 'Mary Jones' not in str(data) and 'mary@' not in str(data)
+            calls.append(data)
+            if len(calls)>1:
+                return httpx.Response(429)
+            entry=dict(url='https://example.org/team',excerpts=['### Mary Jones\nCFO\nmary@example.org'])
+            result={'structuredContent':{'results':[entry]}}
+        return httpx.Response(200,json={'id':data['id'],'result':result})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        report=find(company,'example.org',[],locator=KeylessSearch(client=client))
+    assert report['search']['failure']=='http_429' and len(calls)==2
+    assert report['rows'][0]['contact_email_address']=='mary@example.org'
+    assert '### Mary Jones' not in json.dumps(report)
+
+
+def test_public_headline_cannot_contradict_current_position():
+    for headline in ('Finance Director at Elsewhere','Managing Director at Example Foods Ltd'):
+        assert not profiles([dict(profile,title='Áine O’Brian - '+headline)],company)
+    assert profiles([dict(profile,title='Áine O’Brian - Finance Director at Example Foods')],company)

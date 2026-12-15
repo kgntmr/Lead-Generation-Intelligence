@@ -71,6 +71,11 @@ def from_result(result,company):
     aliases={company_key(company)}
     if ' - ' in company:
         aliases.update(company_key(p) for p in company.split(' - ') if len(p.split())>=3)
+    headline=re.split(r'\s+[-–|]\s+',result['title'],maxsplit=1)
+    if len(headline)==2:
+        stated=re.split(r'\s+(?:at|@)\s+',headline[1].split(' | ')[0],maxsplit=1,flags=re.I)
+        if len(stated)==2 and company_key(stated[1]) not in aliases:
+            return None
     for boundary in re.finditer(r'\s+',position[:160]):
         if company_key(position[:boundary.start()]) not in aliases:
             continue
@@ -87,6 +92,8 @@ def from_result(result,company):
         if len(dates)>1 or (dates and dates[0]>date.today().isoformat()):
             return None
         concept=ROLES[role.casefold()]
+        if len(headline)==2 and len(stated)==2 and ROLES.get(stated[0].casefold(),concept)!=concept:
+            return None
         return dict(name=name,title=role,concept=concept,url=url,start=dates[0] if dates else '',
                     evidence=first[:min(260,boundary.end()+len(role)+35)])
     return None
