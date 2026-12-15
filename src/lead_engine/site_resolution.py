@@ -583,15 +583,39 @@ def pending_requests(c, days=7, limit=50):
     return out
 
 
+def diagnose_request(store, request_id):
+    """Owner-only read-only company identity diagnostics; no contacts or secrets."""
+    with store.engine.connect() as c:
+        companies = request_companies(c, request_id, 100)
+        from .discovery_scope import reviewed_websites
+        from .contact_queue import state
+        out = []
+        for company in companies:
+            identity, _ = registry_identity(c, company)
+            attempts = []
+            for raw in c.execute(select(claims.c.value_json).where(
+                claims.c.subject_id==company['id'], claims.c.predicate=='site_resolution')
+                .order_by(claims.c.observed_at.desc()).limit(30)).scalars():
+                value = json.loads(raw)
+                attempts.append({k:value.get(k) for k in ('domain','status','basis','rule_version','evidence_urls')})
+            out.append({'company':company['label'],'registered_eircode_available':bool(identity.get('registered_eircode')),
+                        'verified_websites':sorted(reviewed_websites(c,company['id'])),'attempts':attempts})
+    return {'request':request_id,'companies':out,'research':state(store,request_id)}
+
+
 def main():
     import argparse
     from .store import Store
     p = argparse.ArgumentParser(description='Owner task: resolve first-party sites for selected companies (no search)')
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument('--request')
+    g.add_argument('--diagnose', help='Read existing ownership and research receipts without fetching')
     g.add_argument('--pending', action='store_true', help='All completed selections from the last 7 days')
     p.add_argument('--recognition', action='store_true', help='Also import the approved recognition lists first')
     a = p.parse_args()
+    if a.diagnose:
+        print(json.dumps(diagnose_request(Store(create_schema=False), a.diagnose)))
+        return
     approval = Approval.from_env()
     if approval is None:
         raise PermissionError('KW_FIRST_PARTY_APPROVAL is not configured')
