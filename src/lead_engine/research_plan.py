@@ -31,7 +31,7 @@ def jobs(company,domain):
                  search_queries=q,max_results=10,conditional=i==6) for i,q in enumerate(queries)]
 
 
-def prepare(rows,dest):
+def prepare(rows,dest,*,expanded=False):
     if not isinstance(rows,list) or not 1<=len(rows)<=100:
         raise ValueError('Expected 1–100 companies')
     hosts=set()
@@ -46,7 +46,7 @@ def prepare(rows,dest):
             raise ValueError('Invalid or repeated company')
         hosts.add(host)
         ident=hashlib.sha256(host.encode()).hexdigest()[:24]
-        plan[ident]=jobs(name,host)
+        plan[ident]=(expanded_jobs if expanded else jobs)(name,host)
         items.append(dict(id=ident,company_name=name,company_domain=host))
     write_private(dest/'inputs.json',dict(items=items,reference_sha256='company-only'))
     write_private(dest/'queries.json',plan)
@@ -58,8 +58,32 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('companies',type=Path)
     parser.add_argument('directory',type=Path)
+    parser.add_argument('--expanded',action='store_true')
     args=parser.parse_args()
-    prepare(json.loads(args.companies.read_text()),args.directory)
+    prepare(json.loads(args.companies.read_text()),args.directory,expanded=args.expanded)
+
+
+
+
+
+def expanded_jobs(company, domain):
+    """Additional replay queries. Live research selects five jobs across both plans."""
+    basic = jobs(company, domain)
+    name = basic[0]['search_queries'][0].removesuffix(' financial controller')
+    short = ' '.join(name.split()[:3])
+    extras = [
+        ('finance and controller profiles', [short+' accountant Ireland', short+' financial controller Ireland',
+                                              'site:linkedin.com '+short+' finance']),
+        ('trade directories, news and published PDF records', [short+' trade directory contacts',
+                                                               short+' news appointments', short+' email filetype:pdf']),
+        ('public employer address conventions', [domain+' email format', short+' staff contact email',
+                                                 domain+' employee email examples']),
+        ('named finance and operations contacts', [short+' financial controller email',
+                                                    domain+' finance director email', short+' staff directory']),
+    ]
+    return basic + [dict(batch=i,company=company,domain=domain,purpose=purpose,
+                         search_queries=queries,max_results=10,conditional=True)
+                    for i,(purpose,queries) in enumerate(extras,7)]
 
 
 if __name__=='__main__':
