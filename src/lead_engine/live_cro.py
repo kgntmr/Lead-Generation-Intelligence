@@ -203,7 +203,7 @@ def refresh_due(store,hours=20):
     # Refresh immediately after upgrading from the legacy import format.
     # acquire() backfills the immutable snapshot idempotently; subsequent
     # runs retain the normal refresh interval.
-    if json.loads(result_json).get('site_identity_v1') is not True:
+    if json.loads(result_json).get('site_identity_v2') is not True:
         return True
     return aware(datetime.fromisoformat(last) if isinstance(last,str) else last)+timedelta(hours=hours)<=utcnow()
 if __name__=='__main__':main()
