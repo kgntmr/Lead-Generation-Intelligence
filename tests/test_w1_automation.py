@@ -511,3 +511,53 @@ def test_locator_uses_published_www_and_its_own_robots_policy(prod_store, seeded
     assert out['outcomes']=={'verified':1}
     assert calls[0]==root+'/robots.txt'
     assert 'https://'+SITE+'/robots.txt' not in calls
+
+
+def test_missing_eircode_uses_only_unique_registered_office(prod_store, seeded, tmp_path):
+    from lead_engine.ingestion import import_cro
+    from lead_engine.site_resolution import registry_identity, prepare_research
+    from lead_engine.store import entities
+    store=prod_store
+    path=tmp_path/'registry-streets.csv'
+    path.write_text('company_num,company_name,company_status,nace_v2_code,eircode,company_address_1,company_address_2\n'
+        '900001,Synthetic Industrial Foods Ltd,Normal,10.11,,Example Business Park,Example Road\n'
+        '900002,Synthetic Packaging Ltd,Normal,10.11,,Shared Industrial Estate,Shared Road\n'
+        '900099,Other Registered Company Ltd,Normal,62.01,,Shared Industrial Estate,Shared Road\n',encoding='utf-8')
+    import_cro(store,path)
+    stats=import_cro(store,path,identity_evidence=True)
+    assert stats['site_identity_unique_streets']==1
+    assert import_cro(store,path,identity_evidence=True)['replayed']
+    with store.engine.connect() as c:
+        a=c.execute(select(entities).where(entities.c.id==seeded['a'])).mappings().one()
+        b=c.execute(select(entities).where(entities.c.id==seeded['b'])).mappings().one()
+        assert registry_identity(c,a)[0]['registered_street']
+        assert registry_identity(c,b)[0]['registered_street'] is None
+    ident=submit(store,'synthetic-owner',LeadRequest(count=1,request_key='street-proof-1',account_ids=[seeded['a']],only_new=False))
+    step(store,'synthetic-owner',ident)
+    assert prepare_research(store,ident)['state']=='blocked_no_verified_sites'
+    root='https://'+SITE
+    home=b'<html><title>Synthetic Industrial Foods</title><p>Synthetic Industrial Foods Ltd</p><a href="/contact">Contact</a></html>'
+    contact=b'<html><section><h3>Contact Details:</h3><p>Example Business Park, Example Road</p><p>info@syntheticindustrialfoods.ie</p></section></html>'
+    out=resolve_request(store,ident,approval(),fetcher=site_fetcher({root+'/':home,root+'/contact':contact}))
+    assert out['outcomes']=={'verified':1}
+    with store.engine.connect() as c:
+        assert reviewed_websites(c,seeded['a'])=={SITE}
+        values=[json.loads(v) for v in c.execute(select(claims.c.value_json).where(claims.c.predicate=='site_resolution')).scalars()]
+        assert any(v.get('basis')=='corroborated_unique_street' and v.get('corroborating_claim_ids') for v in values)
+    assert prepare_research(store,ident)['state']=='pending'
+    assert prepare_research(store,ident)['state']=='pending'
+
+
+def test_operator_statement_must_match_publisher_host():
+    from lead_engine.site_identity import explicit_site_operator
+    text='Synthetic Industrial Foods Ltd ("us", "we", or "our") operates the https://www.syntheticindustrialfoods.ie website.'
+    assert explicit_site_operator(text,'Synthetic Industrial Foods Ltd','https://syntheticindustrialfoods.ie/privacy')
+    assert not explicit_site_operator(text,'Synthetic Industrial Foods Ltd','https://directory.example.org/listing')
+
+
+def test_company_directory_hosts_are_not_first_party_candidates():
+    from lead_engine.free_site_search import candidate_links
+    rows=[{'url':'https://companycheck.ie/company/900001'},
+          {'url':'https://everycompanyever.ie/company/synthetic'},
+          {'url':'https://syntheticindustrialfoods.ie/contact'}]
+    assert candidate_links(rows,'Synthetic Industrial Foods Ltd')==['https://syntheticindustrialfoods.ie/contact']
