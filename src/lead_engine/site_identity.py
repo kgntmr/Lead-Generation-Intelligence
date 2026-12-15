@@ -146,7 +146,7 @@ def explicit_site_operator(text,legal):
     return bool(re.search(r'\b(?:this|the|our) (?:web ?site|site|online store) (?:is )?'
         r'(?:owned|operated|provided|managed) by '+escaped+r'\b'
         r'|\b'+escaped+r'(?: us we or our)? (?:owns|operates|provides|manages) '
-        r'(?:(?:https? [a-z0-9 ]{1,100})|(?:this|the|our)) (?:web ?site|site|online store)\b',flat))
+        r'(?:(?:the )?https? [a-z0-9 ]{1,100}|(?:this|the|our)) (?:web ?site|site|online store)\b',flat))
 
 def verify_site(pages, legal, cro_number=None, address_tokens=(), *,
                 registered_eircode=None, registered_street=None, sector=None, directory_evidence=()):
