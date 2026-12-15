@@ -1,7 +1,8 @@
 """W1 (completes frozen R04 A3/A4): automatic first-party site resolution.
 
-No search API (D3). Candidate domains come from published recognition-list
-links and the legal name (``site_identity.candidate_domains``). For each
+Candidate domains come from published recognition-list links, reviewed aliases,
+legal-name guesses and, only when explicitly enabled for a bounded pilot, a
+credentialless web search locator. Search results are not ownership evidence. For each
 candidate the worker reads robots.txt, prioritises relevant links found on the
 site (including legal notices), and verifies ownership with ``site_identity.verify_site``:
 
@@ -42,7 +43,7 @@ CONTACT_PAGE = re.compile(r'contact|about|our[-_ /]company|team|management|leade
 CONTACT_FIELDS = ['company_channel', 'email', 'pattern_examples', 'phone', 'profile', 'role']
 PURPOSE = 'professional business contact research'
 RECHECK = timedelta(days=30)
-OWNERSHIP_RULE_VERSION = 3
+OWNERSHIP_RULE_VERSION = 4
 USER_AGENT = 'KomodoWorks-Research'
 
 
@@ -56,6 +57,7 @@ class Approval:
     max_fetches: int = 400
     recognition_lists: tuple = field(default_factory=tuple)
     licence: str = 'first-party public company pages'
+    keyless_search: bool = False
 
     def validate(self):
         exp = datetime.fromisoformat(self.expires_at)
@@ -65,6 +67,10 @@ class Approval:
             raise PermissionError('Invalid company budget')
         if type(self.max_fetches) is not int or not 1 <= self.max_fetches <= 800:
             raise PermissionError('Invalid fetch budget')
+        if type(self.keyless_search) is not bool:
+            raise PermissionError('Invalid keyless search approval')
+        if self.keyless_search and self.max_companies > 5:
+            raise PermissionError('Keyless search pilot is limited to five companies')
         for item in self.recognition_lists:
             if set(item) != {'url', 'list_id', 'year'} or urlsplit(item['url']).scheme != 'https' or type(item['year']) is not int:
                 raise PermissionError('Invalid recognition list approval')
@@ -351,7 +357,32 @@ def register_first_party(store, company_id, domain, urls, approval):
     return issued
 
 
-def resolve_company(store, company, approval, budget, fetcher):
+def search_registration_is_first_party(pages, label):
+    """A directory may publish a correct CRO number; that is not its identity.
+    Search-discovered domains need first-party branding at the home page or
+    an explicit legal statement that the named company operates the site.
+    """
+    from .site_identity import page_text, branded_name, name_tokens
+    phrase = ' '.join(name_tokens(label))
+    if not phrase:
+        return False
+    escaped = re.escape(phrase)
+    operator = re.compile(
+        r'\b(?:this|the|our) (?:web ?site|site|online store) (?:is )?'
+        r'(?:owned|operated|provided|managed) by ' + escaped + r'\b'
+        r'|\b' + escaped + r' (?:owns|operates|provides|manages) (?:this|the|our) '
+        r'(?:web ?site|site|online store)\b')
+    for url, raw in pages:
+        text, soup = page_text(raw)
+        path = urlsplit(url).path.rstrip('/')
+        if path in ('', '/home', '/index.html', '/index.php') and branded_name(soup, label):
+            return True
+        if operator.search(' '.join(name_tokens(text))):
+            return True
+    return False
+
+
+def resolve_company(store, company, approval, budget, fetcher, *, locator=None):
     label, cid = company['label'], company['id']
     cro = company['native_id'].removeprefix('CRO:') if (company['native_id'] or '').startswith('CRO:') else None
     with store.engine.connect() as c:
@@ -367,6 +398,9 @@ def resolve_company(store, company, approval, budget, fetcher):
         identity, registry_proof = registry_identity(c, company)
         conflicts = prior_conflicts(c, cid)
     outcome = 'no_candidate'
+    search_links = locator.links(label) if locator is not None else []
+    search_domains = set(candidate_domains('', search_links))
+    links.extend(search_links)
     candidates = candidate_domains(label, links)
     for alias in aliases:
         for domain in candidate_domains(alias):
@@ -392,10 +426,24 @@ def resolve_company(store, company, approval, budget, fetcher):
                     candidates.remove(other)
                 candidates.insert(0, other)
                 links.append(url)
+                if domain in search_domains:
+                    search_domains.add(other)
         if not pages:
             outcome = 'unreachable' if outcome in {'no_candidate', 'robots_unavailable'} else outcome
             continue
         result = verify_site(pages, label, cro_number=cro, **identity, directory_evidence=directories)
+        if (domain in search_domains and result['basis']=='registration'
+                and not search_registration_is_first_party(pages, label)):
+            result={'status':'unverified','basis':'registration_without_first_party_context','evidence':[]}
+        # Do not keep unverified search-result URLs as a search-results database.
+        # A failed candidate still receives a company-level attempt receipt below.
+        if domain in search_domains and result['status']!='verified':
+            if result['status']=='conflict':
+                # Preserve explicit conflicts observed directly on the website.
+                pass
+            else:
+                outcome = result['status']
+                continue
         proof=[]
         if result['basis']=='corroborated_address':
             proof=registry_proof
@@ -443,17 +491,22 @@ def resolve_company(store, company, approval, budget, fetcher):
     return outcome
 
 
-def resolve_request(store, request_id, approval, *, fetcher=None):
+def resolve_request(store, request_id, approval, *, fetcher=None, locator=None):
     approval.validate()
     fetcher = fetcher or default_fetch
     budget = Budget(approval.max_fetches)
+    if approval.keyless_search and locator is None:
+        from .free_site_search import KeylessSearch
+        locator = KeylessSearch()
+    if not approval.keyless_search:
+        locator = None
     with store.engine.connect() as c:
         companies = request_companies(c, request_id, approval.max_companies)
     counts, details = {}, []
     for company in companies:
         before = budget.used
         try:
-            outcome = resolve_company(store, company, approval, budget, fetcher)
+            outcome = resolve_company(store, company, approval, budget, fetcher, locator=locator)
         except BudgetExhausted:
             outcome = 'budget_exhausted'
         counts[outcome] = counts.get(outcome, 0) + 1
@@ -461,7 +514,9 @@ def resolve_request(store, request_id, approval, *, fetcher=None):
         if outcome == 'budget_exhausted':
             break
     return {'companies': len(companies), 'companies_attempted': len(details),
-            'fetches': budget.used, 'outcomes': counts, 'company_outcomes': details}
+            'fetches': budget.used, 'outcomes': counts, 'company_outcomes': details,
+            'keyless_search': locator.summary() if locator is not None else {'state':'disabled'},
+            'paid_requests': 0}
 
 
 def import_recognition(store, approval, *, fetcher=None):
