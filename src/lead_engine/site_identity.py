@@ -137,16 +137,19 @@ def registered_street_match(soup,legal,signature):
     return False
 
 
-def explicit_site_operator(text,legal):
-    """Only explicit first-party operator wording, not a directory's profile."""
+def explicit_site_operator(text,legal,url):
+    """Match explicit first-party operator wording tied to this publisher."""
     phrase=' '.join(name_tokens(legal))
-    if not phrase:return False
+    host=(urlsplit(url).hostname or '').removeprefix('www.')
+    if not phrase or not host:return False
     flat=' '.join(name_tokens(text))
     escaped=re.escape(phrase)
+    host_words=re.escape(' '.join(street_tokens(host)))
     return bool(re.search(r'\b(?:this|the|our) (?:web ?site|site|online store) (?:is )?'
         r'(?:owned|operated|provided|managed) by '+escaped+r'\b'
         r'|\b'+escaped+r'(?: us we or our)? (?:owns|operates|provides|manages) '
-        r'(?:(?:the )?https? [a-z0-9 ]{1,100}|(?:this|the|our)) (?:web ?site|site|online store)\b',flat))
+        r'(?:(?:the )?https? (?:www )?'+host_words+r'|(?:this|the|our)) (?:web ?site|site|online store)\b',flat))
+
 
 def verify_site(pages, legal, cro_number=None, address_tokens=(), *,
                 registered_eircode=None, registered_street=None, sector=None, directory_evidence=()):
@@ -163,7 +166,7 @@ def verify_site(pages, legal, cro_number=None, address_tokens=(), *,
         text,soup=page_text(raw)
         host=valid_domain((urlsplit(url).hostname or '').removeprefix('www.'))
         if host:hosts.add(host)
-        if branded_name(soup,legal) or explicit_site_operator(text,legal):brand_hit=brand_hit or url
+        if branded_name(soup,legal) or explicit_site_operator(text,legal,url):brand_hit=brand_hit or url
         if registered_address_match(soup,url,legal,registered_eircode):postal_hit=postal_hit or url
         if registered_street_match(soup,legal,registered_street):street_hit=street_hit or url
         if sector in ACTIVITY and re.search(ACTIVITY[sector],text,re.I):activity_hit=activity_hit or url
