@@ -9,6 +9,7 @@ from .free_site_search import KeylessSearch
 from .mail_routing import valid_domain
 from .profile_recovery import recover, source_host
 from .research_plan import jobs
+from .titles import linkedin_reference
 
 
 def _excerpts(rows):
@@ -55,13 +56,20 @@ def find(company, domain, pages, *, locator=None, resolver=None):
                 break
     routing = lookup(resolver, domain) if resolver else {'status': 'UNKNOWN', 'mailbox': 'NOT_CHECKED'}
     report = recover(item, pages, results, routing['status'])
+    # A name alone as the search title can hide a contradictory role or employer.
+    # Keep these profile-only hits out of the shortlist until corroborated.
+    with_headline = {linkedin_reference(r['url']) for r in results
+                     if any(sep in r['title'] for sep in (' - ', ' – ', ' | '))}
+    report['withheld_without_headline'] = sum(
+        not (row['contact_email_address'] or row['contact_phone_number']
+             or row['contact_linkedin_profile_url'] in with_headline) for row in report['rows'])
     for row in report['rows']:
         # No raw snippets or inferred email addresses in this review list.
         row.pop('profile_evidence')
         row.pop('email_hypotheses')
         if routing['status'] in {'DOMAIN_NOT_FOUND', 'NO_MAIL_SERVICE'}:
             row.update(contact_email_address='', email_sources=[])
-    report['rows'] = [r for r in report['rows'] if r['contact_linkedin_profile_url']
+    report['rows'] = [r for r in report['rows'] if r['contact_linkedin_profile_url'] in with_headline
                       or r['contact_email_address'] or r['contact_phone_number']]
     report.update(company=company, domain=domain, routing=routing,
                   search=locator.summary() if locator else None)

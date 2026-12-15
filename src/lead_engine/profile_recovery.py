@@ -48,6 +48,29 @@ def clean_name(value):
     return name
 
 
+def headline_agrees(headline,aliases,concept):
+    """Check an optional headline only after matching the full Position employer."""
+    parts=re.split(r'\s+[-–|]\s+',headline,maxsplit=1)
+    if len(parts)!=2:
+        return True
+    pair=re.split(r'\s+(?:at|@)\s+',parts[1].split(' | ')[0],maxsplit=1,flags=re.I)
+    if len(pair)!=2:
+        return True
+    role,employer=pair
+    if BAD_CONTEXT.search(role) or ROLES.get(role.casefold(),concept)!=concept:
+        return False
+    def key(value):
+        return company_key(re.sub(r'\s+\(irl\)$','',value,flags=re.I)).replace(" ","")
+    expected={key(a) for a in aliases}
+    for label in [employer,*re.split(r'\s+&\s+',employer)]:
+        actual=key(label)
+        if actual in expected or actual+'irl' in expected:
+            return True
+        if label.endswith(('...','…')) and len(actual)>=5 and any(a.startswith(actual) for a in expected):
+            return True
+    return False
+
+
 def from_result(result,company):
     """Only explicit current-position employer/role pairs on personal profile references."""
     url=linkedin_reference(result['url'])
@@ -71,11 +94,6 @@ def from_result(result,company):
     aliases={company_key(company)}
     if ' - ' in company:
         aliases.update(company_key(p) for p in company.split(' - ') if len(p.split())>=3)
-    headline=re.split(r'\s+[-–|]\s+',result['title'],maxsplit=1)
-    if len(headline)==2:
-        stated=re.split(r'\s+(?:at|@)\s+',headline[1].split(' | ')[0],maxsplit=1,flags=re.I)
-        if len(stated)==2 and company_key(stated[1]) not in aliases:
-            return None
     for boundary in re.finditer(r'\s+',position[:160]):
         if company_key(position[:boundary.start()]) not in aliases:
             continue
@@ -92,7 +110,7 @@ def from_result(result,company):
         if len(dates)>1 or (dates and dates[0]>date.today().isoformat()):
             return None
         concept=ROLES[role.casefold()]
-        if len(headline)==2 and len(stated)==2 and ROLES.get(stated[0].casefold(),concept)!=concept:
+        if not headline_agrees(result['title'],aliases,concept):
             return None
         return dict(name=name,title=role,concept=concept,url=url,start=dates[0] if dates else '',
                     evidence=first[:min(260,boundary.end()+len(role)+35)])

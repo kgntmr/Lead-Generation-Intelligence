@@ -11,7 +11,7 @@ kw-find-contacts "Example Foods Ltd" example.org local/run-01.json --search --mx
 
 Replace the example with the known employer and its official domain. The search flag sends up to five company-only queries to the anonymous Parallel MCP endpoint. An error stops further requests. A partial result is saved and the command exits unsuccessfully. There is no paid fallback. The optional MX flag sends the domain to Google DNS. Mail routing does not establish mailbox existence.
 
-The private report has up to three pending contacts, ranked with finance roles first. Each must have an individual profile reference, published work address or labelled direct office number. A search result can be stale or refer to a namesake. Confirm the current employer, title, region and channel before downstream use. The report excludes inferred email addresses and raw search snippets. Check the search completion counts even when there are no contacts.
+The private report has up to three pending contacts, ranked with finance roles first. Name-only search headings are held back when a profile is the sole channel. Each contact must have an individual profile reference, published work address or labelled direct office number. A search result can be stale or refer to a namesake. Confirm the current employer, title, region and channel before downstream use. The report excludes inferred email addresses and raw search snippets. Check the search completion counts even when there are no contacts.
 
 For offline operation, use the same command with only `--pages local/employer.json`. This file is an array of up to eight approved public employer snapshots. Each requires an HTTPS URL on the employer's domain and either HTML or a text excerpt. Use the same format to supplement live search.
 

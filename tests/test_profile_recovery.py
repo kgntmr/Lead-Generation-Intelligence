@@ -206,3 +206,24 @@ def test_public_headline_cannot_contradict_current_position():
     for headline in ('Finance Director at Elsewhere','Managing Director at Example Foods Ltd'):
         assert not profiles([dict(profile,title='Áine O’Brian - '+headline)],company)
     assert profiles([dict(profile,title='Áine O’Brian - Finance Director at Example Foods')],company)
+
+
+def test_truncated_headline_needs_full_employer_in_position():
+    short=dict(profile,title='Áine O’Brian - Finance Director at Example ...')
+    assert profiles([short],company)
+    assert not profiles([short],'Example Equipment')
+    assert not profiles([dict(short,title='Áine O’Brian - Finance Director at Other ...')],company)
+
+
+def test_live_shortlist_holds_back_name_only_search_hits():
+    from lead_engine.find_contacts import find
+
+    class Search:
+        failure=None
+        def _search(self,arguments,project):
+            return [dict(profile,title='Áine O’Brian')]
+        def summary(self):
+            return {}
+
+    report=find(company,'example.org',[],locator=Search())
+    assert report['withheld_without_headline']==1 and not report['rows']
