@@ -76,14 +76,13 @@ def branded_name(soup,legal):
         values.extend(o[k] for k in ('name','legalName') if isinstance(o.get(k),str))
     return any(legal_name(part)==want for v in values for part in re.split(r'\s+[|–—-]\s+|\s*\|\s*',v))
 
-def registered_address_match(soup,url,legal,digest):
-    if not digest:return False
+def company_address_blocks(soup,legal):
     values=[t.get_text(' ',strip=True) for t in soup.select('address,footer,[itemprop="address"]')[:30]]
     # Many genuine company contact pages use ordinary headings or labels
     # instead of semantic address markup. Read the bounded adjacent block,
     # never every Eircode on the page (e.g. delivery areas or customer lists).
     address_label=re.compile(r'^(?:our address|address|registered (?:office|address)|business address|'
-                             r'contact details of (?:the )?controller|head office)\s*:?\s*$',re.I)
+                             r'contact details(?: of (?:the )?controller)?|head office)\s*:?\s*$',re.I)
     for heading in soup.select('h1,h2,h3,h4,h5,h6,strong,b,label,p')[:300]:
         if not address_label.fullmatch(heading.get_text(' ',strip=True)):
             continue
@@ -98,10 +97,59 @@ def registered_address_match(soup,url,legal,digest):
         if not any(isinstance(o.get(k),str) and legal_name(o[k])==legal_name(legal) for k in ('name','legalName')):continue
         address=o.get('address')
         if isinstance(address,dict) and isinstance(address.get('postalCode'),str):values.append(address['postalCode'])
-    return any(eircode_digest(m.group())==digest for v in values for m in EIRCODE.finditer(v.upper()))
+    return values
+
+
+def registered_address_match(soup,url,legal,digest):
+    return bool(digest and any(eircode_digest(m.group())==digest
+        for v in company_address_blocks(soup,legal) for m in EIRCODE.finditer(v.upper())))
+
+
+def street_tokens(value):
+    """Normalize punctuation only; do not fuzzily collapse distinct premises."""
+    return re.findall(r'[a-z0-9]+',unicodedata.normalize('NFKD',value)
+                      .encode('ascii','ignore').decode().casefold())
+
+
+def street_signature(lines):
+    """Digest two substantive registered-office lines; never store the raw address.
+    Short or generic locality-only values are intentionally insufficient.
+    """
+    lines=[x.strip() for x in lines if isinstance(x,str) and x.strip()]
+    if len(lines)<2:return None
+    words=street_tokens(' '.join(lines[:2]))
+    if not 4<=len(words)<=20 or len(' '.join(words))<18:return None
+    if not any(w in {'unit','road','street','park','estate','house','building','lane',
+                     'avenue','court','way','business','industrial','suite','drive'}
+               or w.isdigit() for w in words):return None
+    return hashlib.sha256(' '.join(words).encode('ascii')).hexdigest(),len(words)
+
+
+def registered_street_match(soup,legal,signature):
+    if not isinstance(signature,dict):return False
+    digest=signature.get('digest'); n=signature.get('tokens')
+    if not isinstance(digest,str) or not re.fullmatch(r'[0-9a-f]{64}',digest) or type(n)is not int or not 4<=n<=20:return False
+    for block in company_address_blocks(soup,legal):
+        words=street_tokens(block)[:300]
+        if any(hashlib.sha256(' '.join(words[i:i+n]).encode('ascii')).hexdigest()==digest
+               for i in range(len(words)-n+1)):
+            return True
+    return False
+
+
+def explicit_site_operator(text,legal):
+    """Only explicit first-party operator wording, not a directory's profile."""
+    phrase=' '.join(name_tokens(legal))
+    if not phrase:return False
+    flat=' '.join(name_tokens(text))
+    escaped=re.escape(phrase)
+    return bool(re.search(r'\b(?:this|the|our) (?:web ?site|site|online store) (?:is )?'
+        r'(?:owned|operated|provided|managed) by '+escaped+r'\b'
+        r'|\b'+escaped+r'(?: us we or our)? (?:owns|operates|provides|manages) '
+        r'(?:(?:https? [a-z0-9 ]{1,100})|(?:this|the|our)) (?:web ?site|site|online store)\b',flat))
 
 def verify_site(pages, legal, cro_number=None, address_tokens=(), *,
-                registered_eircode=None, sector=None, directory_evidence=()):
+                registered_eircode=None, registered_street=None, sector=None, directory_evidence=()):
     """pages: iterable of (url, raw_bytes) from ONE candidate domain.
 
     Returns {'status': verified|proposed|unverified|conflict, 'basis', 'evidence'}.
@@ -109,14 +157,15 @@ def verify_site(pages, legal, cro_number=None, address_tokens=(), *,
     want=str(cro_number).lstrip('0') if cro_number else None
     toks=name_tokens(legal);phrase=' '.join(toks)
     addr={a.casefold().replace(' ','') for a in address_tokens if a and len(a.strip())>=3}
-    seen_numbers=set();name_hit=addr_hit=brand_hit=postal_hit=activity_hit=None
+    seen_numbers=set();name_hit=addr_hit=brand_hit=postal_hit=street_hit=activity_hit=None
     hosts=set()
     for url,raw in pages:
         text,soup=page_text(raw)
         host=valid_domain((urlsplit(url).hostname or '').removeprefix('www.'))
         if host:hosts.add(host)
-        if branded_name(soup,legal):brand_hit=brand_hit or url
+        if branded_name(soup,legal) or explicit_site_operator(text,legal):brand_hit=brand_hit or url
         if registered_address_match(soup,url,legal,registered_eircode):postal_hit=postal_hit or url
+        if registered_street_match(soup,legal,registered_street):street_hit=street_hit or url
         if sector in ACTIVITY and re.search(ACTIVITY[sector],text,re.I):activity_hit=activity_hit or url
         for o,loc in organization_objects(soup):
             if (n:=cro_id(o)):seen_numbers.add((n.lstrip('0'),url+'#'+loc))
@@ -136,6 +185,8 @@ def verify_site(pages, legal, cro_number=None, address_tokens=(), *,
     if want and len(hosts)==1 and brand_hit and name_hit:
         if postal_hit:
             return {'status':'verified','basis':'corroborated_address','evidence':sorted({brand_hit,name_hit,postal_hit})}
+        if street_hit:
+            return {'status':'verified','basis':'corroborated_unique_street','evidence':sorted({brand_hit,name_hit,street_hit})}
         host=next(iter(hosts))
         independent={d['publisher']:d['source_url'] for d in directory_evidence
                      if d.get('domain')==host and d.get('publisher') and d['publisher']!=host
