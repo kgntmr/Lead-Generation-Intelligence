@@ -24,6 +24,25 @@ def sector(code):
     if not match:return None
     n=int(match.group(1));return 'manufacturing' if 10<=n<=33 else 'wholesale' if n==46 else None
 
+def registered_street(row):
+    from .site_identity import street_signature
+    return street_signature([row.get('company_address_'+str(i)) for i in range(1,5)])
+
+
+def unique_registered_streets(path):
+    """Count matching registered-office signatures across the entire active
+    register, not just target-sector entities. Only unique premises qualify.
+    """
+    from collections import Counter
+    counts=Counter()
+    with csv_input(path) as reader:
+        if not {'company_address_1','company_address_2'}<=set(reader.fieldnames or []):return counts
+        for row in reader:
+            if row['company_status'].strip().casefold()=='normal' and (sig:=registered_street(row)):
+                counts[sig]+=1
+    return counts
+
+
 def import_cro(store,path,*,identity_evidence=False):
     sha=sha_file(path); started=now(); stats={'rows':0,'normal':0,'modern_sector_candidates':0,'activity_unknown_candidates':0,'missing_modern_code':0,'candidate_rows':0,'invalid_registration':0}
     with store.engine.begin() as c:
@@ -32,11 +51,12 @@ def import_cro(store,path,*,identity_evidence=False):
         snap=store.snapshot(c,'S01',sha)
         existing=c.execute(select(runs.c.result_json).where(runs.c.snapshot_id==snap)).scalar_one_or_none()
         previous=json.loads(existing) if existing else None
-        if previous is not None and (not identity_evidence or previous.get('site_identity_v1')):
+        if previous is not None and (not identity_evidence or previous.get('site_identity_v2')):
             return {**previous,'replayed':True}
         # Backfill the same immutable snapshot once: do not rewrite or duplicate
         # registry observations, and do not retain raw address lines.
-        address_count=0
+        address_count=street_count=0
+        streets=unique_registered_streets(path) if identity_evidence else {}
         if identity_evidence:
             from .site_identity import eircode_digest
         batch=Batch(c,snap)
@@ -60,6 +80,13 @@ def import_cro(store,path,*,identity_evidence=False):
                 if identity_evidence and (postal:=eircode_digest(r.get('eircode'))):
                     if batch.claim(entity,'registry_site_identity',{'registered_eircode':postal,'registration':number},f'CSV row {i} eircode'):
                         address_count+=1
+                if identity_evidence and not eircode_digest(r.get('eircode')):
+                    street=registered_street(r)
+                    if street and streets.get(street)==1:
+                        if batch.claim(entity,'registry_street_identity',
+                            {'digest':street[0],'tokens':street[1],'registration':number},
+                            f'CSV row {i} unique registered office'):
+                            street_count+=1
                 if previous is not None:continue
                 if batch.claim(entity,'registry_observation',{'registration':number,'legal_name':name,'status':state,'nace_rev2':code,'sector_candidate':category,'operating_country':None},f'CSV row {i}'):
                     stats['candidate_rows']+=1
@@ -68,8 +95,12 @@ def import_cro(store,path,*,identity_evidence=False):
         if identity_evidence:
             stats['site_identity_v1']=True
             stats['site_identity_addresses']=address_count
+            stats['site_identity_v2']=True
+            stats['site_identity_unique_streets']=street_count
         if previous is not None:
-            result={**previous,'site_identity_v1':True,'site_identity_addresses':address_count}
+            result={**previous,'site_identity_v1':True,
+                    'site_identity_addresses':previous.get('site_identity_addresses',address_count),
+                    'site_identity_v2':True,'site_identity_unique_streets':street_count}
             c.execute(update(runs).where(runs.c.snapshot_id==snap).values(result_json=json.dumps(result)))
             return {**result,'replayed':True,'identity_backfilled':True}
         stats['unique_candidates']=len(distinct)
