@@ -38,8 +38,8 @@ PATHS = ('/', '/contact', '/contact-us', '/about', '/about-us', '/privacy-policy
 MAX_SITE_PAGES = 10
 MAX_CANDIDATE_DOMAINS = 6
 MAX_LINKS = 100
-LEGAL_PAGE = re.compile(r'privacy|legal|imprint|terms|conditions|company[-_ /]registration', re.I)
-CONTACT_PAGE = re.compile(r'contact|about|our[-_ /]company|team|management|leadership|directors|who[-_ /]we[-_ /]are', re.I)
+LEGAL_PAGE = re.compile(r'privacy|legal|imprint|terms|conditions|data[-_ /]protection|company[-_ /]registration', re.I)
+CONTACT_PAGE = re.compile(r'contact|about|our[-_ /]company|team|management|leadership|directors|get[-_ /]in[-_ /]touch|who[-_ /]we[-_ /]are', re.I)
 CONTACT_FIELDS = ['company_channel', 'email', 'pattern_examples', 'phone', 'profile', 'role']
 PURPOSE = 'professional business contact research'
 RECHECK = timedelta(days=30)
@@ -152,6 +152,23 @@ def robots_rules(domain, approval, budget, fetcher):
     if '<html' in text[:500].casefold() or '\x00' in text:
         return Protego.parse('')
     return Protego.parse(text)
+
+
+class SiteRobots:
+    """Do not transfer robots permission from an apex to its www alias."""
+    def __init__(self, domain, host, initial, approval, budget, fetcher):
+        self.domain = domain
+        self.rules = {host: initial}
+        self.approval, self.budget, self.fetcher = approval, budget, fetcher
+
+    def can_fetch(self, url, user_agent):
+        host = urlsplit(url).hostname or ''
+        if host.removeprefix('www.') != self.domain:
+            return False
+        if host not in self.rules:
+            self.rules[host] = robots_rules(host, self.approval, self.budget, self.fetcher)
+        rule = self.rules[host]
+        return rule is not None and rule.can_fetch(url, user_agent)
 
 
 def link_priority(value):
@@ -412,11 +429,16 @@ def resolve_company(store, company, approval, budget, fetcher, *, locator=None):
         if domain in visited:
             continue
         visited.add(domain)
-        host = domain
+        # Prefer the exact publisher-discovered host rather than guessing
+        # an apex when the advertised website uses www. Never retry a robots
+        # refusal by changing host aliases.
+        host = next((urlsplit(u).hostname for u in links
+                     if (urlsplit(u).hostname or '').removeprefix('www.') == domain), domain)
         rules = robots_rules(host, approval, budget, fetcher)
         if rules is None:
             outcome = 'robots_unavailable' if outcome == 'no_candidate' else outcome
             continue
+        rules = SiteRobots(domain, host, rules, approval, budget, fetcher)
         redirect_candidates = []
         pages, contact_urls = discover_pages(domain, rules, approval, budget, fetcher, seeds=links,
                                              start_host=host, redirect_candidates=redirect_candidates)
