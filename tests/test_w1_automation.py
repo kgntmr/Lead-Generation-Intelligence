@@ -194,3 +194,46 @@ def test_export_reports_obfuscated_origin(prod_store, seeded):
     with store.engine.connect() as c:
         row = project_company(store, c, seeded['a'], body, ident)[0]
     assert row['contact_email_origin'] == 'unknown' and row['contact_email_address_status'] == 'obfuscated_on_site'
+
+
+def test_corroborated_address_backfill_unlocks_existing_contact_pipeline(prod_store, seeded, tmp_path):
+    from lead_engine.ingestion import import_cro
+    from lead_engine.site_identity import eircode_digest
+    st=prod_store
+    path=tmp_path/'registry.csv'
+    path.write_text('company_num,company_name,company_status,nace_v2_code,eircode\n900001,Synthetic Industrial Foods Ltd,Normal,10.11,F91 X2Y3\n',encoding='utf-8')
+    first=import_cro(st,path)
+    replay=import_cro(st,path,identity_evidence=True)
+    assert replay['identity_backfilled'] and replay['unique_candidates']==first['unique_candidates']
+    assert import_cro(st,path,identity_evidence=True)['replayed']
+    with st.engine.connect() as c:
+        rows=[json.loads(v) for v in c.execute(select(claims.c.value_json).where(claims.c.predicate=='registry_site_identity')).scalars()]
+        assert rows==[{'registration':'900001','registered_eircode':eircode_digest('F91 X2Y3')}]
+    ident=submit(st,'synthetic-owner',LeadRequest(count=1,request_key='w2-address',account_ids=[seeded['a']],only_new=False))
+    step(st,'synthetic-owner',ident);request_wake(st,'synthetic-owner',ident)
+    home=HOME.replace(b'Registered in Ireland No. 900001.',b'Factory address: F91 X2Y3.')
+    outcome=resolve_request(st,ident,approval(),fetcher=site_fetcher({f'https://{SITE}/':home,f'https://{SITE}/contact':CONTACT}))
+    assert outcome['outcomes']=={'verified':1}
+    with st.engine.connect() as c:
+        assert reviewed_websites(c,seeded['a'])=={SITE}
+        values=[json.loads(v) for v in c.execute(select(claims.c.value_json).where(claims.c.predicate=='site_resolution')).scalars()]
+        assert any(v['basis']=='corroborated_address' and v['corroborating_claim_ids'] for v in values)
+        assert list(c.execute(select(source_policies)))
+
+
+def test_corroboration_requires_brand_address_or_two_independent_publishers():
+    from lead_engine.site_identity import verify_site,eircode_digest
+    name='Synthetic Industrial Foods Ltd';url='https://'+SITE+'/'
+    home=HOME.replace(b'Registered in Ireland No. 900001.',b'Factory address: F91 X2Y3.')
+    def check(raw=home,**kw):
+        return verify_site([(url,raw)],name,cro_number='900001',**kw)
+    assert check(registered_eircode=eircode_digest('F91 X2Y3'))['basis']=='corroborated_address'
+    assert check(registered_eircode=eircode_digest('D01 X2Y3'))['status']=='unverified'
+    assert check()['status']=='unverified'
+    assert check(home.replace(b'<title>Synthetic Industrial Foods</title>',b'<title>Unrelated brand</title>'),registered_eircode=eircode_digest('F91 X2Y3'))['status']=='unverified'
+    d=[{'domain':SITE,'publisher':x,'source_url':'https://'+x+'/list'} for x in ('directory.example','association.example')]
+    assert check(sector='manufacturing',directory_evidence=d)['basis']=='corroborated_directories'
+    assert check(sector='manufacturing',directory_evidence=d[:1]*2)['status']=='unverified'
+    assert check(sector='manufacturing',directory_evidence=[{**x,'domain':'other.example'} for x in d])['status']=='unverified'
+    assert check(sector='wholesale',directory_evidence=d)['status']=='unverified'
+    assert check(home.replace(b'Factory address: F91 X2Y3.',b'Company number: 123456. F91 X2Y3.'),registered_eircode=eircode_digest('F91 X2Y3'),sector='manufacturing',directory_evidence=d)['status']=='conflict'
