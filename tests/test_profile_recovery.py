@@ -77,3 +77,21 @@ def test_replay_never_accepts_contact_answers_and_keeps_misses(tmp_path):
     assert read_json(out)['predictions'][0]['rows']==[]
     assert read_json(out.with_suffix('.freeze.json'))['predictions_sha256']==sha(out)
     with pytest.raises(FileExistsError):run(*params)
+
+
+def test_official_directory_binds_only_same_person_on_own_domain():
+    doc=dict(url='https://example.org/team',excerpt="""## Sarah Smith
+Finance Director
+[Email](mailto:sarah.smith@example.org)
+## Kevin Jones
+Managing Director
+[Email](mailto:sarah.smith@example.org)""")
+    rows=recover(account,[],[doc],'MX_PRESENT')['rows']
+    assert len(rows)==1 and rows[0]['contact_email_address']=='sarah.smith@example.org'
+    assert rows[0]['contact_linkedin_profile_url']==''
+    assert not recover(account,[],[dict(doc,url='https://other.example.org/team')],'UNKNOWN')['rows']
+
+
+def test_shared_profile_name_with_conflicting_role_is_not_merged():
+    doc=dict(url='https://example.org/team',excerpt='## Áine O’Brian\nManaging Director\n[Email](mailto:aine.obrian@example.org)')
+    assert not recover(account,[],[profile,doc],'MX_PRESENT')['rows']

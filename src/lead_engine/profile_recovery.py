@@ -255,21 +255,86 @@ def mail_hypotheses(person,domain,found,signals,people,mx):
         if not address or address in found:
             continue
         out.setdefault(address,dict(email=address,basis='format_hypothesis',**s))
-    others={v for p in people if p['url']!=person['url'] for v in local_parts(p).values()}
+    others={v for p in people if p['name']!=person['name'] for v in local_parts(p).values()}
     return [v for k,v in out.items() if k.split('@')[0] not in others][:3]
+
+
+def staff_directory(results, domain):
+    """Match one heading, role and contact block on the employer's own site.
+
+    A profile supplied by the company is a separate route. Do not construct
+    profile URLs from names or attach an arbitrary mailbox from an adjacent bio.
+    """
+    for r in results:
+        if source_host(r['url'])!=domain or domain=='linktr.ee':
+            continue
+        parts=re.split(r'(?m)^\s*#{2,6}\s+',r['excerpt'].replace('**',''))
+        for block in parts[1:81]:
+            lines=[re.sub(r'\[([^\]]+)\]\([^)]+\)',r'\1',line.strip()) for line in block.splitlines() if line.strip()]
+            if len(lines)<2:
+                continue
+            name=clean_name(lines[0])
+            role=lines[1].strip()
+            if not name or role.lower() not in ROLES or BAD_CONTEXT.search(block[:200]):
+                continue
+            first,last=name.split(' ',1)
+            identifiers=set(variants(first,last).values())|{token(first)[:1]+token(last)[:1]}
+            emails=set()
+            for value in ADDRESS.findall(block[:550]):
+                email=business_email(value,domain)
+                if email and email.split('@')[0] in identifiers:
+                    emails.add(email)
+            links={p for h in re.findall(r'https://[^\s)]+',block[:550]) if (p:=linkedin_reference(h))}
+            # A flattened excerpt may run into another person's card. Require
+            # the supplied slug to also agree with both name tokens.
+            links={p for p in links if token(first) in token(p.rsplit('/',1)[1])
+                   and token(last) in token(p.rsplit('/',1)[1])}
+            if len(links)>1 or len(emails)>1 or not (links or emails):
+                continue
+            yield dict(name=name,title=role,concept=ROLES[role.lower()],url=next(iter(links),''),
+                       site_email=next(iter(emails),''),site_source=r['url'],rank=100,
+                       evidence=name+' — '+role,start='')
+
+
+def combine(people, staff):
+    # Combine only exact name and role pairs. Conflicts abstain.
+    rows={token(p['name']):p.copy() for p in people}
+    conflict=set()
+    for entry in staff:
+        key=token(entry['name'])
+        if key not in rows:
+            rows[key]=entry.copy()
+            continue
+        existing=rows[key]
+        for field in ('url','concept','site_email'):
+            if existing.get(field) and entry.get(field) and existing[field]!=entry[field]:
+                conflict.add(key)
+        if key not in conflict:
+            for field in ('url','site_email','site_source'):
+                if entry.get(field):
+                    existing[field]=entry[field]
+    return sorted((p for key,p in rows.items() if key not in conflict),key=lambda p:(
+        PRIORITY.index(p['concept']) if p['concept'] in PRIORITY else len(PRIORITY),
+        not p.get('site_source'),p['rank'],p['url']))
 
 
 def recover(item,pages,results,mx):
     domain=item['company_domain']
-    if not valid_domain(domain) or len(results)>60 or len(pages)>8:
+    if not valid_domain(domain) or len(results)>70 or len(pages)>8:
         raise ValueError('Invalid domain or evidence budget')
-    people=profiles(results,item['company_name'])
+    people=combine(profiles(results,item['company_name']),staff_directory(results,domain))
     documents=list(first_party(domain,pages,results))
     found=addresses(domain,documents)
     signals=format_signals(domain,found,results)
     rows=[]
-    for person in people[:3]:
+    for person in people:
+        if len(rows)>=3:break
         (email,refs),(phone,phone_refs)=observed_roles(person,domain,documents)
+        if person.get('site_email'):
+            if email and email!=person['site_email']:
+                continue
+            email=person['site_email']
+            refs=sorted(set(refs)|{person['site_source']})
         hypotheses=[] if email else mail_hypotheses(person,domain,found,signals,people,mx)
         first,last=person['name'].split(' ',1)
         rows.append(dict(company_domain=domain,contact_first_name=first,contact_last_name=last,
@@ -298,7 +363,7 @@ def run(inputs,pages,discovery,mx_file,out,revision):
     for item in items:
         ident=item['id']
         results=[]
-        for i in range(5):
+        for i in range(7):
             f=discovery/f'{ident}-{i}.json'
             if not f.exists():
                 continue
