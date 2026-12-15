@@ -190,10 +190,20 @@ def refresh_due(store,hours=20):
     """A1 daily refresh is idempotent: an unchanged snapshot replays, and a
     run imported within the window is not re-downloaded."""
     from datetime import timedelta
-    from sqlalchemy import select,func
+    from sqlalchemy import select
     from .store import runs
     from .production_store import aware,utcnow
     with store.engine.connect() as c:
-        last=c.execute(select(func.max(runs.c.finished_at)).where(runs.c.source_id=='S01')).scalar_one()
-    return last is None or aware(datetime.fromisoformat(last) if isinstance(last,str) else last)+timedelta(hours=hours)<=utcnow()
+        latest=c.execute(select(runs.c.finished_at,runs.c.result_json)
+            .where(runs.c.source_id=='S01')
+            .order_by(runs.c.finished_at.desc(),runs.c.snapshot_id.desc()).limit(1)).first()
+    if latest is None:
+        return True
+    last,result_json=latest
+    # Refresh immediately after upgrading from the legacy import format.
+    # acquire() backfills the immutable snapshot idempotently; subsequent
+    # runs retain the normal refresh interval.
+    if json.loads(result_json).get('site_identity_v1') is not True:
+        return True
+    return aware(datetime.fromisoformat(last) if isinstance(last,str) else last)+timedelta(hours=hours)<=utcnow()
 if __name__=='__main__':main()
