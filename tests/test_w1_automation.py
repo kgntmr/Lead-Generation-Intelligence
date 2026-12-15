@@ -237,3 +237,33 @@ def test_corroboration_requires_brand_address_or_two_independent_publishers():
     assert check(sector='manufacturing',directory_evidence=[{**x,'domain':'other.example'} for x in d])['status']=='unverified'
     assert check(sector='wholesale',directory_evidence=d)['status']=='unverified'
     assert check(home.replace(b'Factory address: F91 X2Y3.',b'Company number: 123456. F91 X2Y3.'),registered_eircode=eircode_digest('F91 X2Y3'),sector='manufacturing',directory_evidence=d)['status']=='conflict'
+
+
+def test_approved_directory_links_corroborate_after_rule_upgrade(prod_store, seeded, tmp_path):
+    from lead_engine.ingestion import import_cro
+    from lead_engine.site_resolution import recognition_evidence
+    from lead_engine.store import entities
+    st=prod_store
+    path=tmp_path/'registry.csv'
+    path.write_text('company_num,company_name,company_status,nace_v2_code\n900001,Synthetic Industrial Foods Ltd,Normal,10.11\n',encoding='utf-8')
+    import_cro(st,path)
+    urls=('https://directory.example.org/members','https://association.example.net/members')
+    html=('<html><main><table><tr><td><a href="https://'+SITE+'/">Synthetic Industrial Foods Ltd</a></td></tr></table></main></html>').encode()
+    lists=tuple({'url':u,'list_id':'directory-'+str(i),'year':2026} for i,u in enumerate(urls))
+    out=import_recognition(st,approval(recognition_lists=lists),fetcher=site_fetcher({u:html for u in urls}))
+    assert all(r['resolved']==1 for r in out)
+    with st.engine.begin() as c:
+        company=c.execute(select(entities).where(entities.c.id==seeded['a'])).mappings().one()
+        assert len({d['publisher'] for d in recognition_evidence(c,company)})==2
+        # The old rule failed this company. It may be retried once under v2.
+        st.claim(c,seeded['a'],'site_resolution',{'domain':None,'status':'unverified'},seeded['snap'],'legacy attempt',status='observed')
+    ident=submit(st,'synthetic-owner',LeadRequest(count=1,request_key='w2-directories',account_ids=[seeded['a']],only_new=False))
+    step(st,'synthetic-owner',ident)
+    home=HOME.replace(b'Registered in Ireland No. 900001.',b'')
+    calls=[]
+    result=resolve_request(st,ident,approval(),fetcher=site_fetcher({f'https://{SITE}/':home},calls))
+    assert result['outcomes']=={'verified':1}
+    with st.engine.connect() as c:
+        assert reviewed_websites(c,seeded['a'])=={SITE}
+        values=[json.loads(v) for v in c.execute(select(claims.c.value_json).where(claims.c.predicate=='site_resolution')).scalars()]
+        assert any(v.get('basis')=='corroborated_directories' and len(v['corroborating_claim_ids'])>=3 for v in values)
