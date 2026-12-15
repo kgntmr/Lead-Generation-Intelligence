@@ -1,0 +1,327 @@
+"""Private offline research candidates. Never grant review or send outreach.
+
+Input is company-only plus existing first-party pages and public search evidence.
+No profile fetching, training, address probing, or access to reference labels.
+"""
+import argparse
+from collections import defaultdict
+from datetime import date
+import hashlib
+import json
+from pathlib import Path
+import re
+from urllib.parse import urlsplit
+
+from .contact_benchmark import read_json, write_private, freeze, sha
+from .contact_documents import plausible_name
+from .office_lines import office_line
+from .email_patterns import business_email, token, variants
+from .mail_routing import valid_domain
+from .titles import CONCEPTS, linkedin_reference, normalized
+
+PRIORITY = ('finance.cfo','finance.director','finance.controller','finance.head','finance.manager',
+            'exec.md','exec.ceo','ops.director','it.director','it.manager','ops.manager')
+ROLES = {label.casefold():key for key, spec in CONCEPTS.items()
+         for label in [spec['label'], *spec['aliases']] if len(label)>2}
+ROLES.update({'group commercial director':'commercial.director','financial director':'finance.director','group financial director':'finance.director',
+              'group head of finance':'finance.head','director of finance':'finance.director'})
+ROLE = re.compile(r'^('+'|'.join(map(re.escape,sorted(ROLES,key=len,reverse=True)))+r')(?=$|[\s,;(./-])', re.I)
+CREDENTIALS = re.compile(r'[, ]+(?:ACA|FCA|ACCA|FCCA|CIMA|CPA|MBA|CGMA|ACMA|FCMA|BSc|MSc|BA|BComm|FIPA|MIATI|PhD)\.?$',re.I)
+BAD_CONTEXT = re.compile(r'\b(?:retired|interim|former|deputy|assistant|vacancy|vacant|trainee|student|acting|previously|intern)\b',re.I)
+ADDRESS = re.compile(r'(?<![\w.%+-])([a-z0-9._+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,})\b',re.I)
+def company_key(value):
+    return re.sub(r'\s+(?:ltd|limited|plc|dac)$','',normalized(value))
+
+
+def clean_name(value):
+    name=re.split(r'\s+(?:-|–|—|\||·)\s+',value,1)[0].strip()
+    if re.fullmatch(r"[A-Za-z'-]+, [A-Za-z'-]+",name) and not CREDENTIALS.search(name):
+        name=' '.join(reversed(name.split(', ')))
+    while (shorter:=CREDENTIALS.sub('',name))!=name:
+        name=shorter
+    name=re.sub(r"\b([OD]['’])\s+",r'\1',name)
+    if not plausible_name(name) or min(len(token(n)) for n in (name.split()[0], name.split()[-1]))<2:
+        return None
+    return name
+
+
+def from_result(result,company):
+    """Only explicit current-position employer/role pairs on personal profile references."""
+    url=linkedin_reference(result['url'])
+    if not url:
+        return None
+    name=clean_name(result['title'])
+    if not name:
+        return None
+    first=result['excerpt'].split('\n',1)[0].strip()
+    position=first.removeprefix('Position: ').strip()
+    if first==position:
+        # A complete headline may be the only public position evidence.
+        headline=re.split(r'\s+[-–|]\s+',result['title'],maxsplit=1)
+        if len(headline)!=2 or not first.startswith(('# '+name, name+' - ')):
+            return None
+        pair=re.split(r'\s+(?:at|@)\s+',headline[1].split(' | ')[0],maxsplit=1,flags=re.I)
+        if len(pair)!=2 or company_key(pair[1])!=company_key(company) or pair[0].lower() not in ROLES:
+            return None
+        return dict(name=name,title=pair[0],concept=ROLES[pair[0].lower()],url=url,start='',evidence=result['title'][:240])
+    # Match the entire employer prefix, including the legal suffix when present.
+    aliases={company_key(company)}
+    if ' - ' in company:
+        aliases.update(company_key(p) for p in company.split(' - ') if len(p.split())>=3)
+    for boundary in re.finditer(r'\s+',position[:160]):
+        if company_key(position[:boundary.start()]) not in aliases:
+            continue
+        rest=position[boundary.end():]
+        m=ROLE.match(rest)
+        if not m:
+            continue
+        role=m[1]
+        suffix=rest[m.end():].strip()
+        if BAD_CONTEXT.search(suffix[:40]) or re.match(r'^(?:at |@|of |to |assistant|intern|elect\b|designate\b)',suffix,re.I):
+            return None
+        # Reject a different employer's appointment, a future start or a closed interval.
+        dates=re.findall(r'\b\d{4}-\d{2}-\d{2}\b',suffix[:100])
+        if len(dates)>1 or (dates and dates[0]>date.today().isoformat()):
+            return None
+        concept=ROLES[role.casefold()]
+        return dict(name=name,title=role,concept=concept,url=url,start=dates[0] if dates else '',
+                    evidence=first[:min(260,boundary.end()+len(role)+35)])
+    return None
+
+
+def profiles(results,company):
+    urls=defaultdict(list)
+    for rank,row in enumerate(results):
+        p=from_result(row,company)
+        if p:
+            p['rank']=rank
+            urls[p['url']].append(p)
+    by_name=defaultdict(list)
+    for group in urls.values():
+        if len({(token(p['name']),p['concept']) for p in group})!=1:
+            continue
+        by_name[token(group[0]['name'])].append(group[0])
+    # Never select an arbitrary profile when the name links to several IDs.
+    people=[]
+    for group in by_name.values():
+        suffixes={p['url'].rsplit('-',1)[-1] for p in group}
+        if len(group)>1 and not (len(suffixes)==1 and re.fullmatch('[a-f0-9]{8,12}',next(iter(suffixes)))
+                                  and len({p['concept'] for p in group})==1):
+            continue
+        people.append(min(group,key=lambda p:(len(p['url']),p['rank'])))
+    def priority(p):
+        key=p['concept']
+        return (PRIORITY.index(key) if key in PRIORITY else len(PRIORITY),p['rank'],p['url'])
+    return sorted(people,key=priority)
+
+
+def source_host(url):
+    try:
+        p=urlsplit(url)
+        if p.scheme=='https' and p.hostname and not p.username and not p.password and p.port in (None,443):
+            return p.hostname.removeprefix('www.')
+    except ValueError:
+        pass
+    return ''
+
+
+def first_party(domain, pages, results):
+    """Bounded text from public documents, deduplicated. No fetching."""
+    from bs4 import BeautifulSoup
+    seen=set()
+    for doc in pages+results:
+        url=doc['url']
+        if source_host(url)!=domain or domain=='linktr.ee':
+            continue
+        if 'html' in doc:
+            soup=BeautifulSoup(doc['html'][:2000000],'html.parser')
+            for tag in soup.select('style,script,noscript,template,iframe,[hidden],[aria-hidden=true]'):
+                tag.decompose()
+            for a in soup.select('a[href^="mailto:"]'):
+                a.append(' '+a['href'][7:].split('?')[0])
+            text=soup.get_text(' ',strip=True)
+        else:
+            text=doc['excerpt']
+        text=re.sub(r'\s+',' ',text.replace('\\+','+').replace('**','').replace('[+','+'))
+        sig=hashlib.sha256(text.encode()).hexdigest()
+        if sig not in seen:
+            seen.add(sig)
+            yield url,text
+
+
+def personal_block(text,name,title):
+    """Require the name and role together. Do not assign page-wide channels."""
+    pat=r'(?<!\w)'+re.escape(name)+r'(?!\w)[\s|,:–—-]{1,12}'+re.escape(title)+r'\b'
+    for m in re.finditer(pat,text,re.I):
+        yield re.split(r'(?:\.{3}|\b(?:reception|switchboard|head office|general enquiries)\b|#{2,})',
+                       text[m.end():m.end()+140],maxsplit=1,flags=re.I)[0]
+
+
+def addresses(domain,documents):
+    found=defaultdict(set)
+    for url,text in documents:
+        for m in ADDRESS.finditer(text):
+            address=business_email(m[1],domain)
+            if address:
+                found[address].add(url)
+    return found
+
+
+def observed_roles(person,domain,documents):
+    emails,lines=defaultdict(set),defaultdict(set)
+    for url,text in documents:
+        for block in personal_block(text,person['name'],person['title']):
+            for addr in ADDRESS.findall(block):
+                addr=business_email(addr,domain)
+                if addr and addr.split('@')[0] in local_parts(person).values():
+                    emails[addr].add(url)
+            line=office_line(block)
+            if line and text.count('Direct')<=1:
+                lines[line].add(url)
+    def unique(values):
+        if len(values)!=1:
+            return '',[]
+        key=next(iter(values))
+        return key,sorted(values[key])
+    return unique(emails),unique(lines)
+
+
+def local_parts(p):
+    first,last=p['name'].split(' ',1)
+    return variants(first,last)
+
+
+def format_signals(domain,found,results):
+    """Research-only hypotheses, deliberately disjoint from reviewed pattern learning.
+
+    Require visible same-domain addresses or a named format report. Count a
+    publisher at most once per convention. An example in a template is never an
+    observed person. No global permutations when evidence is absent.
+    """
+    sources=defaultdict(dict)
+    for address,urls in found.items():
+        local=address.split('@')[0]
+        if re.fullmatch('[a-z]{2,}[._-][a-z]{2,}',local):
+            sep=next(c for c in local if c in '._-')
+            if not set(local.split(sep)) & {'accounts','press','customer','sales','contact','orders','data','company','general','privacy','services','admin'}:
+                sources['first'+sep+'last'][address]=sorted(urls)[0]
+    reports=defaultdict(dict)
+    example_names=[('john','doe'),('jane','doe'),('john','smith'),('jane','smith')]
+    templates={local:key for first,last in example_names for key,local in variants(first,last).items()}
+    allowed={'prospeo.io','rocketreach.co','contactout.com','leadiq.com'}
+    for r in results:
+        host=source_host(r['url'])
+        if host not in allowed:
+            continue
+        text=r['excerpt'].lower()
+        if 'format' not in text and 'pattern' not in text:
+            continue
+        matches=[]
+        for m in ADDRESS.finditer(text):
+            local,dom=m[1].split('@')
+            rule=templates.get(local)
+            if dom!=domain or not rule or rule in matches:
+                continue
+            if len(matches)==3:
+                break
+            matches.append(rule)
+            reports[rule].setdefault(host,(len(matches),r['url']))
+    out=[]
+    for rule in sorted(set(sources)|set(reports)):
+        staff=len(sources[rule])
+        report=reports[rule]
+        if staff<2 and not report:
+            continue
+        score=min(staff,4)*2+sum(4-n for n,_ in report.values())
+        out.append(dict(rule=rule,score=score,site_examples=staff,report_count=len(report),
+                        sources=sorted(set(sources[rule].values())|{u for _,u in report.values()})))
+    return sorted(out,key=lambda a:(-a['score'],a['rule']))
+
+
+def mail_hypotheses(person,domain,found,signals,people,mx):
+    if domain=='linktr.ee' or mx in {'NO_MAIL_SERVICE','DOMAIN_NOT_FOUND'}:
+        return []
+    parts=local_parts(person)
+    out={}
+    for rule,local in parts.items():
+        address=local+'@'+domain
+        if address in found and rule in {'first.last','firstlast','first_last','first-last','flast','f.last','last.first'}:
+            out[address]=dict(email=address,basis='site_address_name_match',sources=sorted(found[address]),rule=rule)
+    for s in signals:
+        local=parts.get(s['rule'])
+        if not local or len(local)<3:
+            continue
+        address=business_email(local+'@'+domain,domain)
+        if not address or address in found:
+            continue
+        out.setdefault(address,dict(email=address,basis='format_hypothesis',**s))
+    others={v for p in people if p['url']!=person['url'] for v in local_parts(p).values()}
+    return [v for k,v in out.items() if k.split('@')[0] not in others][:3]
+
+
+def recover(item,pages,results,mx):
+    domain=item['company_domain']
+    if not valid_domain(domain) or len(results)>60 or len(pages)>8:
+        raise ValueError('Invalid domain or evidence budget')
+    people=profiles(results,item['company_name'])
+    documents=list(first_party(domain,pages,results))
+    found=addresses(domain,documents)
+    signals=format_signals(domain,found,results)
+    rows=[]
+    for person in people[:3]:
+        (email,refs),(phone,phone_refs)=observed_roles(person,domain,documents)
+        hypotheses=[] if email else mail_hypotheses(person,domain,found,signals,people,mx)
+        first,last=person['name'].split(' ',1)
+        rows.append(dict(company_domain=domain,contact_first_name=first,contact_last_name=last,
+            contact_job_title=person['title'],contact_linkedin_profile_url=person['url'],
+            profile_evidence=person['evidence'],contact_email_address=email,email_sources=refs,
+            contact_phone_number=phone,phone_sources=phone_refs,email_hypotheses=hypotheses,
+            mailbox='NOT_CHECKED',routing=mx,review='pending'))
+    if len({r['contact_phone_number'] for r in rows if r['contact_phone_number']})<sum(bool(r['contact_phone_number']) for r in rows):
+        for row in rows:
+            row.update(contact_phone_number='',phone_sources=[])
+    return dict(id=item['id'],rows=rows,pages=len(pages),public_results=len(results))
+
+
+def run(inputs,pages,discovery,mx_file,out,revision):
+    cohort=read_json(inputs)
+    items=cohort['items']
+    if (not 1<=len(items)<=100 or len({r['id'] for r in items})!=len(items) or
+        any(set(r)!={'id','company_name','company_domain'} or not re.fullmatch('[0-9a-f]{24}',r['id']) for r in items)):
+        raise ValueError('Expected company-only cohort with unique opaque IDs')
+    if not re.fullmatch('[0-9a-f]{40}',revision):
+        raise ValueError('Full source revision required')
+    corpus=read_json(pages)
+    routing=read_json(mx_file)
+    predictions=[]
+    ledger={}
+    for item in items:
+        ident=item['id']
+        results=[]
+        for i in range(5):
+            f=discovery/f'{ident}-{i}.json'
+            if not f.exists():
+                continue
+            batch=read_json(f)
+            if not isinstance(batch,list) or len(batch)>10:
+                raise ValueError('Invalid result batch')
+            ledger[f.name]=sha(f)
+            results.extend(batch)
+        status=routing.get(item['company_domain'],{}).get('status','UNKNOWN')
+        predictions.append(recover(item,corpus.get(ident,[]),results,status))
+    write_private(out,dict(mode='public_search_replay',commit=revision,input_sha256=sha(inputs),
+        reference_sha256=cohort['reference_sha256'],corpus_sha256=sha(pages),routing_sha256=sha(mx_file),
+        results_sha256=ledger,predictions=predictions))
+    freeze(out,out.with_suffix('.freeze.json'))
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    for key in ('inputs','pages','discovery','mx_file','out'):
+        parser.add_argument(key,type=Path)
+    parser.add_argument('--revision',required=True)
+    run(**vars(parser.parse_args()))
+
+
+if __name__=='__main__':
+    main()
