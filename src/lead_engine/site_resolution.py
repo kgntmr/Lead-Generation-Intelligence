@@ -163,7 +163,7 @@ def recognition_evidence(c, company):
               claims.c.status.in_(['observed','accepted']),sources.c.approved_local==1).limit(100))
     out=[]
     for row in c.execute(q).mappings():
-        if not fresh(row,max_days=365):continue
+        if not fresh({**row,'status':'accepted'},max_days=365):continue
         value=json.loads(row['value_json'])
         if not isinstance(value.get('listed_name'),str) or legal_name(value['listed_name'])!=legal_name(company['label']):continue
         link=value.get('website_link')
@@ -191,16 +191,18 @@ def registry_identity(c,company):
     q=select(claims).where(claims.c.subject_id==company['id'],claims.c.snapshot_id==latest,
                            claims.c.predicate.in_(['registry_site_identity','registry_observation']),
                            claims.c.status.in_(['observed','accepted']))
-    postal=set();sectors=set();proof=[]
+    postal=set();sectors=set();proof=[];current_name=False
     for row in c.execute(q).mappings():
-        if not fresh(row):continue
+        if not fresh({**row,'status':'accepted'}):continue
         value=json.loads(row['value_json'])
         if str(value.get('registration'))!=str(company['native_id']).removeprefix('CRO:'):continue
         if row['predicate']=='registry_site_identity':
             digest=value.get('registered_eircode')
             if isinstance(digest,str) and re.fullmatch(r'[0-9a-f]{64}',digest):postal.add(digest);proof.append(row['id'])
-        elif value.get('sector_candidate') in {'manufacturing','wholesale','distribution'}:
-            sectors.add(value['sector_candidate']);proof.append(row['id'])
+        elif value.get('status')=='Normal' and isinstance(value.get('legal_name'),str) and legal_name(value['legal_name'])==legal_name(company['label']):
+            current_name=True;proof.append(row['id'])
+            if value.get('sector_candidate') in {'manufacturing','wholesale','distribution'}:sectors.add(value['sector_candidate'])
+    if not current_name:return {},[]
     return {'registered_eircode':next(iter(postal)) if len(postal)==1 else None,
             'sector':next(iter(sectors)) if len(sectors)==1 else None},proof
 
