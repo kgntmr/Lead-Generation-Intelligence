@@ -138,6 +138,30 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
         cells=[clean(c.get_text(' ',strip=True)) for c in row.find_all('td',recursive=False)]
         if len(cells)>=3 and legal_name(cells[2]) in {legal_name(x) for x in (company,*aliases)}:add(cells[0],cells[1],cells[2],row,f'HTML table row {i+1}')
         elif len(cells)==2 and team_context(row):add(cells[0],cells[1],None,row,f'HTML table row {i+1}',True)
+    # Flat first-party headings with one role, one named person and one email link.
+    for i,heading in enumerate(soup.select('h2,h3,h4,h5,dt')[:300]):
+        if not team_context(heading):
+            continue
+        label=clean(heading.get_text(' ',strip=True))
+        if not label.endswith(':') or not match_title(label[:-1],target_ids,mode,custom):
+            continue
+        line=heading.find_next_sibling()
+        if not line or line.name not in {'dd','p'} or not team_context(line):
+            continue
+        links=line.select('a[href]')
+        if len(links)!=1 or not links[0]['href'].lower().startswith('mailto:'):
+            continue
+        email=business_email(links[0]['href'][7:],domain)
+        if not email or clean(links[0].get_text()).lower()!=email:
+            continue
+        text=clean(line.get_text(' ',strip=True))
+        pair=DELIMITER.split(text,maxsplit=1)
+        if len(pair)!=2 or pair[1].lower()!=email or not plausible_name(pair[0]):
+            continue
+        from .email_patterns import variants
+        first,last=pair[0].split(' ',1)
+        if email.split('@')[0] in variants(first,last).values():
+            add(pair[0],label[:-1],None,line,f'HTML role heading {i+1}',True)
     # Structured cards: one name heading and one unambiguous role, with explicit
     # employer field unless this is a reviewed first-party leadership directory.
     # Grid items are often plain divs (class "member") with the name in a

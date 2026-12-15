@@ -126,3 +126,32 @@ def reconcile_patterns(signals, learned):
                       'sources':sorted(set(pattern['sources']+previous.get('sources',[]))),
                       'report_count':previous.get('report_count',0)}
     return sorted(best.values(), key=lambda s:(-s['score'],s['rule']))
+
+
+def directory_examples(directories, domain, clean_name):
+    """Learn from non-target staff cards too. Bound the evidence to a single entry."""
+    pattern = re.compile(r'(?<![\w.%+-])([a-z0-9._+-]{1,64}@'+re.escape(domain)+r')(?![\w.-])',re.I)
+    for doc in directories:
+        lines = [s.strip(' *#\t') for s in doc['excerpt'].splitlines() if s.strip()][:600]
+        for i, line in enumerate(lines):
+            if len(line)>90:
+                continue
+            name = clean_name(line)
+            if not name or len(name.split()) != 2 or name != line:
+                continue
+            first, last = name.split()
+            if not first[0].isupper() or not last[0].isupper():
+                continue
+            # A single adjacent email or one intervening job-title line.
+            for field in lines[i+1:i+3]:
+                if len(field)>280:
+                    break
+                values = {a.lower() for a in pattern.findall(field)}
+                if values:
+                    if len(values)==1:
+                        email=next(iter(values))
+                        if email.split('@')[0] in variants(first,last).values():
+                            yield dict(name=name,site_email=email,site_source=doc['url'])
+                    break
+                if not re.search(r'\b(?:manager|director|sales|officer|engineer|executive|specialist|advisor|assistant|controller)\b',field,re.I):
+                    break

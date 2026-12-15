@@ -238,6 +238,9 @@ def collect(store,job,*,fetcher=fetch):
                 visible=parse_visible(raw,*args,first_party=first_party,aliases=aliases) if research_controls.active('document_mining') else []
                 seen={(x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) for x in obs}
                 obs.extend(x for x in visible if (x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) not in seen)
+            if obs and any(o.get('phone') for o in obs) and document_kind(raw)=='html':
+                from .office_lines import suppress_shared
+                suppress_shared(obs, BeautifulSoup(raw,'html.parser').get_text(' ',strip=True))
             company_obs=[]
             if allowed=={'mail_domain_discovery'}:company_obs=extract_domain_observations(raw,company_name,aliases)
             if allowed=={'company_identity_discovery'} and document_kind(raw)=='html':

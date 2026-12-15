@@ -81,6 +81,11 @@ def expanded_jobs(company, domain):
         ('named finance and operations contacts', [short+' financial controller email',
                                                     domain+' finance director email', short+' staff directory']),
     ]
+    alt = ' '.join(re.sub(r' (?:ltd\.?|limited)$','',company.split(' - ')[-1],flags=re.I).split()[:3])
+    extras.extend([
+        ('alternate trading name profiles', ['site:linkedin.com '+alt+' controller',alt+' financial director',alt+' finance head']),
+        ('alternate employer publications', [alt+' contact email',alt+' manager directory',alt+' staff email filetype:pdf']),
+    ])
     return basic + [dict(batch=i,company=company,domain=domain,purpose=purpose,
                          search_queries=queries,max_results=10,conditional=True)
                     for i,(purpose,queries) in enumerate(extras,7)]

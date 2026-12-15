@@ -17,7 +17,7 @@ from .contact_documents import plausible_name
 from .office_lines import directory_candidates
 from .research_adapters import consensus, supported_records
 from .research_evidence import (employer_key, person_key, corroboration, named_patterns,
-                                reconcile_patterns)
+                                reconcile_patterns, directory_examples)
 from .email_patterns import business_email, token, variants
 from .mail_routing import valid_domain
 from .titles import CONCEPTS, linkedin_reference, normalized
@@ -105,7 +105,7 @@ def from_result(result,company):
     # Match the entire employer prefix, including the legal suffix when present.
     aliases={company_key(company)}
     if ' - ' in company:
-        aliases.update(company_key(p) for p in company.split(' - ') if len(p.split())>=3)
+        aliases.update(company_key(p) for p in company.split(' - ') if len(p.split())>=2 and len(p.strip())>=6)
     for legal in re.split(r'\s+(?:t/a|trading as|dba)\s+',company,flags=re.I):
         if len(legal.strip())>=4:
             aliases.add(company_key(legal))
@@ -418,7 +418,7 @@ def combine(people, staff):
 
 def recover(item,pages,results,mx,*,adapter_records=()):
     domain=item['company_domain']
-    if not valid_domain(domain) or len(results)>110 or len(pages)>8:
+    if not valid_domain(domain) or len(results)>130 or len(pages)>8:
         raise ValueError('Invalid domain or evidence budget')
     directories=list(first_party(domain,pages,results))
     staff=list(staff_directory(directories,domain))
@@ -444,11 +444,11 @@ def recover(item,pages,results,mx,*,adapter_records=()):
     people.sort(key=rank)
     documents=[(r['url'],re.sub(r'\s+',' ',r['excerpt'])) for r in directories]
     found=addresses(domain,documents)
-    signals=reconcile_patterns(format_signals(domain,found,results),named_patterns(staff,domain))
+    signals=reconcile_patterns(format_signals(domain,found,results),named_patterns(staff+list(directory_examples(directories,domain,clean_name)),domain))
     external=defaultdict(set)
     for result in results:
         host=source_host(result['url'])
-        if not host or host==domain or domain=='linktr.ee':
+        if not host or host==domain or domain=='linktr.ee' or domain+'.' in host or host.endswith('.'+domain):
             continue
         for match in ADDRESS.finditer(result['excerpt']):
             address=business_email(match[1],domain)
@@ -465,12 +465,12 @@ def recover(item,pages,results,mx,*,adapter_records=()):
                 continue
             email=person['site_email']
             refs=sorted(set(refs)|{person['site_source']})
-        if email and mail_owners[email]-{person_key(person['name'])}:
+        if email and mail_owners.get(email,set())-{person_key(person['name'])}:
             email,refs='',[]
         if not (email or phone or person['url']):
             continue
         hypotheses=[] if email else mail_hypotheses(person,domain,found,signals,people,mx)
-        hypotheses=[h for h in hypotheses if not mail_owners[h['email']]-{person_key(person['name'])}]
+        hypotheses=[h for h in hypotheses if not mail_owners.get(h['email'],set())-{person_key(person['name'])}]
         first,last=person['name'].split(' ',1)
         if not email and mx not in {'DOMAIN_NOT_FOUND','NO_MAIL_SERVICE'}:
             occupied={local for other in people if other is not person for local in local_parts(other).values()}
@@ -482,7 +482,7 @@ def recover(item,pages,results,mx,*,adapter_records=()):
                 if rule not in {'first.last','firstlast','first_last','first-last','flast','f.last','last.first'}:
                     continue
                 matching=[r['url'] for r in results if r['url'] in external[address]
-                          and person['name'].casefold() in (r['title']+' '+r['excerpt']).casefold()]
+                          and person['name'].casefold() in (r.get('title','')+' '+r['excerpt']).casefold()]
                 if matching:
                     direct[address]=dict(email=address,basis='public_address_name_match',
                                          rule=rule,sources=sorted(set(matching)))
@@ -520,7 +520,7 @@ def run(inputs,pages,discovery,mx_file,out,revision,adapters=None):
     for item in items:
         ident=item['id']
         results=[]
-        for i in range(11):
+        for i in range(13):
             f=discovery/f'{ident}-{i}.json'
             if not f.exists():
                 continue
