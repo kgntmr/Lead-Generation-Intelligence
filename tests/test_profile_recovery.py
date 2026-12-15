@@ -127,3 +127,36 @@ def test_planner_refuses_leakage_and_does_not_send_ids(tmp_path):
     plan=read_json(tmp_path/'queries.json')[ident]
     assert len(plan)==7 and plan[-1]['conditional']
     assert all(ident not in json.dumps(job) for job in plan)
+
+
+def test_inline_contact_requires_matching_label_domain_and_target():
+    snippet='Managing Director:\nWilliam James - [will@example.org](mailto:will@example.org)'
+    doc=dict(url='https://example.org/staff',excerpt=snippet)
+    rows=recover(account,[],[doc],'MX_PRESENT')['rows']
+    assert [r['contact_email_address'] for r in rows]==['will@example.org']
+    for changed in (snippet.replace('mailto:will','mailto:jack'),
+                    snippet.replace('example.org','unknown.org'),
+                    snippet.replace('will@','jobs@'),
+                    snippet.replace('Managing','Former Managing'),
+                    snippet+'\n'+snippet.replace('James','Taylor')):
+        assert not recover(account,[],[dict(doc,excerpt=changed)],'MX_PRESENT')['rows']
+
+
+def test_office_directory_goes_through_person_ranking_and_suppresses_shared_numbers():
+    page=dict(url='https://example.org/about',excerpt='## Mary Jones\nCFO\nDirect line: 01 234 5678')
+    row=recover(account,[page],[],'UNKNOWN')['rows'][0]
+    assert row['contact_phone_number']=='+35312345678'
+    assert row['phone_sources']==[page['url']]
+    other=dict(page,excerpt=page['excerpt'].replace('Mary Jones','Ann Jones').replace('CFO','Assistant'))
+    assert not recover(account,[page,other],[],'UNKNOWN')['rows']
+    assert not recover(account,[dict(page,url='https://fake.org/team')],[],'UNKNOWN')['rows']
+
+
+def test_html_directory_can_run_without_external_search():
+    page=dict(url='https://example.org/team',html="""
+        <h3>Mary Jones</h3><div>Finance Director</div>
+        <a href="mailto:mary.jones@example.org">Email</a>
+        <div hidden><h3>Linda Brown</h3><div>Managing Director</div>linda@example.org</div>
+    """)
+    rows=recover(account,[page],[],'UNKNOWN')['rows']
+    assert [r['contact_email_address'] for r in rows]==['mary.jones@example.org']
