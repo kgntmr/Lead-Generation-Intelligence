@@ -287,3 +287,86 @@ def test_recent_legacy_cro_import_requires_identity_backfill(prod_store, tmp_pat
         c.execute(runs.update().where(runs.c.source_id == 'S01').values(
             finished_at=(utcnow() - timedelta(hours=21)).isoformat()))
     assert refresh_due(st) is True
+
+
+def test_adaptive_navigation_finds_registration_and_contact_on_nonstandard_paths(prod_store, seeded):
+    store = prod_store
+    ident, _ = cold_request(store, seeded)
+    root = 'https://' + SITE
+    privacy = root + '/information/data-protection-notice'
+    contact = root + '/company/get-in-touch'
+    hidden = root + '/private/legal'
+    outside = 'https://other.example.org/privacy'
+    home = HOME.replace(b'Registered in Ireland No. 900001.', b'').replace(
+        b'</footer>', b'</footer><a href="/information/data-protection-notice">Privacy policy</a>'
+        b'<a href="/company/get-in-touch">Contact us</a>'
+        b'<a href="/private/legal">Legal notice</a>'
+        b'<a href="https://other.example.org/privacy">Privacy</a>'
+        b'<a href="/legal?redirect=elsewhere">Legal</a>')
+    pages = {
+        root + '/robots.txt': b'User-agent: *\\nDisallow: /private/\\n'.replace(b'\\n', b'\n'),
+        root + '/': home,
+        privacy: b'<html><body>Synthetic Industrial Foods Ltd. Company registration number: 900001.</body></html>',
+        contact: CONTACT,
+    }
+    calls = []
+    out = resolve_request(store, ident, approval(), fetcher=site_fetcher(pages, calls))
+    assert out['outcomes'] == {'verified': 1}
+    assert privacy in calls and contact in calls
+    assert calls.index(privacy) < calls.index(root + '/contact')
+    assert hidden not in calls and outside not in calls
+    assert not any('?' in url for url in calls)
+    with store.engine.connect() as c:
+        assert reviewed_websites(c, seeded['a']) == {SITE}
+        urls = set(c.execute(select(source_policies.c.url)).scalars())
+        assert contact in urls and privacy not in urls
+    assert run_request(store, ident, fetcher=site_fetcher(pages))['candidate_observations'] >= 1
+
+
+def test_adaptive_legal_conflict_vetoes_matching_home_registration(prod_store, seeded):
+    store = prod_store
+    ident, _ = cold_request(store, seeded)
+    root = 'https://' + SITE
+    home = HOME.replace(b'</footer>', b'</footer><a href="/compliance/company-disclosure">Legal disclosure</a>')
+    pages = {root + '/': home,
+             root + '/compliance/company-disclosure': b'<html>Company number: 123456.</html>'}
+    calls = []
+    resolve_request(store, ident, approval(), fetcher=site_fetcher(pages, calls))
+    assert root + '/compliance/company-disclosure' in calls
+    with store.engine.connect() as c:
+        assert reviewed_websites(c, seeded['a']) == set()
+        assert not list(c.execute(select(source_policies)))
+
+
+def test_adaptive_navigation_honours_redirect_robots_and_budget():
+    from lead_engine.site_resolution import Budget, discover_pages, robots_rules, MAX_SITE_PAGES
+    root = 'https://' + SITE
+    calls = []
+    home = ('<html>' + ''.join('<a href="/legal/%d">Legal notice</a>' % i for i in range(50)) +
+            '<a href="/about">About</a></html>').encode()
+    def fetch(policy, runtime):
+        url = policy['url']
+        calls.append(url)
+        if url == root + '/robots.txt':
+            return b'User-agent: *\nDisallow: /restricted/\n', {}
+        if url == root + '/':
+            return home, {}
+        if url == root + '/legal/0':
+            return None, {'redirect_target': root + '/restricted/identity'}
+        return b'<html>Legal</html>', {}
+    a = approval()
+    budget = Budget(60)
+    rules = robots_rules(SITE, a, budget, fetch)
+    pages, _ = discover_pages(SITE, rules, a, budget, fetch)
+    assert len(pages) <= MAX_SITE_PAGES
+    assert root + '/restricted/identity' not in calls
+    assert len(calls) <= 1 + MAX_SITE_PAGES
+    assert budget.used == len(calls)
+
+
+def test_robot_auth_or_rate_limit_is_not_permission():
+    from lead_engine.site_resolution import Budget, robots_rules
+    for status_code in (401, 403, 429):
+        def fetch(*_):
+            raise HTTPStatusError(status_code)
+        assert robots_rules(SITE, approval(), Budget(2), fetch) is None
