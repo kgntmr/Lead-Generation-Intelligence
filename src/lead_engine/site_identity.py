@@ -44,8 +44,10 @@ def candidate_domains(legal, links=(), limit=6):
 
 def page_text(raw):
     soup=BeautifulSoup(raw,'html.parser')
-    for t in soup(['script','style','noscript']):
-        if t.get('type')!='application/ld+json':t.decompose()
+    # Decompose descendants before their ancestors: BeautifulSoup clears the
+    # attributes of every descendant when a parent is decomposed.
+    for t in reversed(soup(['script','style','noscript'])):
+        if t.name!='script' or t.get('type')!='application/ld+json':t.decompose()
     return ' '.join(soup.get_text(' ').split()),soup
 
 def verify_site(pages, legal, cro_number=None, address_tokens=()):
