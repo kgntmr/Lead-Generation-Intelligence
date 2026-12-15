@@ -5,7 +5,7 @@ links and the legal name (``site_identity.candidate_domains``). For each
 candidate the worker reads robots.txt, then at most the home, contact and about
 pages, and verifies ownership with ``site_identity.verify_site``:
 
-* ``verified`` (the company's own CRO number on its own site) is accepted and
+* ``verified`` (CRO registration or independently corroborated identity) is accepted and
   unlocks the existing domain and contact stages through first-party manifests
   issued under the owner's standing approval (O3);
 * ``proposed`` (name and address only) stays pending for a reviewer;
@@ -28,7 +28,7 @@ import hashlib, json, os, re
 from sqlalchemy import select
 from .acquisition import HTTPStatusError, RuntimePolicy, fetch as default_fetch
 from .production_store import utcnow, aware
-from .store import claims, entities, key
+from .store import claims, entities, key, legal_name, sources, snapshots, runs
 from .site_identity import candidate_domains, verify_site, record_website
 from .mail_routing import valid_domain
 
@@ -36,6 +36,7 @@ PATHS = ('/', '/contact', '/contact-us', '/about', '/about-us')
 CONTACT_FIELDS = ['company_channel', 'email', 'pattern_examples', 'phone', 'profile', 'role']
 PURPOSE = 'professional business contact research'
 RECHECK = timedelta(days=30)
+OWNERSHIP_RULE_VERSION = 2
 USER_AGENT = 'KomodoWorks-Research'
 
 
@@ -143,21 +144,71 @@ def request_companies(c, request_id, limit):
 
 def recently_attempted(c, company_id):
     cutoff = utcnow() - RECHECK
-    for r in c.execute(select(claims.c.observed_at).where(claims.c.subject_id == company_id,
-                                                         claims.c.predicate == 'site_resolution')).scalars():
-        if aware(datetime.fromisoformat(r) if isinstance(r, str) else r) > cutoff:
+    q=select(claims.c.observed_at,claims.c.value_json).where(claims.c.subject_id==company_id,
+                                                           claims.c.predicate=='site_resolution')
+    for observed, raw in c.execute(q):
+        value=json.loads(raw)
+        if value.get('rule_version')==OWNERSHIP_RULE_VERSION and aware(datetime.fromisoformat(observed) if isinstance(observed,str) else observed)>cutoff:
             return True
     return False
 
 
-def recognition_links(c, company_id):
-    out = []
-    for raw in c.execute(select(claims.c.value_json).where(claims.c.subject_id == company_id, claims.c.predicate == 'recognition',
-                                                          claims.c.status.in_(['observed', 'accepted'])).limit(20)).scalars():
-        v = json.loads(raw)
-        if isinstance(v, dict) and isinstance(v.get('website_link'), str):
-            out.append(v['website_link'])
+def recognition_evidence(c, company):
+    """Only fresh, exact-name, approved directory/list records; never guesses."""
+    from .professional import fresh
+    q=(select(claims,sources.c.url.label('publisher_url'),sources.c.approved_local)
+       .join(snapshots,snapshots.c.id==claims.c.snapshot_id)
+       .join(sources,sources.c.id==snapshots.c.source_id)
+       .where(claims.c.subject_id==company['id'],claims.c.predicate=='recognition',
+              claims.c.status.in_(['observed','accepted']),sources.c.approved_local==1).limit(100))
+    out=[]
+    for row in c.execute(q).mappings():
+        if not fresh(row,max_days=365):continue
+        value=json.loads(row['value_json'])
+        if not isinstance(value.get('listed_name'),str) or legal_name(value['listed_name'])!=legal_name(company['label']):continue
+        link=value.get('website_link')
+        if not isinstance(link,str):continue
+        try:
+            u,p=urlsplit(link),urlsplit(row['publisher_url'])
+            if u.scheme not in {'http','https'} or p.scheme!='https' or u.username or u.password or p.username or p.password:continue
+            domain=valid_domain((u.hostname or '').removeprefix('www.'))
+            publisher=valid_domain((p.hostname or '').removeprefix('www.'))
+            if not domain or not publisher or domain==publisher or domain.endswith('.'+publisher) or publisher.endswith('.'+domain):continue
+            # Collapse ordinary subdomains to prevent one publisher from counting twice.
+            parts=publisher.split('.')
+            root='.'.join(parts[-3:] if len(parts)>2 and parts[-2] in {'co','org','ac','gov','com','net'} and len(parts[-1])==2 else parts[-2:])
+            out.append({'domain':domain,'publisher':root,'source_url':row['publisher_url'],'claim_id':row['id'],'link':link})
+        except (ValueError,TypeError):continue
     return out
+
+
+def registry_identity(c,company):
+    """Use only the latest approved CRO snapshot; stale addresses cannot verify."""
+    from .professional import fresh
+    latest=c.execute(select(runs.c.snapshot_id).where(runs.c.source_id=='S01')
+                     .order_by(runs.c.finished_at.desc(),runs.c.snapshot_id.desc()).limit(1)).scalar_one_or_none()
+    if not latest:return {},[]
+    q=select(claims).where(claims.c.subject_id==company['id'],claims.c.snapshot_id==latest,
+                           claims.c.predicate.in_(['registry_site_identity','registry_observation']),
+                           claims.c.status.in_(['observed','accepted']))
+    postal=set();sectors=set();proof=[]
+    for row in c.execute(q).mappings():
+        if not fresh(row):continue
+        value=json.loads(row['value_json'])
+        if str(value.get('registration'))!=str(company['native_id']).removeprefix('CRO:'):continue
+        if row['predicate']=='registry_site_identity':
+            digest=value.get('registered_eircode')
+            if isinstance(digest,str) and re.fullmatch(r'[0-9a-f]{64}',digest):postal.add(digest);proof.append(row['id'])
+        elif value.get('sector_candidate') in {'manufacturing','wholesale','distribution'}:
+            sectors.add(value['sector_candidate']);proof.append(row['id'])
+    return {'registered_eircode':next(iter(postal)) if len(postal)==1 else None,
+            'sector':next(iter(sectors)) if len(sectors)==1 else None},proof
+
+
+def prior_conflicts(c,company_id):
+    rows=c.execute(select(claims.c.value_json).where(claims.c.subject_id==company_id,
+                                                   claims.c.predicate=='site_resolution')).scalars()
+    return {v.get('domain') for raw in rows if (v:=json.loads(raw)).get('status')=='conflict'}
 
 
 def _source(store, c, label, url, domain):
@@ -208,7 +259,10 @@ def resolve_company(store, company, approval, budget, fetcher):
             return 'already_resolved'
         if recently_attempted(c, cid):
             return 'recently_attempted'
-        links = recognition_links(c, cid)
+        directories = recognition_evidence(c, company)
+        links = [d['link'] for d in directories]
+        identity, registry_proof = registry_identity(c, company)
+        conflicts = prior_conflicts(c, cid)
     outcome = 'no_candidate'
     for domain in candidate_domains(label, links):
         rules = robots_rules(domain, approval, budget, fetcher)
@@ -231,14 +285,24 @@ def resolve_company(store, company, approval, budget, fetcher):
         if not pages:
             outcome = 'unreachable' if outcome in {'no_candidate', 'robots_unavailable'} else outcome
             continue
-        result = verify_site(pages, label, cro_number=cro)
+        result = verify_site(pages, label, cro_number=cro, **identity, directory_evidence=directories)
+        proof=[]
+        if result['basis']=='corroborated_address':
+            proof=registry_proof
+            result['evidence'].append('https://opendata.cro.ie/dataset/companies')
+        elif result['basis']=='corroborated_directories':
+            proof=registry_proof+[d['claim_id'] for d in directories if d['domain']==domain]
+        if domain in conflicts and result['basis']!='registration':
+            result={'status':'conflict','basis':'prior_registration_conflict','evidence':result['evidence']}
+            proof=[]
         sha = hashlib.sha256(b''.join(r for _, r in pages)).hexdigest()
         with store.engine.begin() as c:
             sid = _source(store, c, label, f'https://{domain}/', domain)
             snap = store.snapshot(c, sid, sha, len(pages))
             record_website(store, c, cid, domain, result, snap)
             store.claim(c, cid, 'site_resolution', {'domain': domain, 'status': result['status'], 'basis': result['basis'],
-                                                     'pages': len(pages), 'checked_at': utcnow().isoformat()},
+                                                     'pages': len(pages), 'checked_at': utcnow().isoformat(),
+                                                     'rule_version': OWNERSHIP_RULE_VERSION, 'corroborating_claim_ids': sorted(set(proof))},
                         snap, 'site_resolution:' + domain, status='observed')
         if result['status'] == 'verified':
             final_host = (urlsplit(pages[0][0]).hostname or domain)
@@ -247,7 +311,7 @@ def resolve_company(store, company, approval, budget, fetcher):
             inbox = published_inbox(pages, site)
             if inbox:
                 with store.engine.begin() as c:
-                    # Deterministic: the CRO-verified site itself publishes a
+                    # Deterministic: the independently verified site itself publishes a
                     # generic inbox on its own domain (same rule as A2's
                     # registration auto-accept). Anything weaker stays pending.
                     cl = store.claim(c, cid, 'mail_domain', site, snap, inbox, status='pending')
@@ -263,7 +327,7 @@ def resolve_company(store, company, approval, budget, fetcher):
             sid = _source(store, c, label, 'https://site-resolution.invalid/' + cid.replace(':', '-'), 'site-resolution')
             snap = store.snapshot(c, sid, hashlib.sha256(cid.encode()).hexdigest())
             store.claim(c, cid, 'site_resolution', {'domain': None, 'status': outcome, 'basis': None,
-                                                     'pages': 0, 'checked_at': utcnow().isoformat()},
+                                                     'pages': 0, 'checked_at': utcnow().isoformat(), 'rule_version': OWNERSHIP_RULE_VERSION},
                         snap, 'site_resolution:none', status='observed')
     return outcome
 
