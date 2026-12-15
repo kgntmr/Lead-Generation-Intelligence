@@ -49,6 +49,19 @@ def test_a4_registration_match_verifies():
     r=verify_site([('https://synthprec.ie/',SITE)],'Synthetic Precision Engineering Limited',cro_number='654321')
     assert r['status']=='verified' and r['basis']=='registration'
 
+
+def test_a4_nested_noscript_cleanup_preserves_visible_registration():
+    hidden=b'''<noscript><style>body{display:none}</style>
+    <script type="application/ld+json">{"@type":"Organization","identifier":{"propertyID":"CRO","value":"999999"}}</script>
+    <noscript>Company number: 888888</noscript></noscript>'''
+    visible=b'''<script type="application/ld+json">{"@type":"Organization","identifier":{"propertyID":"CRO","value":"654321"}}</script>'''
+    page=b'<html><body>'+hidden+visible+b'</body></html>'
+    r=verify_site([('https://synthprec.ie/',page)],'Synthetic Precision Engineering Limited',cro_number='654321')
+    assert r['status']=='verified' and r['basis']=='registration'
+    # Hidden fallback content is neither matching nor conflicting identity evidence.
+    page=b'<html><body>'+hidden+b'</body></html>'
+    assert verify_site([('https://synthprec.ie/',page)],'Synthetic Precision Engineering Limited',cro_number='999999')['status']=='unverified'
+
 def test_a4_other_registration_is_conflict_never_promoted():
     r=verify_site([('https://synth.ie/',OTHER)],'Synthetic Precision Engineering Limited',cro_number='654321')
     assert r['status']=='conflict'
