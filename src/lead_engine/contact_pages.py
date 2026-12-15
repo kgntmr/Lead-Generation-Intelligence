@@ -6,7 +6,7 @@ not merged across publishers. Existing source fetcher provides DNS/TLS pinning.
 from datetime import datetime,timezone,date
 from urllib.parse import urlsplit
 from pathlib import Path
-import hashlib,json,re,subprocess
+import hashlib,json,os,re,subprocess
 from bs4 import BeautifulSoup
 from sqlalchemy import select
 from .store import Store,entities,claims,key,legal_name
@@ -217,6 +217,11 @@ def collect(store,job,*,fetcher=fetch):
     mode='live' if fetcher is fetch else 'contract_fixture'
     from .document_evidence import record,prune
     count=0;receipts=[];seen_hashes=set();duplicates=0;published_emails=0;company_count=0
+    shadow_enabled=(os.getenv('KW_CONTACT_SHADOW')=='1' and first_party and
+                    {'role','profile','email','phone'}<=allowed and not manifest['person_id']
+                    and not manifest['department'] and not manifest['seniority'])
+    shadow_pages=[]
+    shadow_people=[]
     for url,raw in docs:
         sha=hashlib.sha256(raw).hexdigest()
         if sha in seen_hashes:
@@ -278,12 +283,19 @@ def collect(store,job,*,fetcher=fetch):
             for pred,val,loc in company_obs:
                 if (pred=='business_channel' and 'company_channel' in allowed) or (pred=='company_profile' and 'company_profile' in allowed) or (pred=='mail_domain' and allowed=={'mail_domain_discovery'}) or (pred=='company_identity_observation' and allowed=={'company_identity_discovery'}):
                     store.claim(c,company_id,pred,val,snap,document_locator(url,loc),status='pending');company_count+=1
+            compare_page=(shadow_enabled and len(shadow_pages)<8 and not obfuscated
+                          and len(raw)<=2_000_000 and document_kind(raw)=='html'
+                          and urlsplit(url).hostname.removeprefix('www.')==domain)
+            if compare_page:
+                shadow_pages.append((url,raw))
             for item in obs[:40]:
                 native=sid+':'+key('candidate',[company_id,item['name'].casefold(),item['title'].casefold()])
                 # Check the deterministic ID before attempting an INSERT (RLS
                 # intentionally hides suppressed identities).
                 if manifest.get('person_id') and key('person',native)!=manifest['person_id']:continue
                 if store.blocked(c,key('person',native),company_id):continue
+                if compare_page:
+                    shadow_people.append((item['name'],item['title']))
                 pid=store.entity(c,'person',native,item['name'])
                 role={'title':item['title']}
                 if published:role['published_on']=published
@@ -314,6 +326,19 @@ def collect(store,job,*,fetcher=fetch):
             company_count+=1
     # Result metadata is deliberately free of names/contact channels.
     result={'candidates':count,'documents':len(receipts),'retrieved':len(docs)+len(redirects),'duplicates':duplicates,'published_emails':published_emails,'company_observations':company_count,'document_failures':failures,'mode':mode,'document_receipts':receipts}
+    if shadow_pages:
+        from .contact_shadow import measure
+        try:
+            with store.engine.connect() as c:
+                def blocked(name, title):
+                    native=manifest['source_id']+':'+key('candidate',[company_id,name.casefold(),title.casefold()])
+                    return store.blocked(c,key('person',native),company_id)
+                diagnostic=measure(manifest,allowed,first_party,company_name,shadow_pages,shadow_people,blocked)
+            if diagnostic is not None:
+                result['contact_shadow']=diagnostic
+        except Exception:
+            # A diagnostic parser failure must not invalidate approved observations.
+            result['contact_shadow']={'failures':1}
     with store.engine.begin() as c:
         if manifest_for(c,job,lock_policy=True)!=manifest:raise PermissionError('Source changed')
         prune(c)

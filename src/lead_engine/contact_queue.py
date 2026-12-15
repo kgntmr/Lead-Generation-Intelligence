@@ -308,6 +308,10 @@ def state(store,request_id):
         if state=='blocked_no_approved_sources' and discovery['publisher_candidates']:state='source_review_required'
         elif state=='blocked_no_approved_sources' and discovery['states']:state='source_search_incomplete'
         diagnostics={'documents_retrieved':sum(r.get('retrieved',r.get('documents',0)) for r in receipts),'duplicate_documents':sum(r.get('duplicates',0) for r in receipts),'published_email_observations':sum(r.get('published_emails',0) for r in receipts),'company_observations':sum(r.get('company_observations',0) for r in receipts),'source_errors':errors,'source_failures':counts.get('blocked',0)+counts.get('failed',0),'distinct_sources':len({d['url'] for r in receipts for d in r.get('document_receipts',[])})}
+        shadow=[r['contact_shadow'] for r in receipts if 'contact_shadow' in r]
+        if shadow:
+            diagnostics['contact_shadow']={k:sum(r.get(k,0) for r in shadow)
+                                           for k in ('pages','observed','shortlisted','overlap','additional','failures')}
         return {'state':state,'jobs':counts,'stage_errors':stage_errors,'collection_diagnostics':diagnostics,'publisher_discovery':discovery,'reverse_discovery':reverse_publisher_discovery.summary(c,request_id),'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts),'email_enrichment':email_intelligence.summary(c,request_id) if email_intelligence.enabled() else {'state':'disabled'}}
 
 def cancel(store,request_id):

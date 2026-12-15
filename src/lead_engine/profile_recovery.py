@@ -461,7 +461,7 @@ def combine(people, staff):
         not p.get('site_source'),p['rank'],p['url']))
 
 
-def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function='finance'):
+def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function='finance',infer=True):
     stats=Counter()
     target={'finance':'finance.', 'operations':'ops.', 'it':'it.', 'executive':'exec.'}[function]
     domain=item['company_domain']
@@ -493,12 +493,14 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
         return (function!='finance' and not concept.startswith(target),index//5, -person['evidence_score'], index, person['rank'], person['url'])
     people.sort(key=rank)
     documents=[(r['url'],re.sub(r'\s+',' ',r['excerpt'])) for r in directories]
-    found=addresses(domain,documents)
-    examples=staff+list(directory_examples(directories,domain,clean_name))
-    examples.extend(table_examples(directories,domain,clean_name))
-    signals=reconcile_patterns(format_signals(domain,found,results),named_patterns(examples,domain))
+    found=addresses(domain,documents) if infer else {}
+    signals=[]
+    if infer:
+        examples=staff+list(directory_examples(directories,domain,clean_name))
+        examples.extend(table_examples(directories,domain,clean_name))
+        signals=reconcile_patterns(format_signals(domain,found,results),named_patterns(examples,domain))
     external=defaultdict(set)
-    for result in results:
+    for result in results if infer else ():
         host=source_host(result['url'])
         if not host or host==domain or domain=='linktr.ee' or domain+'.' in host or host.endswith('.'+domain):
             continue
@@ -534,10 +536,10 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
                 continue
             basis='corroborated_position'
             stats[basis]+=1
-        hypotheses=[] if email else mail_hypotheses(person,domain,found,signals,people,mx)
+        hypotheses=[] if email or not infer else mail_hypotheses(person,domain,found,signals,people,mx)
         hypotheses=[h for h in hypotheses if not mail_owners.get(h['email'],set())-{person_key(person['name'])}]
         first,last=person['name'].split(' ',1)
-        if not email and mx not in {'DOMAIN_NOT_FOUND','NO_MAIL_SERVICE'}:
+        if infer and not email and mx not in {'DOMAIN_NOT_FOUND','NO_MAIL_SERVICE'}:
             occupied={local for other in people if other is not person for local in local_parts(other).values()}
             direct={}
             for rule,local in local_parts(person).items():

@@ -107,8 +107,9 @@ def summarize(results):
 
 
 def run(inputs, output, revision, *, discovery=None, mx=None, function='finance'):
-    if not re.fullmatch('[0-9a-f]{40}',revision) or output.exists() or output.with_suffix('.freeze.json').exists():
+    if output.suffix!='.json' or not re.fullmatch('[0-9a-f]{40}',revision) or output.exists() or output.with_suffix('.freeze.json').exists():
         raise ValueError('Supply full revision and unused output path')
+    input_hash=sha(inputs)
     cohort=read_json(inputs)
     if set(cohort)!={'items','reference_sha256'} or not 1<=len(cohort['items'])<=100:
         raise ValueError('Expected company-only research plan')
@@ -126,6 +127,7 @@ def run(inputs, output, revision, *, discovery=None, mx=None, function='finance'
         raise ValueError('Expected distinct IDs and both replay sources or neither')
     if discovery is None and cohort['reference_sha256']!='company-only':
         raise ValueError('Live searches require a fresh company-only plan')
+    routing_hash=sha(mx) if mx else None
     routing=read_json(mx) if mx else {}
     started=datetime.now(timezone.utc).isoformat()
     results=[]
@@ -140,10 +142,12 @@ def run(inputs, output, revision, *, discovery=None, mx=None, function='finance'
             entry=live(item['company_name'],domain,i,function=function)
             stopped=bool(entry['failure'])
         results.append(dict(id=item['id'],**entry))
-    report=dict(commit=revision, input_sha256=sha(inputs), reference_sha256=cohort['reference_sha256'],
+    if input_hash!=sha(inputs) or (mx and routing_hash!=sha(mx)):
+        raise ValueError('Trial inputs changed during collection')
+    report=dict(commit=revision, input_sha256=input_hash, reference_sha256=cohort['reference_sha256'],
                 mode='replay' if discovery else 'live', plan=PLAN_VERSION, parser=SCHEMA, function=function,
                 started_at=started, methods=METHODS, results=results, coverage=summarize(results),
-                routing_sha256=sha(mx) if mx else None)
+                routing_sha256=routing_hash)
     write_private(output,report)
     freeze(output,output.with_suffix('.freeze.json'))
     return report

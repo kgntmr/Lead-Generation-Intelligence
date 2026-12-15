@@ -96,8 +96,9 @@ METHODS = {
     'baseline': (2, 0, 1, 8, 9),
     'targeted': (2, 0, 1, 5, 4),
     'focused': (2, 0, 5, 4, 9),
+    'balanced': (2, 1, 5, 4, 9),
 }
-PLAN_VERSION = 'company-search-1'
+PLAN_VERSION = 'company-search-2'
 
 
 def search_plan(company, domain, method='baseline', function='finance'):
