@@ -103,9 +103,26 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
     for t in soup.select('[hidden],[aria-hidden="true"]'):t.decompose()
     # Section headings count too: leadership grids are often titled at h3/h4
     # under a generic page heading such as "Our People".
-    heading=' '.join(t.get_text(' ',strip=True) for t in soup.select('h1,h2,h3,h4')[:24])
-    # First-party management context only, never infer employer for third parties.
-    leadership=first_party and bool(re.search(r'\b(?:our\s+team|our\s+people|leadership(?:\s+team)?|management\s+team|executive\s+team|board\s+of\s+directors|meet\s+the\s+team)\b',heading,re.I))
+    # Scope implicit employment to the preceding section. A team heading
+    # elsewhere on the page is insufficient for testimonials or partners.
+    team_heading=re.compile(r'\b(?:our team|our people|leadership|management team|executive team|board of directors|meet the team)\b',re.I)
+    outside=re.compile(r'\b(?:testimonials?|clients?|customers?|partners?|alumni|advisors?|case studies|guest speakers?)\b',re.I)
+    team_nodes=set()
+    if first_party:
+        active=False
+        for node in soup.find_all(True,limit=12000):
+            if node.name in {'h1','h2','h3','h4','h5','h6'}:
+                text=clean(node.get_text(' ',strip=True))
+                if outside.search(text):
+                    active=False
+                elif team_heading.search(text):
+                    active=True
+            if active:
+                team_nodes.add(id(node))
+
+    def team_context(tag):
+        return id(tag) in team_nodes and not tag.find_parent(['aside','blockquote','footer','nav'])
+
     out=[];seen=set()
     def add(name,title,employer,tag,loc,implicit=False):
         if len(out)>=20:return
@@ -120,13 +137,24 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
     for i,row in enumerate(soup.select('tr')[:400]):
         cells=[clean(c.get_text(' ',strip=True)) for c in row.find_all('td',recursive=False)]
         if len(cells)>=3 and legal_name(cells[2]) in {legal_name(x) for x in (company,*aliases)}:add(cells[0],cells[1],cells[2],row,f'HTML table row {i+1}')
-        elif len(cells)==2 and leadership:add(cells[0],cells[1],None,row,f'HTML table row {i+1}',True)
+        elif len(cells)==2 and team_context(row):add(cells[0],cells[1],None,row,f'HTML table row {i+1}',True)
     # Structured cards: one name heading and one unambiguous role, with explicit
     # employer field unless this is a reviewed first-party leadership directory.
     # Grid items are often plain divs (class "member") with the name in a
     # ".name" element rather than a heading; the one-name/one-role rule below
     # still applies to every card.
     cards=soup.select('article,li,[itemtype*="Person"],.team-member,.team-card,.person-card,.profile-card,.executive-card,.bio-card,.member,.staff-member,.team-item')[:500]
+    # Plain, flat staff cards with exactly one direct heading and role.
+    # Never attach a parent grid's links to an individual child.
+    known={id(tag) for tag in cards}
+    for tag in soup.find_all('div',limit=800):
+        if len(cards)>=500:break
+        if id(tag) in known or not team_context(tag):continue
+        children=[child.name for child in tag.find_all(recursive=False)]
+        if (len(children)>=2 and children[0] in ('h2','h3','h4','h5')
+                and children[1] in ('p','span') and all(t=='a' for t in children[2:])
+                and not tag.find(['div','article','li','table'])):
+            cards.append(tag)
     for i,card in enumerate(cards):
         heads=card.select('h2,h3,h4,h5,[itemprop="name"],.name,.member-name,.person-name')
         names={clean(h.get_text(' ',strip=True)) for h in heads if plausible_name(clean(h.get_text(' ',strip=True)))}
@@ -137,12 +165,62 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
         employers={clean(t.get_text(' ',strip=True)) for t in employer_nodes if clean(t.get_text(' ',strip=True))}
         if len(employers)>1:continue
         employer=next(iter(employers)) if employers else None
-        add(next(iter(names)),next(iter(roles)),employer,card,f'HTML professional card {i+1}',leadership)
+        add(next(iter(names)),next(iter(roles)),employer,card,f'HTML professional card {i+1}',team_context(card))
+    # Some first-party directories publish each member as sibling elements,
+    # with no container. Require an adjacent role and a dedicated link block.
+    from bs4 import Tag
+    from itertools import islice
+    card_ids={id(card) for card in cards}
+    for i,head in enumerate(soup.select('h2,h3,h4,h5')[:300]):
+        if not team_context(head) or head.find_parent(['li','article','table']):continue
+        if any(id(parent) in card_ids for parent in head.parents):continue
+        name=clean(head.get_text(' ',strip=True))
+        if not plausible_name(name) or match_title(name,target_ids,mode,custom):continue
+        siblings=(s for s in head.next_siblings if isinstance(s,Tag) or str(s).strip())
+        role=next(siblings,None)
+        if not isinstance(role,Tag) or role.name not in {'p','h3','h4','h5','h6'}:continue
+        if role.find('a') or role.select_one('.employer,[itemprop="worksFor"]'):continue
+        title=clean(role.get_text(' ',strip=True))
+        if not match_title(title,target_ids,mode,custom):continue
+        contact=[]
+        bio=False
+        for node in islice(siblings,4):
+            if not isinstance(node,Tag) or node.name not in {'hr','p','a'}:break
+            if node.name=='hr' and not contact:continue
+            links=[node] if node.name=='a' else node.find_all('a')
+            if not links:
+                # A biography can intervene only when both the bio and the
+                # following call to action explicitly identify the same person.
+                if bio or contact or not clean(node.get_text(' ',strip=True)).startswith(name.split()[0]+' '):break
+                bio=True
+                continue
+            if node.name=='p' and node.find(string=lambda t:t.strip() and t.parent.name!='a'):break
+            if not all(a.get('href','').startswith('mailto:') or linkedin_reference(a.get('href','')) for a in links):break
+            if bio and not all(name.split()[0] in a.get_text(' ',strip=True).split() for a in links):break
+            contact.extend(links)
+        if not contact or len(contact)>2:continue
+        # Never harvest the biography or neighbouring member's text.
+        block=BeautifulSoup(''.join(map(str,contact)),'html.parser')
+        add(name,title,None,block,f'HTML team heading {i+1}',True)
     # Explicit name | title | employer records in ordinary body text.
     for i,p in enumerate(soup.select('p,li,div,blockquote,dd')[:800]):
         if p.name in {'div','blockquote','dd'} and p.find(['p','li','div','blockquote','dd','article','table']):continue
         fields=[clean(x) for x in DELIMITER.split(p.get_text(' ',strip=True))]
         if len(fields)==3:add(*fields,p,f'HTML text record {i+1}')
+        # One inline name and title followed only by optional contact links.
+        # Do not strip out an employer or a second staff member.
+        if p.name in ('li','p') and team_context(p) and not p.find(['li','p','div','span','article','table']):
+            if any(id(parent) in card_ids for parent in p.parents):continue
+            if p.select_one('.employer,.company-name,.organisation,.organization,[itemprop="worksFor"]'):continue
+            text=clean(p.get_text(' ',strip=True))
+            parts=DELIMITER.split(text)
+            if len(parts)==2:
+                for link in reversed(p.find_all('a')):
+                    href=link.get('href','')
+                    label=clean(link.get_text(' ',strip=True))
+                    if label and (href.startswith('mailto:') or linkedin_reference(href)) and label.lower() in {'email','e-mail','linkedin','profile'}:
+                        parts[1]=parts[1].removesuffix(' '+label).strip()
+                add(parts[0],parts[1],None,p,f'HTML inline team record {i+1}',True)
         if len(out)>=20:break
         # Independently scoped paragraph; never borrow links from sibling records.
         block=p.get_text('\n',strip=True).splitlines()

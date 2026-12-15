@@ -137,3 +137,44 @@ def test_contact_page_inbox_outside_footer(prod_store, seeded):
         assert lead['company_email_address']=='info@example.org'
         assert lead['company_contact_page_url']==url
         assert not lead['contact_email_address']
+
+
+def test_decision_maker_filter_requires_qualified_person_and_individual_route(prod_store, seeded, auth):
+    from datetime import date
+    from lead_engine.contact_export import has_individual_route
+    company, ident, _, _ = fixture(prod_store,seeded)
+    app = create_app(prod_store,issuer=auth['issuer'],audience=auth['audience'],
+                     public_key=auth['public_key'],contact_reader=prod_store)
+    h={'Authorization':'Bearer '+auth['token']('owner',sub='synthetic-owner')}
+    url='/v1/lead-requests/'+ident+'/contacts'
+    with TestClient(app) as client:
+        def filtered():
+            return client.get(url+'?decision_makers_only=true',headers=h).json()['items']
+        with prod_store.engine.begin() as c:
+            prod_store.claim(c,company,'business_channel',dict(owner='company',kind='general_email',
+                value='info@example.org',published=True),seeded['snap'],'footer',status='accepted')
+        assert client.get(url,headers=h).json()['items'][0]['company_email_address']=='info@example.org'
+        assert not filtered()
+        run_request(prod_store,ident,fetcher=lambda *_:(source_html(),{}))
+        with prod_store.engine.connect() as c:
+            pending=dict(c.execute(select(claims.c.predicate,claims.c.id).where(
+                claims.c.object_id==company,claims.c.status=='pending')).all())
+        accept(prod_store,pending['works_at'],'reviewer')
+        accept(prod_store,pending['professional_profile'],'reviewer')
+        assert not filtered()
+        with prod_store.engine.begin() as c:
+            today=date.today().isoformat()
+            prod_store.claim(c,company,'qualification_evidence',dict(country='IE',sector='manufacturing',
+                turnover_eur=7000000,employees_min=50,employees_max=50,scope='legal_entity',
+                employee_scope='legal_entity',period_end=today,headcount_date=today),
+                seeded['snap'],'annual report',status='accepted')
+        row,=filtered()
+        assert row['contact_linkedin_profile_url'] and not row['contact_email_address']
+        row['contact_linkedin_profile_url']=''
+        assert not has_individual_route(row)
+        row.update(contact_email_origin='published',contact_email_address='synthetic.contact@example.org')
+        assert has_individual_route(row)
+        row.update(contact_email_address_status='undeliverable')
+        assert not has_individual_route(row)
+        with prod_store.engine.begin() as c:prod_store.suppress(c,row['canonical_person_id'],'objection')
+        assert not filtered()

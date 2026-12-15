@@ -203,3 +203,19 @@ def render_csv(rows):
     w.writeheader()
     for r in rows:w.writerow({k:csv_cell(r.get(k,'')) for k in FIELDS})
     return buf.getvalue()
+
+
+def has_individual_route(row):
+    """Filter reviewed projections only. A published address is not proof of delivery."""
+    from .email_patterns import business_email
+    if not (row.get('canonical_person_id') and row.get('contact_display_name')
+            and row.get('contact_job_title') and row.get('contact_role_status') == 'current_reviewed'):
+        return False
+    if linkedin_reference(row.get('contact_linkedin_profile_url')):
+        return True
+    if (row.get('contact_phone_status') == 'published_association_reviewed'
+            and fixed_line(row.get('contact_phone_number'))):
+        return True
+    return bool(row.get('contact_email_origin') in {'published', 'approved_provider'}
+                and row.get('contact_email_address_status') not in {'undeliverable', 'do_not_use'}
+                and business_email(row.get('contact_email_address'), row.get('company_domain')))

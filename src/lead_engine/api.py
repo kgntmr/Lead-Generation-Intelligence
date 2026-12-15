@@ -346,33 +346,39 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
                 except ValueError:items.append({'company_id':eid,'status':'evidence_budget_exhausted','people':[]})
         return {'items':items,'mode':'reviewed_graph_research','inferences_are_not_contact_addresses':True}
     @app.get('/v1/lead-requests/{ident}/contacts')
-    def contacts(ident:str,u=Depends(lead_access)):
+    def contacts(ident:str,u=Depends(lead_access),decision_makers_only:bool=False):
         if contact_reader is None:raise HTTPException(503,'Professional data processing is not enabled')
         with store.engine.connect() as c:
             try:record=demand.find_request(c,u['sub'],ident)
             except KeyError:raise HTTPException(404,'Request unavailable')
             body=demand.LeadRequest.model_validate_json(record['request_json'])
             ids=c.execute(select(demand.results.c.entity_id).where(demand.results.c.request_id==ident).limit(200)).scalars().all()
-        from .contact_export import project_company
+        from .contact_export import project_company, has_individual_route
+        if decision_makers_only:
+            # Recheck the original request's size, sector and suppression filters.
+            ids=[a['id'] for a in demand.status(store,u['sub'],ident)['qualified']]
         items=[]
         with contact_reader.engine.begin() as c:
             if c.dialect.name=='postgresql':
                 c.execute(text('SELECT pg_advisory_xact_lock(726104018)'))
                 c.execute(text('SELECT pg_advisory_xact_lock(726104022)'))
             for eid in ids:items.extend(project_company(contact_reader,c,eid,body,ident))
+        if decision_makers_only:
+            items=[row for row in items if row['company_qualification_status']=='qualified'
+                   and has_individual_route(row)]
         return {'items':items,'mode':'reviewed_graph','live_discovery':False}
     @app.post('/v1/lead-requests/{ident}/export')
-    def export_contacts(ident:str,u=Depends(lead_access)):
+    def export_contacts(ident:str,u=Depends(lead_access),decision_makers_only:bool=False):
         from .contact_export import render_csv
         from fastapi.responses import Response
-        data=contacts(ident,u)
+        data=contacts(ident,u,decision_makers_only)
         return Response(render_csv(data['items']),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename="komodoworks-leads.csv"'})
-    def spreadsheet_response(ident,u):
+    def spreadsheet_response(ident,u,decision_makers_only=False):
         from .spreadsheet_export import render_xlsx,MIME
         from .store import now
         from fastapi.responses import Response
         state=request_status(ident,u)
-        data=contacts(ident,u)
+        data=contacts(ident,u,decision_makers_only)
         try:
             body=render_xlsx(data['items'],{'request_id':ident,'state':state['state'],
                 'research_state':state.get('research',{}).get('state','unknown'),
@@ -380,8 +386,8 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         except ValueError:raise HTTPException(422,'Reviewed spreadsheet exceeds format limits') from None
         return Response(body,media_type=MIME,headers={'Content-Disposition':'attachment; filename="komodoworks-leads.xlsx"'})
     @app.get('/v1/lead-requests/{ident}/spreadsheet')
-    def export_spreadsheet(ident:str,u=Depends(lead_access)):
-        return spreadsheet_response(ident,u)
+    def export_spreadsheet(ident:str,u=Depends(lead_access),decision_makers_only:bool=False):
+        return spreadsheet_response(ident,u,decision_makers_only)
     if os.environ.get('KW_MCP_ENABLED')=='1':
         from .mcp_transport import attach
         def mcp_auth(request:Request,auth:HTTPAuthorizationCredentials|None=Depends(bearer)):
