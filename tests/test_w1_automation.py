@@ -474,3 +474,34 @@ def test_keyless_search_requires_explicit_bounded_pilot():
         approval(keyless_search=True,max_companies=6).validate()
     with pytest.raises(PermissionError):
         approval(keyless_search='true',max_companies=5).validate()
+
+
+def test_contact_page_address_markup_requires_exact_cro_postal_evidence():
+    from lead_engine.site_identity import verify_site, eircode_digest
+    root='https://'+SITE
+    home=b'<html><title>Synthetic Industrial Foods</title><p>Synthetic Industrial Foods Ltd</p></html>'
+    contact=b'<html><section><h3>Our address</h3><ul><li>Factory, Ireland</li><li>F91 X2Y3</li></ul></section></html>'
+    pages=[(root+'/',home),(root+'/contact',contact)]
+    def check(p):
+        return verify_site(p,'Synthetic Industrial Foods Ltd',cro_number='900001',
+                           registered_eircode=eircode_digest('F91 X2Y3'))
+    assert check(pages)['basis']=='corroborated_address'
+    unrelated=contact.replace(b'Our address',b'Customer delivery areas')
+    assert check([(root+'/',home),(root+'/contact',unrelated)])['status']=='unverified'
+
+
+def test_locator_uses_published_www_and_its_own_robots_policy(prod_store, seeded):
+    store=prod_store
+    ident,_=cold_request(store,seeded)
+    root='https://www.'+SITE
+    class Locator:
+        def links(self,label):return [root+'/']
+        def summary(self):return {'queries':1,'completed':1,'paid_requests':0}
+    calls=[]
+    pages={root+'/':HOME,root+'/robots.txt':b'User-agent: *\nDisallow: /private/\n',
+           root+'/contact':CONTACT}
+    out=resolve_request(store,ident,approval(max_companies=5,keyless_search=True),
+                        fetcher=site_fetcher(pages,calls),locator=Locator())
+    assert out['outcomes']=={'verified':1}
+    assert calls[0]==root+'/robots.txt'
+    assert 'https://'+SITE+'/robots.txt' not in calls
