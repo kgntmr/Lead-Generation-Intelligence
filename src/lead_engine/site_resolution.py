@@ -43,7 +43,7 @@ CONTACT_PAGE = re.compile(r'contact|about|our[-_ /]company|team|management|leade
 CONTACT_FIELDS = ['company_channel', 'email', 'pattern_examples', 'phone', 'profile', 'role']
 PURPOSE = 'professional business contact research'
 RECHECK = timedelta(days=30)
-OWNERSHIP_RULE_VERSION = 4
+OWNERSHIP_RULE_VERSION = 5
 USER_AGENT = 'KomodoWorks-Research'
 
 
