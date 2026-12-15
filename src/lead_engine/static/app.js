@@ -4,12 +4,12 @@ const $=id=>document.getElementById(id);
 const text=(tag,value)=>{const e=document.createElement(tag);e.textContent=value;return e;};
 async function api(path,body){const g=generation;const headers=sessionMode?{'X-CSRF-Token':csrf}:{Authorization:'Bearer '+token};if(body)headers['Content-Type']='application/json';const r=await fetch('/v1/'+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,cache:'no-store'});if(g!==generation)throw Error('Session changed');if(!r.ok)throw Error('Request failed: '+r.status);const data=await r.json();if(g!==generation)throw Error('Session changed');return data;}
 async function run(fn){try{await fn();$('status').textContent='Ready';}catch(e){$('status').textContent=e.message;}}
-function applySession(s){csrf=s.csrf;adminTools=(s.roles||[]).includes('owner');for(const id of ['operations','watch-section','publisher-candidates','email-intelligence'])$(id).hidden=!adminTools;}
-function clear(){activeLead='';for(const id of ['accounts','dossier','graph','signals','health','lead-results','contact-results','publisher-results','email-research-results','watch-results'])$(id).replaceChildren();cursor=null;$('next').disabled=true;leadGeneration++;$('lead-progress').textContent='No request started';$('restore-request').value='';$('cancel-leads').disabled=true;}
+function applySession(s){csrf=s.csrf;adminTools=(s.roles||[]).includes('owner');for(const id of ['operations','watch-section','publisher-candidates','email-intelligence','native-email-panel'])$(id).hidden=!adminTools;}
+function clear(){if($('native-email-panel')){$('native-email-panel').hidden=true;$('native-address').value='';$('native-result').hidden=true;$('native-status').textContent='Ready to check one address.';$('native-check').disabled=false;}activeLead='';for(const id of ['accounts','dossier','graph','signals','health','lead-results','contact-results','publisher-results','email-research-results','watch-results'])$(id).replaceChildren();cursor=null;$('next').disabled=true;leadGeneration++;$('lead-progress').textContent='No request started';$('restore-request').value='';$('cancel-leads').disabled=true;}
 function show(items){$('accounts').replaceChildren();for(const x of items){const tr=document.createElement('tr');tr.append(text('td',x.label||x.company),text('td',x.kind||'Search result'));const td=document.createElement('td'),b=text('button','View');b.addEventListener('click',()=>run(()=>detail(x.id)));td.append(b);tr.append(td);$('accounts').append(tr);}}
 async function load(after=''){const r=await api('accounts?limit=50&after='+encodeURIComponent(after));show(r.items);cursor=r.next;$('next').disabled=!cursor;await loadTitles();}
 async function detail(id){const p='accounts/'+encodeURIComponent(id);const [d,g,s]=await Promise.all([api(p),api(p+'/graph'),api(p+'/signals')]);$('dossier').replaceChildren(text('h3',d.company),text('p','Qualification: '+d.qualification.status));for(const c of d.claims){$('dossier').append(text('p',c.field+' — '+JSON.stringify(c.value)+' | '+c.locator+' | '+c.observed_at));}$('graph').replaceChildren(...g.relationships.map(x=>text('li',x.entity_id+' (depth '+x.depth+', evidence '+x.via_claim+')')));$('signals').replaceChildren(...s.items.map(x=>text('li',x.type+' — '+x.hypothesis+' (unconfirmed; '+x.evidence_id+')')));}
-$('connect').onclick=()=>run(async()=>{generation++;clear();token=$('token').value;$('token').value='';await load();});
+$('connect').onclick=()=>run(async()=>{generation++;clear();token=$('token').value;$('token').value='';await load();$('native-email-panel').hidden=false;});
 $('disconnect').onclick=()=>{generation++;token='';$('token').value='';clear();$('status').textContent='Not connected';};
 $('search').onclick=()=>run(async()=>{const r=await api('search',{query:$('query').value});show(r.items);cursor=null;$('next').disabled=true;});
 $('all').onclick=()=>run(()=>load());$('next').onclick=()=>run(()=>load(cursor||''));
@@ -170,3 +170,26 @@ async function showWatches(){
  if(!r.items.length)$('watch-results').append(text('p','No saved watchlists.'));
 }
 $('refresh-watches').onclick=()=>run(showWatches);
+
+
+// Native check: server-side owner authorization; no raw mailbox probing.
+$('native-email-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const address=$('native-address').value.trim(),g=generation,button=$('native-check');
+  button.disabled=true;$('native-result').hidden=true;
+  $('native-status').textContent='Checking address format and mail routing…';
+  const labels={MAIL_ROUTING_PRESENT:'Mail routing present',NO_MAIL_SERVICE:'No mail service',DOMAIN_NOT_FOUND:'Domain not found',DNS_TEMPORARY_FAILURE:'Temporarily unavailable',DNS_CHECK_BLOCKED:'DNS check blocked',NOT_CHECKED:'Not checked'};
+  try{
+    const r=await api('native-email-check',{address});
+    if(g!==generation)return;
+    $('native-format').textContent=r.syntax==='valid'?'Valid format':'Invalid format';
+    $('native-format').dataset.state=r.syntax==='valid'?'pass':'fail';
+    $('native-routing').textContent=labels[r.routing]||'Unknown';
+    $('native-routing').dataset.state=r.routing==='MAIL_ROUTING_PRESENT'?'pass':['NO_MAIL_SERVICE','DOMAIN_NOT_FOUND'].includes(r.routing)?'fail':'neutral';
+    $('native-mailbox').textContent='Not checked';
+    $('native-catchall').textContent='Unknown';
+    $('native-result').hidden=false;
+    $('native-status').textContent=r.syntax==='valid'?'Native check complete. Mail routing does not establish mailbox existence.':'The address format or domain is unsupported.';
+  }catch(e){if(g===generation)$('native-status').textContent='Check unavailable. '+e.message;}
+  finally{if(g===generation)button.disabled=false;}
+});
