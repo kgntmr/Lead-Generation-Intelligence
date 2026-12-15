@@ -16,6 +16,7 @@ kw-leads = "lead_engine.cli:main"
 kw-worker = "lead_engine.worker:main"
 kw-cro-bootstrap = "lead_engine.live_cro:main"
 kw-site-resolution = "lead_engine.site_resolution:main"
+kw-research-plan = "lead_engine.research_plan:main"
 kw-contact-recovery = "lead_engine.profile_recovery:main"
 kw-domain-mx = "lead_engine.domain_mx:main"
 [tool.setuptools.packages.find]

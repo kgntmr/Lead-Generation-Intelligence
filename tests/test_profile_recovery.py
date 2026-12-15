@@ -95,3 +95,35 @@ Managing Director
 def test_shared_profile_name_with_conflicting_role_is_not_merged():
     doc=dict(url='https://example.org/team',excerpt='## Áine O’Brian\nManaging Director\n[Email](mailto:aine.obrian@example.org)')
     assert not recover(account,[],[profile,doc],'MX_PRESENT')['rows']
+
+
+def test_flat_directories_stop_at_new_person_or_department():
+    snippet="""Our team
+Mary Jones
+Managing Director
+[Email](mailto:mary.jones@example.org)
+Sarah Smith
+Finance Director
+Kevin Green
+Finance Manager
+[Email](mailto:sarah.smith@example.org)
+**Paula Watson** CFO
+[PW](mailto:pw@example.org)
+Ann Bloggs
+Sales Director
+General enquiries
+[Email](mailto:ann.bloggs@example.org)"""
+    rows=recover(account,[],[dict(url='https://example.org/staff',excerpt=snippet)],'UNKNOWN')['rows']
+    assert {r['contact_email_address'] for r in rows}=={'mary.jones@example.org','pw@example.org'}
+
+
+def test_planner_refuses_leakage_and_does_not_send_ids(tmp_path):
+    from lead_engine.research_plan import prepare
+    with pytest.raises(ValueError):
+        prepare([dict(account,contact_first_name='Secret')],tmp_path)
+    assert not (tmp_path/'inputs.json').exists()
+    prepare([{'company_domain':'example.org','company_name':'Synthetic Ltd'}],tmp_path)
+    ident=read_json(tmp_path/'inputs.json')['items'][0]['id']
+    plan=read_json(tmp_path/'queries.json')[ident]
+    assert len(plan)==7 and plan[-1]['conditional']
+    assert all(ident not in json.dumps(job) for job in plan)

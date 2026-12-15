@@ -4,9 +4,9 @@ Input is company-only plus existing first-party pages and public search evidence
 No profile fetching, training, address probing, or access to reference labels.
 """
 import argparse
+import hashlib
 from collections import defaultdict
 from datetime import date
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -23,12 +23,15 @@ PRIORITY = ('finance.cfo','finance.director','finance.controller','finance.head'
             'exec.md','exec.ceo','ops.director','it.director','it.manager','ops.manager')
 ROLES = {label.casefold():key for key, spec in CONCEPTS.items()
          for label in [spec['label'], *spec['aliases']] if len(label)>2}
-ROLES.update({'group commercial director':'commercial.director','financial director':'finance.director','group financial director':'finance.director',
+ROLES.update({'owner/managing director':'exec.md','group commercial director':'commercial.director','financial director':'finance.director','group financial director':'finance.director',
               'group head of finance':'finance.head','director of finance':'finance.director'})
-ROLE = re.compile(r'^('+'|'.join(map(re.escape,sorted(ROLES,key=len,reverse=True)))+r')(?=$|[\s,;(./-])', re.I)
+ROLE_LIST = '|'.join(map(re.escape,sorted(ROLES,key=len,reverse=True)))
+ROLE = re.compile(r'^('+ROLE_LIST+r')(?=$|[\s,;(./-])', re.I)
 CREDENTIALS = re.compile(r'[, ]+(?:ACA|FCA|ACCA|FCCA|CIMA|CPA|MBA|CGMA|ACMA|FCMA|BSc|MSc|BA|BComm|FIPA|MIATI|PhD)\.?$',re.I)
 BAD_CONTEXT = re.compile(r'\b(?:retired|interim|former|deputy|assistant|vacancy|vacant|trainee|student|acting|previously|intern)\b',re.I)
 ADDRESS = re.compile(r'(?<![\w.%+-])([a-z0-9._+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,})\b',re.I)
+
+
 def company_key(value):
     return re.sub(r'\s+(?:ltd|limited|plc|dac)$','',normalized(value))
 
@@ -259,6 +262,32 @@ def mail_hypotheses(person,domain,found,signals,people,mx):
     return [v for k,v in out.items() if k.split('@')[0] not in others][:3]
 
 
+def flat_records(excerpt):
+    """Bound a plain directory entry by adjacent name/role lines, never the whole page."""
+    lines=[line.strip(' *') for line in excerpt.splitlines() if line.strip(' *')]
+    for index,line in enumerate(lines[:400]):
+        if not index:
+            continue
+        role=line
+        who=lines[index-1]
+        inline=re.fullmatch(r'(.{3,68}?)\s+('+ROLE_LIST+')',line,re.I)
+        if inline:
+            who,role=inline.groups()
+        if role.lower() not in ROLES or not plausible_name(who):
+            continue
+        parts=[]
+        for part in lines[index+1:index+5]:
+            if part.startswith('#') or plausible_name(part) or part.lower() in ROLES:
+                break
+            if re.search(r'\b(?:reception|switchboard|head office|general enquiries|customer service)\b',part,re.I):
+                break
+            if not (re.search(r'@|tel:|linkedin\.com/in/|^\+?\d',part,re.I)):
+                break
+            parts.append(part)
+        if parts:
+            yield '\n'.join([who,role]+parts)
+
+
 def staff_directory(results, domain):
     """Match one heading, role and contact block on the employer's own site.
 
@@ -268,8 +297,9 @@ def staff_directory(results, domain):
     for r in results:
         if source_host(r['url'])!=domain or domain=='linktr.ee':
             continue
-        parts=re.split(r'(?m)^\s*#{2,6}\s+',r['excerpt'].replace('**',''))
-        for block in parts[1:81]:
+        text=r['excerpt'].replace('**','')
+        parts=re.split(r'(?m)^\s*#{2,6}\s+',text)
+        for block in [*parts[1:81],*flat_records(text)]:
             lines=[re.sub(r'\[([^\]]+)\]\([^)]+\)',r'\1',line.strip()) for line in block.splitlines() if line.strip()]
             if len(lines)<2:
                 continue
@@ -279,6 +309,8 @@ def staff_directory(results, domain):
                 continue
             first,last=name.split(' ',1)
             identifiers=set(variants(first,last).values())|{token(first)[:1]+token(last)[:1]}
+            if len(identifiers)<2:
+                continue
             emails=set()
             for value in ADDRESS.findall(block[:550]):
                 email=business_email(value,domain)
@@ -368,11 +400,17 @@ def run(inputs,pages,discovery,mx_file,out,revision):
             if not f.exists():
                 continue
             batch=read_json(f)
-            if not isinstance(batch,list) or len(batch)>10:
+            if (not isinstance(batch,list) or len(batch)>10 or
+                any(not isinstance(row,dict) or not {'url','title','excerpt'}<=row.keys()
+                    or not row.keys()<={'url','title','excerpt','date'}
+                    or any(not isinstance(row[key],str) or len(row[key])>20000
+                           for key in ('url','title','excerpt')) for row in batch)):
                 raise ValueError('Invalid result batch')
             ledger[f.name]=sha(f)
             results.extend(batch)
         status=routing.get(item['company_domain'],{}).get('status','UNKNOWN')
+        if status not in {'UNKNOWN','DOMAIN_NOT_FOUND','NO_MAIL_SERVICE','MX_PRESENT'}:
+            raise ValueError('Unrecognized DNS state')
         predictions.append(recover(item,corpus.get(ident,[]),results,status))
     write_private(out,dict(mode='public_search_replay',commit=revision,input_sha256=sha(inputs),
         reference_sha256=cohort['reference_sha256'],corpus_sha256=sha(pages),routing_sha256=sha(mx_file),
