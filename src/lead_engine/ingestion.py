@@ -24,14 +24,21 @@ def sector(code):
     if not match:return None
     n=int(match.group(1));return 'manufacturing' if 10<=n<=33 else 'wholesale' if n==46 else None
 
-def import_cro(store,path):
+def import_cro(store,path,*,identity_evidence=False):
     sha=sha_file(path); started=now(); stats={'rows':0,'normal':0,'modern_sector_candidates':0,'activity_unknown_candidates':0,'missing_modern_code':0,'candidate_rows':0,'invalid_registration':0}
     with store.engine.begin() as c:
         lock_import(c)
         store.source(c,'S01','Companies Registration Office','https://opendata.cro.ie/dataset/companies',True,'CRO-company-register')
         snap=store.snapshot(c,'S01',sha)
         existing=c.execute(select(runs.c.result_json).where(runs.c.snapshot_id==snap)).scalar_one_or_none()
-        if existing:return {**json.loads(existing),'replayed':True}
+        previous=json.loads(existing) if existing else None
+        if previous is not None and (not identity_evidence or previous.get('site_identity_v1')):
+            return {**previous,'replayed':True}
+        # Backfill the same immutable snapshot once: do not rewrite or duplicate
+        # registry observations, and do not retain raw address lines.
+        address_count=0
+        if identity_evidence:
+            from .site_identity import eircode_digest
         batch=Batch(c,snap)
         distinct=set()
         with csv_input(path) as reader:
@@ -50,10 +57,21 @@ def import_cro(store,path):
                 number=r['company_num'].strip();name=r['company_name'].strip()
                 if not number.isdigit() or not name:stats['invalid_registration']+=1;continue
                 entity=batch.entity('legal_entity','CRO:'+number,name)
+                if identity_evidence and (postal:=eircode_digest(r.get('eircode'))):
+                    if batch.claim(entity,'registry_site_identity',{'registered_eircode':postal,'registration':number},f'CSV row {i} eircode'):
+                        address_count+=1
+                if previous is not None:continue
                 if batch.claim(entity,'registry_observation',{'registration':number,'legal_name':name,'status':state,'nace_rev2':code,'sector_candidate':category,'operating_country':None},f'CSV row {i}'):
                     stats['candidate_rows']+=1
                     distinct.add(entity)
         batch.flush()
+        if identity_evidence:
+            stats['site_identity_v1']=True
+            stats['site_identity_addresses']=address_count
+        if previous is not None:
+            result={**previous,'site_identity_v1':True,'site_identity_addresses':address_count}
+            c.execute(update(runs).where(runs.c.snapshot_id==snap).values(result_json=json.dumps(result)))
+            return {**result,'replayed':True,'identity_backfilled':True}
         stats['unique_candidates']=len(distinct)
         c.execute(update(snapshots).where(snapshots.c.id==snap).values(record_count=stats['rows']))
         c.execute(insert(runs),dict(id=key('run',snap),source_id='S01',snapshot_id=snap,started_at=started,finished_at=now(),result_json=json.dumps(stats)))
