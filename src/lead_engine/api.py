@@ -371,6 +371,8 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             return spreadsheet_response(ident,u)
         attach(app,mcp_auth,create=create_request,advance=request_advance,status=request_status,list_requests=list_requests,
                contacts=contacts,research=research,cancel=research_cancel,titles=title_options)
+    from .native_email_check import attach as attach_native_email_check
+    attach_native_email_check(app,owner)
     static=Path(__file__).parent/'static';app.mount('/assets',StaticFiles(directory=static),name='assets')
     @app.get('/')
     def index():return FileResponse(static/'index.html')
