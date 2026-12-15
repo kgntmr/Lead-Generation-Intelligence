@@ -417,24 +417,30 @@ def test_keyless_search_has_no_credentials_and_stops_at_quota():
         assert str(request.url)==ENDPOINT and request.method=='POST'
         assert 'authorization' not in request.headers
         data=json.loads(request.content)
-        assert data['query']=='Synthetic Industrial Foods Ltd Ireland official company website'
-        assert 'scrapeOptions' not in data and not data['enrichment']
+        if data['method']=='initialize':
+            return httpx.Response(200,json={'jsonrpc':'2.0','id':data['id'],'result':{'protocolVersion':'2025-03-26'}},
+                                  headers={'Mcp-Session-Id':'synthetic-session'})
+        assert request.headers['Mcp-Session-Id']=='synthetic-session'
+        if data['method']=='notifications/initialized':return httpx.Response(202)
+        assert data['method']=='tools/call' and data['params']['name']=='web_search'
+        assert data['params']['arguments']['search_queries'][0]=='Synthetic Industrial Foods Ltd Ireland official company website'
         calls.append(data)
-        if len(calls)==2:
-            return httpx.Response(429,json={})
-        return httpx.Response(200,json={'success':True,'data':{'web':[
+        if len(calls)==2:return httpx.Response(429,json={})
+        reply={'jsonrpc':'2.0','id':data['id'],'result':{'structuredContent':{'results':[
             {'url':'https://solocheck.ie/company/fixture','description':'discard'},
             {'url':'https://syntheticbrand.example.org/terms','description':'discard'},
             {'url':'https://syntheticbrand.example.org/contact','description':'discard'},
             {'url':'https://other.example.org/?tracking=1'},
-        ]}})
+        ]}}}
+        return httpx.Response(200,headers={'Content-Type':'text/event-stream'},
+                              text='event: message\ndata: '+json.dumps(reply)+'\n\n')
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         locator=KeylessSearch(client=client)
         assert locator.links('Synthetic Industrial Foods Ltd')==[
             'https://syntheticbrand.example.org/terms','https://syntheticbrand.example.org/contact']
         assert locator.links('Synthetic Industrial Foods Ltd')==[]
         assert locator.links('Synthetic Industrial Foods Ltd')==[]
-        assert locator.summary()=={'provider':'firecrawl_keyless','queries':2,'completed':1,
+        assert locator.summary()=={'provider':'parallel_keyless_mcp','queries':2,'completed':1,
                                   'failure':'http_429','paid_requests':0}
     assert len(calls)==2
 
