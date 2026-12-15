@@ -35,6 +35,7 @@ from .discovery_scope import clean_url
 
 PATHS = ('/', '/contact', '/contact-us', '/about', '/about-us', '/privacy-policy', '/terms-and-conditions')
 MAX_SITE_PAGES = 10
+MAX_CANDIDATE_DOMAINS = 6
 MAX_LINKS = 100
 LEGAL_PAGE = re.compile(r'privacy|legal|imprint|terms|conditions|company[-_ /]registration', re.I)
 CONTACT_PAGE = re.compile(r'contact|about|our[-_ /]company|team|management|leadership|directors|who[-_ /]we[-_ /]are', re.I)
@@ -100,7 +101,7 @@ def _policy(url, approval):
             'interval_seconds': 86400, 'expires_at': datetime.fromisoformat(approval.expires_at), 'record_redirect': True}
 
 
-def get_page(url, approval, budget, fetcher, *, rules=None):
+def get_page(url, approval, budget, fetcher, *, rules=None, redirect_candidates=None):
     """Fetch one exact URL; follow one same-site redirect (apex <-> www)."""
     host = urlsplit(url).hostname
     for _ in range(2):
@@ -114,6 +115,11 @@ def get_page(url, approval, budget, fetcher, *, rules=None):
         target = clean_url(target)
         t = urlsplit(target)
         if t.scheme != 'https' or (t.hostname or '').removeprefix('www.') != (host or '').removeprefix('www.'):
+            # Never follow a cross-site redirect here. A homepage redirect can
+            # provide an untrusted candidate, requiring its own robots check
+            # and independent ownership verification before any contact use.
+            if redirect_candidates is not None and (d := valid_domain((t.hostname or '').removeprefix('www.'))):
+                redirect_candidates.append((d, target))
             return None, url
         url = target
     return None, url
@@ -293,21 +299,45 @@ def resolve_company(store, company, approval, budget, fetcher):
     cro = company['native_id'].removeprefix('CRO:') if (company['native_id'] or '').startswith('CRO:') else None
     with store.engine.connect() as c:
         from .discovery_scope import reviewed_websites
+        from .company_identity import reviewed_aliases
         if store.blocked(c, cid) or reviewed_websites(c, cid):
             return 'already_resolved'
         if recently_attempted(c, cid):
             return 'recently_attempted'
         directories = recognition_evidence(c, company)
         links = [d['link'] for d in directories]
+        aliases = reviewed_aliases(c, cid)
         identity, registry_proof = registry_identity(c, company)
         conflicts = prior_conflicts(c, cid)
     outcome = 'no_candidate'
-    for domain in candidate_domains(label, links):
-        rules = robots_rules(domain, approval, budget, fetcher)
+    candidates = candidate_domains(label, links)
+    for alias in aliases:
+        for domain in candidate_domains(alias):
+            if domain not in candidates:
+                candidates.append(domain)
+    visited = set()
+    while candidates and len(visited) < MAX_CANDIDATE_DOMAINS:
+        domain = candidates.pop(0)
+        if domain in visited:
+            continue
+        visited.add(domain)
+        host = domain
+        rules = robots_rules(host, approval, budget, fetcher)
+        if rules is None:
+            host = 'www.' + domain
+            rules = robots_rules(host, approval, budget, fetcher)
         if rules is None:
             outcome = 'robots_unavailable' if outcome == 'no_candidate' else outcome
             continue
-        pages, contact_urls = discover_pages(domain, rules, approval, budget, fetcher, seeds=links)
+        redirect_candidates = []
+        pages, contact_urls = discover_pages(domain, rules, approval, budget, fetcher, seeds=links,
+                                             start_host=host, redirect_candidates=redirect_candidates)
+        for other, url in reversed(redirect_candidates):
+            if other not in visited:
+                if other in candidates:
+                    candidates.remove(other)
+                candidates.insert(0, other)
+                links.append(url)
         if not pages:
             outcome = 'unreachable' if outcome in {'no_candidate', 'robots_unavailable'} else outcome
             continue
@@ -453,9 +483,10 @@ if __name__ == '__main__':
     return sorted(found.items(), key=lambda item: (item[1], item[0]))[:MAX_LINKS]
 
 
-def discover_pages(domain, rules, approval, budget, fetcher, *, seeds=()):
+def discover_pages(domain, rules, approval, budget, fetcher, *, seeds=(), start_host=None, redirect_candidates=None):
     """Prefer discovered evidence pages over guessed paths; finite exploration."""
-    home = f'https://{domain}/'
+    start_host = start_host or domain
+    home = f'https://{start_host}/'
     pending = {home: -2}
     for seed in seeds:
         try:
@@ -466,7 +497,7 @@ def discover_pages(domain, rules, approval, budget, fetcher, *, seeds=()):
             continue
     # Reserve fallback paths for sites without useful navigation.
     for path in PATHS[1:]:
-        pending.setdefault(f'https://{domain}{path}', 3)
+        pending.setdefault(f'https://{start_host}{path}', 3)
     seen, pages, contact_urls = set(), [], set()
     while pending and len(seen) < MAX_SITE_PAGES:
         url = min(pending, key=pending.get)
@@ -477,10 +508,13 @@ def discover_pages(domain, rules, approval, budget, fetcher, *, seeds=()):
         if not rules.can_fetch(url, USER_AGENT):
             continue
         try:
-            raw, final = get_page(url, approval, budget, fetcher, rules=rules)
+            raw, final = get_page(url, approval, budget, fetcher, rules=rules,
+                                  redirect_candidates=redirect_candidates if url == home else None)
         except (PermissionError, OSError, ValueError, TimeoutError):
             continue
         if raw is None:
+            if url == home and redirect_candidates:
+                break
             continue
         if final != url and final in seen:
             continue
