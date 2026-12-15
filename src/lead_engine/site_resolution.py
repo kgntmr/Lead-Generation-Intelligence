@@ -328,7 +328,8 @@ def resolve_company(store, company, approval, budget, fetcher):
             record_website(store, c, cid, domain, result, snap)
             store.claim(c, cid, 'site_resolution', {'domain': domain, 'status': result['status'], 'basis': result['basis'],
                                                      'pages': len(pages), 'checked_at': utcnow().isoformat(),
-                                                     'rule_version': OWNERSHIP_RULE_VERSION, 'corroborating_claim_ids': sorted(set(proof))},
+                                                     'rule_version': OWNERSHIP_RULE_VERSION, 'corroborating_claim_ids': sorted(set(proof)),
+                                                     'evidence_urls': result['evidence'], 'visited_urls': [u for u, _ in pages]},
                         snap, 'site_resolution:' + domain, status='observed')
         if result['status'] == 'verified':
             final_host = (urlsplit(pages[0][0]).hostname or domain)
@@ -364,15 +365,19 @@ def resolve_request(store, request_id, approval, *, fetcher=None):
     budget = Budget(approval.max_fetches)
     with store.engine.connect() as c:
         companies = request_companies(c, request_id, approval.max_companies)
-    counts = {}
+    counts, details = {}, []
     for company in companies:
+        before = budget.used
         try:
             outcome = resolve_company(store, company, approval, budget, fetcher)
         except BudgetExhausted:
-            counts['budget_exhausted'] = counts.get('budget_exhausted', 0) + 1
-            break
+            outcome = 'budget_exhausted'
         counts[outcome] = counts.get(outcome, 0) + 1
-    return {'companies': len(companies), 'fetches': budget.used, 'outcomes': counts}
+        details.append({'company': company['label'], 'outcome': outcome, 'fetches': budget.used-before})
+        if outcome == 'budget_exhausted':
+            break
+    return {'companies': len(companies), 'companies_attempted': len(details),
+            'fetches': budget.used, 'outcomes': counts, 'company_outcomes': details}
 
 
 def import_recognition(store, approval, *, fetcher=None):
@@ -464,7 +469,7 @@ def discover_pages(domain, rules, approval, budget, fetcher, *, seeds=()):
         pending.setdefault(f'https://{domain}{path}', 3)
     seen, pages, contact_urls = set(), [], set()
     while pending and len(seen) < MAX_SITE_PAGES:
-        url = min(pending, key=lambda u: (pending[u], list(pending).index(u)))
+        url = min(pending, key=pending.get)
         priority = pending.pop(url)
         if url in seen:
             continue
@@ -481,6 +486,7 @@ def discover_pages(domain, rules, approval, budget, fetcher, *, seeds=()):
             continue
         if final != url:
             pending.pop(final, None)
+            seen.add(final)
         pages.append((final, raw))
         if priority != 0 and not LEGAL_PAGE.search(urlsplit(final).path):
             contact_urls.add(final)
