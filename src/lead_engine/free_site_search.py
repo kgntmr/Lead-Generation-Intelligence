@@ -60,6 +60,27 @@ class SearchUnavailable(Exception):
     pass
 
 
+def _event_lines(response):
+    """SSE framing uses CR, LF or CRLF. Unicode line separators belong inside JSON."""
+    size = 0
+    line = bytearray()
+    last_cr = False
+    for part in response.iter_bytes():
+        size += len(part)
+        if size > MAX_RESPONSE:
+            raise ValueError('Search response limit')
+        for byte in part:
+            if byte in (10, 13):
+                if not (byte == 10 and last_cr):
+                    yield line.decode('utf-8')
+                    line.clear()
+            else:
+                line.append(byte)
+            last_cr = byte == 13
+    if line:
+        yield line.decode('utf-8')
+
+
 class KeylessSearch:
     """Anonymous, read-only MCP search. No credentials or paid tool calls."""
     def __init__(self, *, client=None):
@@ -90,10 +111,8 @@ class KeylessSearch:
             if 'text/event-stream' in response.headers.get('Content-Type',''):
                 # Read only one matching JSON-RPC response, not an open-ended
                 # event stream. Bound the total bytes including notifications.
-                size=0;event=[]
-                for line in response.iter_lines():
-                    size+=len(line.encode('utf-8'))+1
-                    if size>MAX_RESPONSE:raise ValueError('Search response limit')
+                event=[]
+                for line in _event_lines(response):
                     if line.startswith('data:'):
                         event.append(line[5:].lstrip())
                     elif not line and event:

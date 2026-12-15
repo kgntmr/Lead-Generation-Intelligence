@@ -111,3 +111,13 @@ def test_reacher_contract_and_origin():
     data['is_reachable']='invalid'
     attach(report,[rc])
     assert not report['rows']
+
+
+def test_sse_keeps_unicode_separators_in_json_and_handles_split_utf8():
+    from lead_engine.free_site_search import _event_lines
+    body='data: '+json.dumps({'text':'first\u2028second\u2029third\x85last'},ensure_ascii=False)
+    class Stream:
+        def iter_bytes(self):
+            for b in (body+'\r\n\r\n').encode():
+                yield bytes([b])
+    assert list(_event_lines(Stream()))==[body,'']
