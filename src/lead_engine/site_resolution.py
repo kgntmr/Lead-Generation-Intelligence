@@ -324,9 +324,6 @@ def resolve_company(store, company, approval, budget, fetcher):
         host = domain
         rules = robots_rules(host, approval, budget, fetcher)
         if rules is None:
-            host = 'www.' + domain
-            rules = robots_rules(host, approval, budget, fetcher)
-        if rules is None:
             outcome = 'robots_unavailable' if outcome == 'no_candidate' else outcome
             continue
         redirect_candidates = []
