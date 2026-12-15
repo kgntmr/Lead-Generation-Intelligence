@@ -267,3 +267,23 @@ def test_approved_directory_links_corroborate_after_rule_upgrade(prod_store, see
         assert reviewed_websites(c,seeded['a'])=={SITE}
         values=[json.loads(v) for v in c.execute(select(claims.c.value_json).where(claims.c.predicate=='site_resolution')).scalars()]
         assert any(v.get('basis')=='corroborated_directories' and len(v['corroborating_claim_ids'])>=3 for v in values)
+
+
+def test_recent_legacy_cro_import_requires_identity_backfill(prod_store, tmp_path):
+    from lead_engine.ingestion import import_cro
+    from lead_engine.live_cro import refresh_due
+    st = prod_store
+    path = tmp_path / 'registry-identity.csv'
+    path.write_text('company_num,company_name,company_status,nace_v2_code,eircode\n900001,Synthetic Industrial Foods Ltd,Normal,10.11,F91 X2Y3\n', encoding='utf-8')
+    import_cro(st, path)
+    # A recent legacy snapshot has no address identity marker. The normal
+    # scheduled owner bootstrap must not skip the one-time backfill.
+    assert refresh_due(st) is True
+    result = import_cro(st, path, identity_evidence=True)
+    assert result['identity_backfilled'] and result['site_identity_addresses'] == 1
+    assert refresh_due(st) is False
+    # The normal age-based refresh still applies after the upgrade.
+    with st.engine.begin() as c:
+        c.execute(runs.update().where(runs.c.source_id == 'S01').values(
+            finished_at=(utcnow() - timedelta(hours=21)).isoformat()))
+    assert refresh_due(st) is True
