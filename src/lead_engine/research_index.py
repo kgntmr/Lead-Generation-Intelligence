@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-SCHEMA = 'research-v2'
+SCHEMA = 'research-v3'
 
 
 def fingerprint(value):

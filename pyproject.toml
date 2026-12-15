@@ -20,6 +20,7 @@ kw-research-plan = "lead_engine.research_plan:main"
 kw-contact-recovery = "lead_engine.profile_recovery:main"
 kw-domain-mx = "lead_engine.domain_mx:main"
 kw-find-contacts = "lead_engine.find_contacts:main"
+kw-search-trial = "lead_engine.search_trial:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 [tool.pytest.ini_options]

@@ -111,10 +111,10 @@ def named_patterns(staff, domain):
             support[options[0]].add(email)
     total = sum(map(len,support.values()))
     for rule, emails in support.items():
-        if len(emails) >= 2 and len(emails)*2 >= total:
+        if len(emails) >= 2 and len(emails)*2 > total:
             yield dict(rule=rule, score=min(16, 5*len(emails)), site_examples=len(emails),
                        report_count=0, sources=sorted({url for e in emails for url in refs[e]}),
-                       consistency=round(len(emails)/total,3))
+                       consistency=round(len(emails)/total,3), named_employees=len(emails))
 
 
 def reconcile_patterns(signals, learned):
@@ -125,7 +125,8 @@ def reconcile_patterns(signals, learned):
         best[rule] = {**pattern, 'score':max(pattern['score'],previous.get('score',0)),
                       'sources':sorted(set(pattern['sources']+previous.get('sources',[]))),
                       'report_count':previous.get('report_count',0)}
-    return sorted(best.values(), key=lambda s:(-s['score'],s['rule']))
+    # A majority among identified employees outranks third-party templates.
+    return sorted(best.values(), key=lambda s:(-s.get('named_employees',0),-s['score'],s['rule']))
 
 
 def directory_examples(directories, domain, clean_name):

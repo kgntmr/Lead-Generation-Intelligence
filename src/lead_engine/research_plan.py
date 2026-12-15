@@ -91,5 +91,32 @@ def expanded_jobs(company, domain):
                     for i,(purpose,queries) in enumerate(extras,7)]
 
 
+# Stable batch IDs refer to expanded_jobs. Keep the original order as a control.
+METHODS = {
+    'baseline': (2, 0, 1, 8, 9),
+    'targeted': (2, 0, 1, 5, 4),
+    'focused': (2, 0, 5, 4, 9),
+}
+PLAN_VERSION = 'company-search-1'
+
+
+def search_plan(company, domain, method='baseline', function='finance'):
+    if method not in METHODS or function not in {'finance','operations','it','executive'}:
+        raise ValueError('Unknown search method or target function')
+    jobs = expanded_jobs(company, domain)
+    if function != 'finance':
+        short = jobs[0]['search_queries'][0].removesuffix(' financial controller')
+        titles = {'operations': ['operations director', 'operations manager', 'COO'],
+                  'it': ['IT director', 'IT manager', 'CIO'],
+                  'executive': ['chief executive', 'managing director', 'CEO']}[function]
+        jobs[0].update(purpose='current '+function+' leaders',
+                       search_queries=[short+' '+title+' Ireland' for title in titles])
+        jobs[5].update(purpose='current '+function+' role corroboration',
+                       search_queries=['site:linkedin.com '+short+' '+t for t in titles])
+    return [dict(batch=i, objective=f"Find {jobs[i]['purpose']} for {company} ({domain}), Ireland. "
+                 "Use public employer pages and professional profile references.",
+                 search_queries=jobs[i]['search_queries']) for i in METHODS[method]]
+
+
 if __name__=='__main__':
     main()

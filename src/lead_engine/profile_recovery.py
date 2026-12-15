@@ -5,7 +5,7 @@ No profile fetching, training, address probing, or access to reference labels.
 """
 import argparse
 import hashlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 import json
 from pathlib import Path
@@ -35,9 +35,15 @@ ROLES.update({'director of finance services':'finance.director',
               'group head of finance':'finance.head','finance controller':'finance.controller',
               'group managing director':'exec.md','divisional managing director':'exec.md',
               'director of finance and operations':'finance.director'})
+ROLES.update({'group finance controller':'finance.controller',
+              'head of accounting and finance':'finance.head',
+              'finance and operations director':'finance.director',
+              'group director of finance':'finance.director',
+              'chief finance officer':'finance.cfo',
+              'head of it':'it.director', 'head of information technology':'it.director'})
 ROLE_LIST = '|'.join(map(re.escape,sorted(ROLES,key=len,reverse=True)))
 ROLE = re.compile(r'^('+ROLE_LIST+r')(?=$|[\s,;(./-])', re.I)
-CREDENTIALS = re.compile(r'[, ]+(?:ACA|FCA|ACCA|FCCA|CIMA|CPA|MBA|CGMA|ACMA|FCMA|BSc|MSc|BA|BComm|FIPA|MIATI|PhD)\.?$',re.I)
+CREDENTIALS = re.compile(r'[, ]+(?:ACA|FCA|ACCA|FCCA|CIMA|CPA|MBA|CGMA|ACMA|FCMA|BSc|MSc|BA|BComm|FIPA|MIATI|PhD|FCPA|CPA Australia|CMILT|CIPD|BBS|APA|BA Hons|FMAAT|CFA|DipIFR|CAI|MAcc|AAT|ACIS|FICS)\.?$',re.I)
 BAD_CONTEXT = re.compile(r'\b(?:retired|interim|former|deputy|assistant|vacancy|vacant|trainee|student|acting|previously|intern)\b',re.I)
 ADDRESS = re.compile(r'(?<![\w.%+-])([a-z0-9._+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,})\b',re.I)
 
@@ -47,15 +53,16 @@ def company_key(value):
 
 
 def clean_name(value):
+    value=' '.join(value.replace('’ ', '’').split())
     name=re.split(r'\s+(?:-|–|—|\||·)\s+',value,1)[0].strip()
-    if re.fullmatch(r"[A-Za-z'-]+, [A-Za-z'-]+",name) and not CREDENTIALS.search(name):
-        name=' '.join(reversed(name.split(', ')))
     if name.endswith(')') and '(' in name:
         stem, suffix=name.rsplit('(',1)
         if all(CREDENTIALS.fullmatch(' '+part.strip()) for part in suffix[:-1].split(',')):
             name=stem.strip()
     while (shorter:=CREDENTIALS.sub('',name))!=name:
-        name=shorter
+        name=shorter.rstrip(' ,')
+    if re.fullmatch(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*, [^\W\d_]+",name):
+        name=' '.join(reversed(name.split(', ')))
     name=re.sub(r"\b([OD]['’])\s+",r'\1',name)
     if not plausible_name(name) or min(len(token(n)) for n in (name.split()[0], name.split()[-1]))<2:
         return None
@@ -64,7 +71,7 @@ def clean_name(value):
 
 def headline_agrees(headline,aliases,concept):
     """Check an optional headline only after matching the full Position employer."""
-    parts=re.split(r'\s+[-–|]\s+',headline,maxsplit=1)
+    parts=re.split(r'\s+[-–—|·]\s+',headline,maxsplit=1)
     if len(parts)!=2:
         return True
     pair=re.split(r'\s+(?:at|@)\s+',parts[1].split(' | ')[0],maxsplit=1,flags=re.I)
@@ -85,19 +92,21 @@ def headline_agrees(headline,aliases,concept):
     return False
 
 
-def from_result(result,company):
+def from_result(result,company,stats=None):
     """Only explicit current-position employer/role pairs on personal profile references."""
     url=linkedin_reference(result['url'])
     if not url:
         return None
     name=clean_name(result['title'])
     if not name or BAD_CONTEXT.search(result['title']):
+        if stats is not None:
+            stats['name_or_context_rejected'] += 1
         return None
     first=result['excerpt'].split('\n',1)[0].strip()
     position=first.removeprefix('Position: ').strip()
     if first==position:
         # A complete headline may be the only public position evidence.
-        headline=re.split(r'\s+[-–|]\s+',result['title'],maxsplit=1)
+        headline=re.split(r'\s+[-–—|·]\s+',result['title'],maxsplit=1)
         if len(headline)!=2 or not first.startswith(('# '+name, name+' - ')):
             return None
         pair=re.split(r'\s+(?:at|@)\s+',headline[1].split(' | ')[0],maxsplit=1,flags=re.I)
@@ -115,7 +124,7 @@ def from_result(result,company):
     for boundary in re.finditer(r'\s+',position[:160]):
         if company_key(position[:boundary.start()]).replace(' ','') not in aliases:
             continue
-        rest=position[boundary.end():]
+        rest=re.sub(r'^[-–—|:]\s+', '', position[boundary.end():])
         m=ROLE.match(rest)
         if not m:
             continue
@@ -129,23 +138,43 @@ def from_result(result,company):
             return None
         concept=ROLES[role.casefold()]
         if not headline_agrees(result['title'],aliases,concept):
+            if stats is not None:
+                stats['headline_conflicts'] += 1
             return None
         return dict(name=name,title=role,concept=concept,url=url,start=dates[0] if dates else '',
                     evidence=first[:min(260,boundary.end()+len(role)+35)])
     return None
 
 
-def profiles(results,company):
+def profiles(results,company,stats=None):
+    stats = stats if stats is not None else Counter()
     urls=defaultdict(list)
+    disputed=set()
+    seen=set()
     for rank,row in enumerate(results):
-        p=from_result(row,company)
+        url=linkedin_reference(row['url'])
+        if not url:
+            continue
+        seen.add(url)
+        previous=stats['headline_conflicts']
+        p=from_result(row,company,stats)
+        if previous!=stats['headline_conflicts'] or BAD_CONTEXT.search(row['title']):
+            disputed.add(url)
         if p:
+            p['headline']=bool(re.search(r'\s+[-–—|·]\s+',row['title']))
             p['rank']=rank
             urls[p['url']].append(p)
     by_name=defaultdict(list)
-    for group in urls.values():
-        if len({(person_key(p['name']),p['concept']) for p in group})!=1:
+    stats['profile_urls']=len(seen)
+    stats['profile_urls_unparsed']=len(seen-set(urls))
+    for url,group in urls.items():
+        if url in disputed:
+            stats['profile_conflicts']+=1
             continue
+        if len({(person_key(p['name']),p['concept']) for p in group})!=1:
+            stats['profile_conflicts']+=1
+            continue
+        group[0]['headline']=any(p['headline'] for p in group)
         by_name[person_key(group[0]['name'])].append(group[0])
     # Never select an arbitrary profile when the name links to several IDs.
     people=[]
@@ -153,6 +182,7 @@ def profiles(results,company):
         suffixes={p['url'].rsplit('-',1)[-1] for p in group}
         if len(group)>1 and not (len(suffixes)==1 and re.fullmatch('[a-f0-9]{8,12}',next(iter(suffixes)))
                                   and len({p['concept'] for p in group})==1):
+            stats['ambiguous_profiles']+=1
             continue
         people.append(min(group,key=lambda p:(len(p['url']),p['rank'])))
     def priority(p):
@@ -190,6 +220,10 @@ def first_party(domain, pages, results):
                     a.decompose()
                 else:
                     a.append(' '+target)
+            for a in soup.select('a[href]'):
+                profile=linkedin_reference(a['href'])
+                if profile:
+                    a.append(' '+profile)
             for h in soup.select('h2,h3,h4,h5,h6'):
                 h.insert(0,'## ')
             text=soup.get_text('\n',strip=True).replace('##\n','## ')
@@ -427,7 +461,9 @@ def combine(people, staff):
         not p.get('site_source'),p['rank'],p['url']))
 
 
-def recover(item,pages,results,mx,*,adapter_records=()):
+def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function='finance'):
+    stats=Counter()
+    target={'finance':'finance.', 'operations':'ops.', 'it':'it.', 'executive':'exec.'}[function]
     domain=item['company_domain']
     if not valid_domain(domain) or len(results)>130 or len(pages)>8:
         raise ValueError('Invalid domain or evidence budget')
@@ -446,12 +482,15 @@ def recover(item,pages,results,mx,*,adapter_records=()):
     for entry in staff:
         if entry.get('site_email'):
             mail_owners[entry['site_email']].add(person_key(entry['name']))
-    people=combine(profiles(results,item['company_name']),staff)
+    candidates=profiles(results,item['company_name'],stats)
+    people=combine(candidates,staff)
+    stats['identity_conflicts']=len({person_key(p['name']) for p in candidates+staff})-len(people)
+    stats['ranked']=len(people)
     corroboration(people,item['company_name'],domain,results,ROLES,source_host)
     def rank(person):
         concept=person['concept']
         index=PRIORITY.index(concept) if concept in PRIORITY else len(PRIORITY)
-        return (index//5, -person['evidence_score'], index, person['rank'], person['url'])
+        return (function!='finance' and not concept.startswith(target),index//5, -person['evidence_score'], index, person['rank'], person['url'])
     people.sort(key=rank)
     documents=[(r['url'],re.sub(r'\s+',' ',r['excerpt'])) for r in directories]
     found=addresses(domain,documents)
@@ -469,7 +508,9 @@ def recover(item,pages,results,mx,*,adapter_records=()):
                 external[address].add(result['url'])
     rows=[]
     for person in people:
-        if len(rows)>=3:break
+        if len(rows)>=3:
+            stats['past_limit']+=1
+            continue
         email,refs=observed_roles(person,domain,documents)
         phone=person.get('site_phone','')
         phone_refs=[person['phone_source']] if phone else []
@@ -483,7 +524,16 @@ def recover(item,pages,results,mx,*,adapter_records=()):
         if mx in {'NO_MAIL_SERVICE','DOMAIN_NOT_FOUND'}:
             email,refs='',[]
         if not (email or phone or person['url']):
+            stats['no_channel']+=1
             continue
+        basis='direct' if email or phone else 'employer_profile' if person.get('site_source') else 'headline'
+        if shortlist and basis=='headline' and not person.get('headline'):
+            # No promotion from mere repetitions of a profile or copied directory.
+            if person['publisher_count']<2 or not (person.get('start') or 'employer' in person['source_kinds']):
+                stats['withheld_without_headline']+=1
+                continue
+            basis='corroborated_position'
+            stats[basis]+=1
         hypotheses=[] if email else mail_hypotheses(person,domain,found,signals,people,mx)
         hypotheses=[h for h in hypotheses if not mail_owners.get(h['email'],set())-{person_key(person['name'])}]
         first,last=person['name'].split(' ',1)
@@ -496,8 +546,19 @@ def recover(item,pages,results,mx,*,adapter_records=()):
                     continue
                 if rule not in {'first.last','firstlast','first_last','first-last','flast','f.last','last.first'}:
                     continue
-                matching=[r['url'] for r in results if r['url'] in external[address]
-                          and person['name'].casefold() in (r.get('title','')+' '+r['excerpt']).casefold()]
+                matching=[]
+                for r in results:
+                    if r['url'] not in external[address]:
+                        continue
+                    text=r.get('title','')+' '+r['excerpt']
+                    for hit in ADDRESS.finditer(text):
+                        if hit[1].casefold()!=address:
+                            continue
+                        nearby=text[max(0,hit.start()-120):hit.end()+120]
+                        if (re.search(r'(?<!\w)'+re.escape(person['name'])+r'(?!\w)',nearby,re.I)
+                                and not BAD_CONTEXT.search(nearby)):
+                            matching.append(r['url'])
+                            break
                 if matching:
                     direct[address]=dict(email=address,basis='public_address_name_match',
                                          rule=rule,sources=sorted(set(matching)))
@@ -505,7 +566,7 @@ def recover(item,pages,results,mx,*,adapter_records=()):
                 hypotheses=(list(direct.values())+[h for h in hypotheses if h['email'] not in direct])[:3]
         rows.append(dict(company_domain=domain,contact_first_name=first,contact_last_name=last,
             contact_job_title=person['title'],contact_linkedin_profile_url=person['url'],
-            profile_evidence=person['evidence'],contact_email_address=email,email_sources=refs,
+            profile_evidence=person['evidence'],selection_basis=basis,contact_email_address=email,email_sources=refs,
             contact_phone_number=phone,phone_sources=phone_refs,email_hypotheses=hypotheses,
             identity_sources=person['identity_sources'],source_kinds=person['source_kinds'],
             evidence_score=person['evidence_score'],publisher_count=person['publisher_count'],
@@ -515,7 +576,10 @@ def recover(item,pages,results,mx,*,adapter_records=()):
     if len({r['contact_phone_number'] for r in rows if r['contact_phone_number']})<sum(bool(r['contact_phone_number']) for r in rows):
         for row in rows:
             row.update(contact_phone_number='',phone_sources=[])
-    return dict(id=item['id'],rows=rows,pages=len(pages),public_results=len(results))
+    stats.update(returned=len(rows), published=sum(bool(r['contact_email_address']) for r in rows),
+                 direct_lines=sum(bool(r['contact_phone_number']) for r in rows))
+    return dict(id=item['id'],rows=rows,pages=len(pages),public_results=len(results),
+                stages=dict(stats),withheld_without_headline=stats['withheld_without_headline'])
 
 
 def run(inputs,pages,discovery,mx_file,out,revision,adapters=None):

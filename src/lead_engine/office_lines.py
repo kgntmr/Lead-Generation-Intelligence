@@ -47,11 +47,11 @@ def directory_candidates(pages):
             phone=office_line(' '.join(fields))
             if not phone:
                 continue
-            by_line[phone].add(name.casefold())
+            by_line[phone.split(' ext ')[0]].add(name.casefold())
             by_person[name.casefold()][phone]=dict(name=name,title=title,phone=phone,
                 source=page['url'],status='published_direct_line_pending_review')
     return [row for options in by_person.values() if len(options)==1
-            for number,row in options.items() if len(by_line[number])==1 and number.split(' ext ')[0] not in general]
+            for number,row in options.items() if len(by_line[number.split(' ext ')[0]])==1 and number.split(' ext ')[0] not in general]
 
 
 def switchboards(text):
@@ -72,8 +72,8 @@ def suppress_shared(people, text):
     general = switchboards(text)
     for row in people:
         if row.get('phone'):
-            owners[row['phone']].add(row['name'].casefold())
+            owners[row['phone'].split(' ext ')[0]].add(row['name'].casefold())
     for row in people:
         phone = row.get('phone')
-        if phone and (phone.split(' ext ')[0] in general or len(owners[phone]) != 1):
+        if phone and (phone.split(' ext ')[0] in general or len(owners[phone.split(' ext ')[0]]) != 1):
             row['phone'] = None
