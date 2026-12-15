@@ -381,26 +381,14 @@ def register_first_party(store, company_id, domain, urls, approval):
 
 
 def search_registration_is_first_party(pages, label):
-    """A directory may publish a correct CRO number; that is not its identity.
-    Search-discovered domains need first-party branding at the home page or
-    an explicit legal statement that the named company operates the site.
-    """
-    from .site_identity import page_text, branded_name, name_tokens, explicit_site_operator
-    phrase = ' '.join(name_tokens(label))
-    if not phrase:
-        return False
-    escaped = re.escape(phrase)
-    operator = re.compile(
-        r'\b(?:this|the|our) (?:web ?site|site|online store) (?:is )?'
-        r'(?:owned|operated|provided|managed) by ' + escaped + r'\b'
-        r'|\b' + escaped + r' (?:owns|operates|provides|manages) (?:this|the|our) '
-        r'(?:web ?site|site|online store)\b')
+    """A directory may publish a correct CRO number; that is not its identity."""
+    from .site_identity import page_text, branded_name, explicit_site_operator
     for url, raw in pages:
         text, soup = page_text(raw)
         path = urlsplit(url).path.rstrip('/')
         if path in ('', '/home', '/index.html', '/index.php') and branded_name(soup, label):
             return True
-        if operator.search(' '.join(name_tokens(text))) or explicit_site_operator(text,label):
+        if explicit_site_operator(text,label,url):
             return True
     return False
 
@@ -610,6 +598,23 @@ def diagnose_request(store, request_id):
     return {'request':request_id,'companies':out,'research':state(store,request_id)}
 
 
+def prepare_research(store, request_id):
+    """Explicit owner operation on an existing, completed free-only request."""
+    from .demand import requests, LeadRequest
+    from .contact_queue import request_wake, state
+    from .discovery_scope import reviewed_websites
+    with store.engine.connect() as c:
+        row=c.execute(select(requests).where(requests.c.id==request_id)).mappings().one()
+        if row['state']!='completed' or not LeadRequest.model_validate_json(row['request_json']).free_only:
+            raise PermissionError('Completed free-only request required')
+        companies=request_companies(c,request_id,100)
+        if not any(reviewed_websites(c,company['id']) for company in companies if not store.blocked(c,company['id'])):
+            return {'state':'blocked_no_verified_sites'}
+        actor=row['actor']
+    request_wake(store,actor,request_id)
+    return state(store,request_id)
+
+
 def main():
     import argparse
     from .store import Store
@@ -618,6 +623,7 @@ def main():
     g.add_argument('--request')
     g.add_argument('--diagnose', help='Read existing ownership and research receipts without fetching')
     g.add_argument('--pending', action='store_true', help='All completed selections from the last 7 days')
+    p.add_argument('--prepare-research', action='store_true', help='Explicitly prepare contact research after site verification')
     p.add_argument('--recognition', action='store_true', help='Also import the approved recognition lists first')
     a = p.parse_args()
     if a.diagnose:
@@ -633,6 +639,8 @@ def main():
         ids = [a.request] if a.request else pending_requests(c)
     for ident in ids:
         print(json.dumps({'request': ident, **resolve_request(store, ident, approval)}))
+        if a.prepare_research:
+            print(json.dumps({'request':ident,'research':prepare_research(store,ident)}))
 
 
 if __name__ == '__main__':
