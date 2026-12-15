@@ -407,3 +407,70 @@ def test_homepage_redirect_without_identity_never_verifies(prod_store, seeded):
     with store.engine.connect() as c:
         assert reviewed_websites(c, seeded['a']) == set()
         assert not list(c.execute(select(source_policies)))
+
+
+def test_keyless_search_has_no_credentials_and_stops_at_quota():
+    import httpx
+    from lead_engine.free_site_search import KeylessSearch, ENDPOINT
+    calls=[]
+    def handler(request):
+        assert str(request.url)==ENDPOINT and request.method=='POST'
+        assert 'authorization' not in request.headers
+        data=json.loads(request.content)
+        assert data['query']=='Synthetic Industrial Foods Ltd Ireland official company website'
+        assert 'scrapeOptions' not in data and not data['enrichment']
+        calls.append(data)
+        if len(calls)==2:
+            return httpx.Response(429,json={})
+        return httpx.Response(200,json={'success':True,'data':{'web':[
+            {'url':'https://solocheck.ie/company/fixture','description':'discard'},
+            {'url':'https://syntheticbrand.example.org/terms','description':'discard'},
+            {'url':'https://syntheticbrand.example.org/contact','description':'discard'},
+            {'url':'https://other.example.org/?tracking=1'},
+        ]}})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        locator=KeylessSearch(client=client)
+        assert locator.links('Synthetic Industrial Foods Ltd')==[
+            'https://syntheticbrand.example.org/terms','https://syntheticbrand.example.org/contact']
+        assert locator.links('Synthetic Industrial Foods Ltd')==[]
+        assert locator.links('Synthetic Industrial Foods Ltd')==[]
+        assert locator.summary()=={'provider':'firecrawl_keyless','queries':2,'completed':1,
+                                  'failure':'http_429','paid_requests':0}
+    assert len(calls)==2
+
+
+def test_keyless_locator_uses_independently_verified_trading_site(prod_store, seeded):
+    store=prod_store
+    ident,_=cold_request(store,seeded)
+    actual='syntheticbrand.example.org'
+    directory='unrelateddirectory.example.org'
+    class Locator:
+        def links(self,label):
+            return ['https://'+directory+'/profile/synthetic', 'https://'+actual+'/terms']
+        def summary(self):
+            return {'queries':1,'completed':1,'paid_requests':0}
+    pages={
+        'https://'+directory+'/': b'<html><title>Business Directory</title></html>',
+        'https://'+directory+'/profile/synthetic': b'<html><h1>Synthetic Industrial Foods Ltd</h1>Company number: 900001.</html>',
+        'https://'+actual+'/': b'<html><title>Synthetic Brand</title><a href="/terms">Terms</a><a href="/contact">Contact</a><p>info@syntheticbrand.example.org</p></html>',
+        'https://'+actual+'/terms': b'<html>This website is operated by Synthetic Industrial Foods Ltd. Company registration number: 900001.</html>',
+        'https://'+actual+'/contact': CONTACT.replace(SITE.encode(),actual.encode()),
+    }
+    out=resolve_request(store,ident,approval(max_companies=5,keyless_search=True),
+                        fetcher=site_fetcher(pages),locator=Locator())
+    assert out['outcomes']=={'verified':1}
+    assert out['keyless_search']['paid_requests']==0
+    with store.engine.connect() as c:
+        assert reviewed_websites(c,seeded['a'])=={actual}
+        urls=set(c.execute(select(source_policies.c.url)).scalars())
+        assert 'https://'+actual+'/contact' in urls
+        assert not any(directory in u for u in urls)
+        assert not any(directory in v for v in c.execute(select(claims.c.value_json).where(claims.c.predicate=='site_resolution')).scalars())
+    assert run_request(store,ident,fetcher=site_fetcher(pages))['candidate_observations']>=1
+
+
+def test_keyless_search_requires_explicit_bounded_pilot():
+    with pytest.raises(PermissionError):
+        approval(keyless_search=True,max_companies=6).validate()
+    with pytest.raises(PermissionError):
+        approval(keyless_search='true',max_companies=5).validate()
