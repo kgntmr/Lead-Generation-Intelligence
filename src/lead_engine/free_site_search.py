@@ -13,9 +13,8 @@ from urllib.parse import urlsplit
 from .discovery_scope import clean_url
 from .mail_routing import valid_domain
 from .publisher_discovery import EXCLUDED
-from .site_identity import name_tokens
 
-ENDPOINT = 'https://api.firecrawl.dev/v2/search'
+ENDPOINT = 'https://mcp.parallel.ai/mcp'
 MAX_QUERIES = 5
 MAX_RESULTS = 10
 MAX_RESPONSE = 1_000_000
@@ -56,52 +55,106 @@ def candidate_links(rows, label):
     return out
 
 
+class SearchUnavailable(Exception):
+    pass
+
+
 class KeylessSearch:
+    """Anonymous, read-only MCP search. No credentials or paid tool calls."""
     def __init__(self, *, client=None):
         self.client = client
         self.attempts = self.completed = 0
         self.failure = None
+        self.session = None
+        self.protocol = '2025-03-26'
+        self.initialized = False
+        self.next_id = 1
 
-    def links(self, label):
-        if self.failure or self.attempts >= MAX_QUERIES:
-            return []
-        import httpx
-        self.attempts += 1
-        owned = self.client is None
-        client = self.client or httpx.Client(timeout=20, follow_redirects=False, trust_env=False)
-        try:
-            # Intentionally omit Authorization; this cannot draw on a paid
-            # account. Search only, no scrape, enrichment or premium sources.
-            with client.stream('POST', ENDPOINT, json={
-                'query': query_for(label), 'limit': MAX_RESULTS,
-                'sources': [{'type': 'web'}], 'country': 'IE',
-                'safe': True, 'timeout': 15000, 'highlights': False,
-                'enrichment': False, 'domainTools': False,
-            }, headers={'Accept': 'application/json'}) as response:
-                if response.status_code != 200:
-                    self.failure = 'http_' + str(response.status_code)
-                    return []
-                buf = bytearray()
+    def rpc(self, client, method, params, *, notification=False):
+        headers={'Accept':'application/json, text/event-stream'}
+        if self.session:
+            headers['Mcp-Session-Id']=self.session
+        if self.initialized:
+            headers['MCP-Protocol-Version']=self.protocol
+        message={'jsonrpc':'2.0','method':method,'params':params}
+        if not notification:
+            message['id']=self.next_id
+            self.next_id+=1
+        with client.stream('POST',ENDPOINT,json=message,headers=headers) as response:
+            if response.status_code not in ({200,202,204} if notification else {200}):
+                raise SearchUnavailable('http_'+str(response.status_code))
+            if notification:
+                return None
+            self.session=response.headers.get('Mcp-Session-Id',self.session)
+            if 'text/event-stream' in response.headers.get('Content-Type',''):
+                # Read only one matching JSON-RPC response, not an open-ended
+                # event stream. Bound the total bytes including notifications.
+                size=0;event=[]
+                for line in response.iter_lines():
+                    size+=len(line.encode('utf-8'))+1
+                    if size>MAX_RESPONSE:raise ValueError('Search response limit')
+                    if line.startswith('data:'):
+                        event.append(line[5:].lstrip())
+                    elif not line and event:
+                        obj=json.loads('\n'.join(event));event=[]
+                        if obj.get('id')==message['id']:break
+                else:
+                    if not event:raise ValueError('Search response missing')
+                    obj=json.loads('\n'.join(event))
+            else:
+                buf=bytearray()
                 for part in response.iter_bytes():
                     buf.extend(part)
-                    if len(buf) > MAX_RESPONSE:
-                        raise ValueError('Search response limit')
-                data = json.loads(buf)
-            if data.get('success') is not True:
-                raise ValueError('Search unsuccessful')
-            rows = data.get('data', {}).get('web')
-            if not isinstance(rows, list):
-                raise ValueError('Search response contract')
-            self.completed += 1
-            return candidate_links(rows, label)
-        except (ValueError, TypeError, AttributeError, httpx.HTTPError):
-            self.failure = 'unavailable'
-            return []
+                    if len(buf)>MAX_RESPONSE:raise ValueError('Search response limit')
+                obj=json.loads(buf)
+        if not isinstance(obj,dict) or obj.get('id')!=message['id'] or 'error' in obj:
+            raise SearchUnavailable('mcp_error')
+        result=obj.get('result')
+        if not isinstance(result,dict):raise ValueError('Search result contract')
+        return result
+
+    def links(self,label):
+        if self.failure or self.attempts>=MAX_QUERIES:return []
+        import httpx
+        self.attempts+=1
+        owned=self.client is None
+        client=self.client or httpx.Client(timeout=20,follow_redirects=False,trust_env=False)
+        try:
+            # Stateless servers may omit the session header. A new HTTP
+            # connection can still use the server's negotiated session ID.
+            if not self.initialized:
+                init=self.rpc(client,'initialize',{'protocolVersion':self.protocol,
+                    'capabilities':{},'clientInfo':{'name':'KomodoWorks KLI','version':'0.5.0'}})
+                version=init.get('protocolVersion')
+                if version not in {'2025-03-26','2025-06-18','2025-11-25'}:
+                    raise ValueError('Unsupported MCP protocol')
+                self.protocol=version;self.initialized=True
+                self.rpc(client,'notifications/initialized',{},notification=True)
+            query=query_for(label)
+            result=self.rpc(client,'tools/call',{'name':'web_search','arguments':{
+                'objective':'Locate the official Irish company website and public legal or contact page for '+label[:125]+'. Return candidate URLs.',
+                'search_queries':[query,label[:100]+' Ireland contact']}})
+            if result.get('isError'):raise SearchUnavailable('tool_error')
+            data=result.get('structuredContent')
+            if not isinstance(data,dict):
+                data=None
+                for item in result.get('content',[]):
+                    if item.get('type')!='text':continue
+                    try:obj=json.loads(item.get('text',''))
+                    except (ValueError,TypeError):continue
+                    if isinstance(obj,dict) and isinstance(obj.get('results'),list):
+                        data=obj;break
+            if not isinstance(data,dict) or not isinstance(data.get('results'),list):
+                raise ValueError('Search result contract')
+            self.completed+=1
+            return candidate_links(data['results'],label)
+        except SearchUnavailable as exc:
+            self.failure=str(exc);return []
+        except (ValueError,TypeError,AttributeError,httpx.HTTPError):
+            self.failure='unavailable';return []
         finally:
-            if owned:
-                client.close()
+            if owned:client.close()
 
     def summary(self):
-        return {'provider': 'firecrawl_keyless', 'queries': self.attempts,
-                'completed': self.completed, 'failure': self.failure,
-                'paid_requests': 0}
+        return {'provider':'parallel_keyless_mcp','queries':self.attempts,
+                'completed':self.completed,'failure':self.failure,'paid_requests':0}
