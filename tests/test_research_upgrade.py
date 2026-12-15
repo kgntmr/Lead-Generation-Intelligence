@@ -121,3 +121,66 @@ def test_sse_keeps_unicode_separators_in_json_and_handles_split_utf8():
             for b in (body+'\r\n\r\n').encode():
                 yield bytes([b])
     assert list(_event_lines(Stream()))==[body,'']
+
+
+def test_table_evidence_and_disagreeing_mailto():
+    doc=dict(TEAM,excerpt='| John Tan | [johnt@example.org](mailto:johnt@example.org) |\n'
+                          '| Eva Lowe | [eval@example.org](mailto:eval@example.org) |')
+    r=recover(ITEM,[doc],[PROFILE],'MX_PRESENT')['rows'][0]
+    assert r['email_hypotheses'][0]['email']=='anag@example.org'
+    bad=dict(doc,excerpt=doc['excerpt'].replace('mailto:eval','mailto:alex'))
+    assert not recover(ITEM,[bad],[PROFILE],'MX_PRESENT')['rows'][0]['email_hypotheses']
+    assert not recover(ITEM,[TEAM],[PROFILE],'DOMAIN_NOT_FOUND')['rows'][0]['contact_email_address']
+
+
+def test_extended_title_keeps_reported_specialty():
+    entry=dict(PROFILE,title='Ana Green',excerpt=PROFILE['excerpt'].replace('Finance Director','Director of Finance Services'))
+    assert profiles([entry], COMPANY)[0]['title']=='Director of Finance Services'
+
+
+def test_frozen_component_agreement_and_tamper_detection(tmp_path):
+    from lead_engine.contact_benchmark import freeze, sha, write_private
+    from lead_engine.research_adapters import consensus
+    inputs=tmp_path/'inputs.json'
+    pages=tmp_path/'pages.json'
+    write_private(inputs,{'items':[ITEM]})
+    write_private(pages,{ITEM['id']:[TEAM]})
+    for engine in ('openleads','dataforge'):
+        path=tmp_path/engine/(engine+'.json')
+        row=dict(company_domain=DOMAIN,contact_first_name='Ana',contact_last_name='Green',
+                 contact_job_title='Finance Director',contact_email_address='ana.green@example.org')
+        write_private(path,dict(commit='1'*40,mode='offline_'+engine,input_sha256=sha(inputs),
+                                reference_sha256='synthetic',corpus_sha256=sha(pages),
+                                predictions=[dict(id=ITEM['id'],rows=[row])]))
+        freeze(path,path.with_suffix('.freeze.json'))
+    matches=consensus(tmp_path,inputs,pages)
+    assert len(matches[ITEM['id']])==1
+    r=recover(ITEM,[TEAM],[],'MX_PRESENT',adapter_records=matches[ITEM['id']])['rows'][0]
+    assert set(r['adapters'])=={'openleads','dataforge'} and r['review']=='pending'
+    path.write_text(path.read_text()+' ')
+    with pytest.raises(ValueError):consensus(tmp_path,inputs,pages)
+
+
+def test_frozen_synthetic_regression_without_labels_in_runner(tmp_path):
+    from lead_engine.contact_benchmark import read_json,sha,write_private
+    from lead_engine.profile_recovery import run
+    from lead_engine.research_plan import prepare
+    companies=[dict(company_name=COMPANY, company_domain=DOMAIN),
+               dict(company_name='Unrelated Foods',company_domain='example.net')]
+    prepare(companies,tmp_path,expanded=True)
+    inputs=tmp_path/'inputs.json'
+    ids=[row['id'] for row in read_json(inputs)['items']]
+    assert len(read_json(tmp_path/'queries.json')[ids[0]])==13
+    write_private(tmp_path/'pages.json',{})
+    write_private(tmp_path/'mx.json',{})
+    for i,ident in enumerate(ids):
+        write_private(tmp_path/'discovery'/f'{ident}-8.json',[PROFILE,TEAM])
+    out=tmp_path/'predictions.json'
+    run(inputs,tmp_path/'pages.json',tmp_path/'discovery',tmp_path/'mx.json',out,'1'*40)
+    assert read_json(out.with_suffix('.freeze.json'))['predictions_sha256']==sha(out)
+    result=read_json(out)['predictions']
+    assert [len(entry['rows']) for entry in result]==[1,0]
+    row=result[0]['rows'][0]
+    assert row['contact_email_address']=='ana.green@example.org'
+    assert row['contact_linkedin_profile_url'].endswith('/ana-green-0123456')
+    assert row['mailbox']=='NOT_CHECKED'

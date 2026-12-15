@@ -8,6 +8,7 @@ from .research_evidence import person_key
 def consensus(folder, inputs, pages):
     """Only agreement on the same employer, name, title and address is eligible."""
     engines = {}
+    domains = {item['id']:item['company_domain'] for item in read_json(inputs)['items']}
     for engine in ('openleads','dataforge'):
         path = folder / engine / (engine+'.json')
         receipt = read_json(path.with_suffix('.freeze.json'))
@@ -20,6 +21,8 @@ def consensus(folder, inputs, pages):
         for entry in data['predictions']:
             for row in entry['rows']:
                 domain = row['company_domain']
+                if domains.get(entry['id']) != domain:
+                    raise ValueError('Adapter employer mismatch')
                 address = business_email(row['contact_email_address'],domain)
                 first, last = row['contact_first_name'], row['contact_last_name']
                 if not address or address.split('@')[0] not in variants(first,last).values():

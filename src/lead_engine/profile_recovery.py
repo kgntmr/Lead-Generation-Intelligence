@@ -17,7 +17,7 @@ from .contact_documents import plausible_name
 from .office_lines import directory_candidates
 from .research_adapters import consensus, supported_records
 from .research_evidence import (employer_key, person_key, corroboration, named_patterns,
-                                reconcile_patterns, directory_examples)
+                                reconcile_patterns, directory_examples, table_examples)
 from .email_patterns import business_email, token, variants
 from .mail_routing import valid_domain
 from .titles import CONCEPTS, linkedin_reference, normalized
@@ -28,7 +28,9 @@ ROLES = {label.casefold():key for key, spec in CONCEPTS.items()
          for label in [spec['label'], *spec['aliases']] if len(label)>2}
 ROLES.update({'owner/managing director':'exec.md','group commercial director':'commercial.director','financial director':'finance.director','group financial director':'finance.director',
               'group head of finance':'finance.head','director of finance':'finance.director'})
-ROLES.update({'divisional financial controller':'finance.controller',
+ROLES.update({'director of finance services':'finance.director',
+              'director of financial services':'finance.director',
+              'divisional financial controller':'finance.controller',
               'group finance manager':'finance.manager','commercial finance manager':'finance.manager',
               'group head of finance':'finance.head','finance controller':'finance.controller',
               'group managing director':'exec.md','divisional managing director':'exec.md',
@@ -182,12 +184,21 @@ def first_party(domain, pages, results):
             for tag in soup.select('style,script,noscript,template,iframe,[hidden],[aria-hidden=true]'):
                 tag.decompose()
             for a in soup.select('a[href^="mailto:"]'):
-                a.append(' '+a['href'][7:].split('?')[0])
+                target=a['href'][7:].split('?')[0]
+                shown=ADDRESS.findall(a.get_text(' ',strip=True))
+                if shown and {e.casefold() for e in shown}!={target.casefold()}:
+                    a.decompose()
+                else:
+                    a.append(' '+target)
             for h in soup.select('h2,h3,h4,h5,h6'):
                 h.insert(0,'## ')
             text=soup.get_text('\n',strip=True).replace('##\n','## ')
         else:
             text=doc['excerpt']
+        # Mismatched mailto targets are not permissible evidence for either address.
+        text=re.sub(r'\[([^\]\n]+@[^\]\n]+)\]\(mailto:([^)]+)\)',
+                    lambda m: m[0] if m[1].casefold()==m[2].split('?')[0].casefold() else '',
+                    text,flags=re.I)
         text=text.replace('\\+','+').replace('**','').replace('´',"'")
         sig=hashlib.sha256(text.encode()).hexdigest()
         if sig not in seen:
@@ -444,7 +455,9 @@ def recover(item,pages,results,mx,*,adapter_records=()):
     people.sort(key=rank)
     documents=[(r['url'],re.sub(r'\s+',' ',r['excerpt'])) for r in directories]
     found=addresses(domain,documents)
-    signals=reconcile_patterns(format_signals(domain,found,results),named_patterns(staff+list(directory_examples(directories,domain,clean_name)),domain))
+    examples=staff+list(directory_examples(directories,domain,clean_name))
+    examples.extend(table_examples(directories,domain,clean_name))
+    signals=reconcile_patterns(format_signals(domain,found,results),named_patterns(examples,domain))
     external=defaultdict(set)
     for result in results:
         host=source_host(result['url'])
@@ -466,6 +479,8 @@ def recover(item,pages,results,mx,*,adapter_records=()):
             email=person['site_email']
             refs=sorted(set(refs)|{person['site_source']})
         if email and mail_owners.get(email,set())-{person_key(person['name'])}:
+            email,refs='',[]
+        if mx in {'NO_MAIL_SERVICE','DOMAIN_NOT_FOUND'}:
             email,refs='',[]
         if not (email or phone or person['url']):
             continue

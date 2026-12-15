@@ -155,3 +155,27 @@ def directory_examples(directories, domain, clean_name):
                     break
                 if not re.search(r'\b(?:manager|director|sales|officer|engineer|executive|specialist|advisor|assistant|controller)\b',field,re.I):
                     break
+
+
+def table_examples(directories, domain, clean_name):
+    """Read adjacent name and email cells. Ignore disagreeing display and mailto values."""
+    for doc in directories:
+        for line in doc['excerpt'].splitlines()[:600]:
+            if '|' not in line or len(line)>1200:
+                continue
+            cells=[s.strip(' *') for s in line.strip().strip('|').split('|')]
+            if len(cells)<2:
+                continue
+            name=clean_name(cells[0])
+            if not name or len(name.split())!=2 or name!=cells[0]:
+                continue
+            for field in cells[1:3]:
+                if '@' not in field:
+                    continue
+                link=re.fullmatch(r'\[([^\]]+)\]\(mailto:([^)]+)\)',field,re.I)
+                if link and link[1].casefold()!=link[2].casefold():
+                    break
+                email=business_email(link[1] if link else field,domain)
+                if email and email.split('@')[0] in variants(*name.split()).values():
+                    yield dict(name=name,site_email=email,site_source=doc['url'])
+                break
