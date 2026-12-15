@@ -79,6 +79,21 @@ def branded_name(soup,legal):
 def registered_address_match(soup,url,legal,digest):
     if not digest:return False
     values=[t.get_text(' ',strip=True) for t in soup.select('address,footer,[itemprop="address"]')[:30]]
+    # Many genuine company contact pages use ordinary headings or labels
+    # instead of semantic address markup. Read the bounded adjacent block,
+    # never every Eircode on the page (e.g. delivery areas or customer lists).
+    address_label=re.compile(r'^(?:our address|address|registered (?:office|address)|business address|'
+                             r'contact details of (?:the )?controller|head office)\s*:?\s*$',re.I)
+    for heading in soup.select('h1,h2,h3,h4,h5,h6,strong,b,label,p')[:300]:
+        if not address_label.fullmatch(heading.get_text(' ',strip=True)):
+            continue
+        for sibling in heading.find_next_siblings(limit=2):
+            if sibling.name in {'h1','h2','h3','h4','h5','h6'}:break
+            block=sibling.get_text(' ',strip=True)
+            if 0<len(block)<=600:values.append(block)
+        if heading.parent is not None and heading.parent.name not in {'html','body','main'}:
+            block=heading.parent.get_text(' ',strip=True)
+            if 0<len(block)<=600:values.append(block)
     for o,_ in organization_objects(soup):
         if not any(isinstance(o.get(k),str) and legal_name(o[k])==legal_name(legal) for k in ('name','legalName')):continue
         address=o.get('address')
