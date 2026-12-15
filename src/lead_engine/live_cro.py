@@ -148,8 +148,8 @@ def acquire(store, approval, root, *, enabled=False, downloader=download):
     fd=os.open(receipt_path,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'w') as f:json.dump(receipt,f)
     approval.validate()
-    importer = import_cro if approval.dataset=='companies' else import_filings
-    return {'receipt':receipt,'import':importer(store,final)}
+    imported = import_cro(store,final,identity_evidence=True) if approval.dataset=='companies' else import_filings(store,final)
+    return {'receipt':receipt,'import':imported}
 
 def environment_approvals(dataset=None):
     """Load exact owner-approved manifests; company seed is independent of filings."""
