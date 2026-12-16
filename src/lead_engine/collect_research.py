@@ -39,7 +39,10 @@ def main():
     parser.add_argument('--function', choices=['finance','operations','executive','it'], default='finance')
     parser.add_argument('--research', action='store_true')
     parser.add_argument('--enhanced', action='store_true')
+    from .identity_v2 import add_arguments, from_arguments, for_graph
+    add_arguments(parser)
     args = parser.parse_args()
+    identity = from_arguments(parser, args.identity_v2, args.title, args.title_match, args.title_taxonomy, args.function)
     if not (args.provider or args.pages_dir):
         parser.error('Supply --pages-dir or --provider')
     if args.knowledge.resolve() == args.index.resolve():
@@ -48,7 +51,7 @@ def main():
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     summary = []
     options = dict(method=args.method, function=args.function, research=args.research,
-                   enhanced=args.enhanced)
+                   enhanced=args.enhanced, identity=identity)
     if args.provider:
         from .search_sources import Sources
         index = ResearchIndex(args.index)
@@ -64,7 +67,7 @@ def main():
                                      fetch=source, knowledge=graph, budget=args.budget, **options)
             else:
                 result = find(name, domain, pages, **options)
-            graph.collect(pages, [result])
+            graph.collect(pages, [for_graph(result) if identity is not None else result])
             result['research_company_id'] = graph.root
             write_private(args.output/(domain+'.json'), result)
             search = result['search'] or {}

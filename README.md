@@ -346,3 +346,18 @@ measured provider ledger is available. The comparison never modifies the
 benchmark graph or runs research against the truth labels.
 
 See the [personal research pilot](docs/PERSONAL-RESEARCH.md) for role-based page ranking, public source discovery, employer biographies and optional local Reacher checks.
+
+
+### Identity matching v2 (opt-in, steps 1–3)
+
+`--identity-v2` on `kw-find-contacts`, `kw-collect` and `kw-contact-recovery` enables flexible profile extraction (Position lines, headlines, role-at-employer statements, dated experience lists, directory records, the Experience field), requested-title matching (`--title`, repeatable in priority order; `--title-match exact|equivalent|related`; optional pinned ESCO index via `--title-taxonomy`) and independent identity confidence. Main results hold exact, equivalent and related matches at high (confirmed) or medium (probable) confidence. `sections` holds executive and operations fallbacks and a low-confidence review list. Namesakes stay separate and receive no channels. `diagnostics` records a decision and reason for every profile reference, plus a stage funnel. Without the flag, output is unchanged. Rows with titles outside the curated taxonomy are not projected into the research graph until graph reconciliation is implemented.
+
+Replay the frozen batches with the same evidence and budget, then freeze before evaluation:
+
+```sh
+kw-contact-recovery INPUTS PAGES DISCOVERY MX OUT_ORIGINAL --revision SHA
+kw-contact-recovery INPUTS PAGES DISCOVERY MX OUT_V2 --revision SHA --identity-v2 --title 'Financial Controller'
+kw-extraction-diagnostics INPUTS DISCOVERY OUT_DIAG --revision SHA --title 'Financial Controller'
+```
+
+The diagnostics report counts the original parser's unparsed references, those with a recognised employer prefix, what v2 recovered or lost, and the role phrases still blocking extraction. Semantic (Sentence Transformers) title similarity is not used; it cannot establish equivalence and needs a separately reviewed local model.

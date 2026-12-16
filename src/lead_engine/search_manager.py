@@ -87,6 +87,12 @@ class Budget:
 
 
 def _enough(report, function):
+    if report.get('identity_v2'):
+        # Stop early only for a confirmed requested-title match with a channel.
+        return any(row['title_match'] in ('exact', 'equivalent') and row['identity_confidence'] == 'high'
+                   and row['contact_linkedin_profile_url']
+                   and (row['contact_email_address'] or row['contact_phone_number'])
+                   for row in report['rows'])
     return any(row['role_concept'].startswith(FUNCTION[function])
                and row['contact_linkedin_profile_url']
                and (row['contact_email_address'] or row['contact_phone_number'])
@@ -102,8 +108,10 @@ def _key(row):
 
 def _channels(report, local):
     """Only supplied first-party documents can substantiate a direct channel."""
-    for row in report['rows']:
-        matches = [r for r in local['rows'] if all(r[k]==row[k] for k in (
+    local_rows = local['rows']+[r for rows in local.get('sections', {}).values() for r in rows]
+    groups = [('rows', report['rows'])]+[(k, v) for k, v in report.get('sections', {}).items()]
+    for row in [r for _, rows in groups for r in rows]:
+        matches = [r for r in local_rows if all(r[k]==row[k] for k in (
             'contact_first_name','contact_last_name','role_concept')) and
             (not r['contact_linkedin_profile_url'] or not row['contact_linkedin_profile_url']
              or r['contact_linkedin_profile_url']==row['contact_linkedin_profile_url'])]
@@ -118,8 +126,12 @@ def _channels(report, local):
                     row['email_origin'] = 'none'
         if row['selection_basis']=='direct' and not (row['contact_email_address'] or row['contact_phone_number']):
             row['selection_basis']='profile_reference'
-    report['rows'] = [r for r in report['rows'] if any(r[k] for k in
-        ('contact_linkedin_profile_url','contact_email_address','contact_phone_number'))]
+    def keep(rows):
+        return [r for r in rows if any(r[k] for k in
+            ('contact_linkedin_profile_url','contact_email_address','contact_phone_number'))]
+    report['rows'] = keep(report['rows'])
+    for key, rows in groups[1:]:
+        report['sections'][key] = keep(rows)
     report['stages'].update(returned=len(report['rows']),
         published=sum(bool(r['contact_email_address']) for r in report['rows']),
         direct_lines=sum(bool(r['contact_phone_number']) for r in report['rows']))
@@ -129,7 +141,7 @@ def _channels(report, local):
 def managed(company, domain, pages, *, providers, index, fetch, method='baseline',
             function='finance', enhanced=False, reviewed=(), research=False, routing=None,
             budget=8, compare=False, resolver=None, frozen=None,
-            knowledge=None):
+            knowledge=None, identity=None):
     """Compare on identical planned batches or escalate progressively until enough."""
     domain = validate(company,domain,pages)
     if (not re.fullmatch(r"[\w &.,'’()-]{2,160}",company)
@@ -162,6 +174,8 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
                        function,enhanced,reviewed,research,routing['status'],resolver is not None,budget,compare])
     if knowledge is not None:
         key = fingerprint([key,'research-graph-1',hint])
+    if identity is not None:
+        key = fingerprint([key,*identity.key()])
     cached = None if replay else index.get(key)
     if cached is not None:
         cached['index_hit'] = True
@@ -174,7 +188,7 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
     quota = None if replay else Budget(index)
     def score(rows):
         return project(company,domain,pages,rows,routing,research=research,function=function,
-                       enhanced=enhanced,reviewed=reviewed)
+                       enhanced=enhanced,reviewed=reviewed,identity=identity)
 
     local = report = score([])
     batches = {p:[] for p in providers}

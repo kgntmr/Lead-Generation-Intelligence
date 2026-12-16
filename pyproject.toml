@@ -27,6 +27,7 @@ kw-evidence-search = "lead_engine.evidence_search:main"
 kw-yacy-index = "lead_engine.yacy_index:main"
 kw-knowledge = "lead_engine.research_graph:main"
 kw-collect = "lead_engine.collect_research:main"
+kw-extraction-diagnostics = "lead_engine.extraction_diagnostics:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 [tool.pytest.ini_options]
