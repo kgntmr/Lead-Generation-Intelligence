@@ -260,7 +260,8 @@ def collect(store,job,*,fetcher=fetch):
                 if document_kind(raw)=='html':obs=parse_people(raw,*args,aliases=aliases)
                 if first_party and document_kind(raw)=='html' and os.getenv('KW_LINKED_BIOS')=='1':
                     from .contact_documents import linked_biographies
-                    obs.extend(linked_biographies(raw,domain,title_ids,manifest['match_mode'],manifest['custom_titles']))
+                    obs.extend(linked_biographies(raw,domain,title_ids,manifest['match_mode'],manifest['custom_titles'],
+                                                   employers=(company_name,*aliases)))
                 visible=parse_visible(raw,*args,first_party=first_party,aliases=aliases) if research_controls.active('document_mining') else []
                 seen={(x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) for x in obs}
                 obs.extend(x for x in visible if (x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) not in seen)

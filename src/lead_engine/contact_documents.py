@@ -299,7 +299,7 @@ def contact_page_channels(raw, url, domain, first_party):
         observation('general_email', address) for address in sorted(inboxes)]
 
 
-def linked_biographies(raw,domain,target_ids,mode='equivalent',custom=()):
+def linked_biographies(raw,domain,target_ids,mode='equivalent',custom=(),*,employers=()):
     """First-party leadership pages only. Match a single profile to its own bio."""
     from itertools import islice
     from .email_patterns import token, variants
@@ -309,7 +309,9 @@ def linked_biographies(raw,domain,target_ids,mode='equivalent',custom=()):
     for el in soup.select('script,style,noscript,template,iframe,[hidden],[aria-hidden=true],nav,footer'):
         el.decompose()
     team_context=_team_context(soup,True)
+    reviewed={legal_name(label) for label in employers if label and legal_name(label)}
     out=[]
+    seen=set()
     for i,link in enumerate(soup.select('a[href*="linkedin.com/in/"]')[:100]):
         profile=linkedin_reference(link['href'])
         if not profile or not team_context(link):
@@ -318,27 +320,45 @@ def linked_biographies(raw,domain,target_ids,mode='equivalent',custom=()):
         if heading and re.search(r'\b(former|retired|past|previous|speakers?)\b',heading.get_text(' ',strip=True),re.I):
             continue
         slug=token(profile.rsplit('/',1)[1])
-        for card in islice(link.parents,6):
-            if card.name in ('body','main','html') or len(card.select('a[href*="linkedin.com/in/"]',limit=2))!=1:
+        for card in islice(link.parents,10):
+            if card.name in ('body','main','html'):
+                break
+            # A mobile panel can repeat the desktop link. Distinct, malformed
+            # or excessive references make the entire block ambiguous.
+            anchors=card.select('a[href*="linkedin.com/in/"]',limit=4)
+            if len(anchors)>3 or {linkedin_reference(a['href']) for a in anchors}!={profile}:
                 break
             lines=[clean(line) for line in islice(card.stripped_strings,42)]
             if len(lines)>40 or sum(map(len,lines))>6000:
                 break
             if len(lines)<2:
                 continue
-            pairs=[(name,title) for name,title in zip(lines,lines[1:])
-                   if plausible_name(name) and match_title(title,target_ids,mode,custom)]
+            # Some cards display given and family names in separate headings.
+            # Only join at the start of the card. The slug check remains mandatory.
+            if len(lines)>=3 and len(lines[0].split())==len(lines[1].split())==1:
+                joined=' '.join(lines[:2])
+                if plausible_name(joined):
+                    lines=[joined,*lines[2:]]
+            pairs=[]
+            for name,position in zip(lines,lines[1:]):
+                if not plausible_name(name):
+                    continue
+                title,sep,employer=position.partition(',')
+                if sep and legal_name(employer) not in reviewed:
+                    continue
+                if match_title(title,target_ids,mode,custom):
+                    pairs.append((name,title.strip(),position))
             if not pairs:
                 continue
             if len(pairs)!=1 or not (card.name=='article' or len(lines)>=3):
                 break
-            name,title=pairs[0]
+            name,title,position=pairs[0]
             first,last=named_parts(name)
             if not first or lines[0]!=name or not re.fullmatch(
                     re.escape(token(first))+r'[a-z]?'+re.escape(token(last))+r'[a-f0-9]{0,12}',slug):
                 break
             if any(re.search(r'\b(former|retired|previous|past|guest|external|speakers?)\b',s,re.I)
-                   for s in lines[:lines.index(title)+1]):
+                   for s in lines[:lines.index(position)+1]):
                 break
             block=' '.join(lines)
             # Do not attach an ambiguous mailto or a name belonging to a colleague.
@@ -350,7 +370,10 @@ def linked_biographies(raw,domain,target_ids,mode='equivalent',custom=()):
                 addr=business_email(next(iter(mail)),domain)
                 if addr and addr.split('@')[0] in variants(first,last).values():
                     record['email']=addr
-            out.append(record)
+            key=(profile,name,title,record['email'],record['phone'])
+            if key not in seen:
+                seen.add(key)
+                out.append(record)
             break
     return out
 

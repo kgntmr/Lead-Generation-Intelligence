@@ -67,7 +67,7 @@ def find(company, domain, pages, *, locator=None, resolver=None, index=None, res
     key = fingerprint([SCHEMA, PLAN_VERSION, company, domain, pages, method, function, plan,
                        locator is not None, resolver is not None, research])
     if enhanced or reviewed:
-        key = fingerprint([key,'review-v1',reviewed])
+        key = fingerprint([key,'review-v2',reviewed])
     if index is not None:
         cached = index.get(key)
         if cached is not None:
@@ -87,7 +87,7 @@ def find(company, domain, pages, *, locator=None, resolver=None, index=None, res
     report.update(search=locator.summary() if locator else None, method=method, function=function,
                   methodology=dict(version=PLAN_VERSION, parser=SCHEMA, plan=plan, runs=runs))
     if enhanced or reviewed:
-        report['methodology'].update(review_version='review-v1',reviewed_aliases=list(reviewed))
+        report['methodology'].update(review_version='review-v2',reviewed_aliases=list(reviewed))
     if index is not None:
         report['index_hit'] = False
         index.put(key, report)

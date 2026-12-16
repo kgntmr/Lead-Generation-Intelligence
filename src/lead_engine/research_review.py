@@ -55,7 +55,7 @@ def employer_cards(pages,domain,company,aliases):
         raw=page['html'].encode()
         args=(raw,domain,company,list(CONCEPTS))
         records=parse_people(*args,aliases=aliases)
-        records.extend(linked_biographies(raw,domain,list(CONCEPTS)))
+        records.extend(linked_biographies(raw,domain,list(CONCEPTS),employers=(company,*aliases)))
         records.extend(parse_visible(*args,first_party=True,aliases=aliases))
         if any(r.get('phone') for r in records):
             suppress_shared(records,BeautifulSoup(raw,'html.parser').get_text(' ',strip=True))

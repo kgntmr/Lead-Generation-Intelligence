@@ -634,7 +634,7 @@ def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=Fal
     write_private(out,dict(mode='public_search_replay',commit=revision,input_sha256=sha(inputs),
         reference_sha256=cohort['reference_sha256'],corpus_sha256=sha(pages),routing_sha256=sha(mx_file),
         results_sha256=ledger,adapter_sha256=adapter_hashes,predictions=predictions,
-        **({'review_version':'review-v1'} if enhanced else {})))
+        **({'review_version':'review-v2'} if enhanced else {})))
     freeze(out,out.with_suffix('.freeze.json'))
 
 

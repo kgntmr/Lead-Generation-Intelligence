@@ -170,3 +170,16 @@ def test_independent_source_boundaries():
         assert discover(client,COMPANY,'example.org',['gleif'],('other','123'))[0]['state']=='empty'
         with pytest.raises(ValueError):
             discover(client,'alex@example.org','example.org',SOURCES)
+
+
+def test_repeated_profile_link_and_split_headings_stay_in_one_employer_card():
+    raw=BIO.replace('Alex Example','Alex</h3><h3>Example').replace('CFO','CFO, Example Foods')
+    raw=raw.replace('</article>','<a href="https://www.linkedin.com/in/alex-example-888/">More</a></article>')
+    def parse(html,employer):
+        return linked_biographies(html.encode(),'example.org',['finance.cfo'],employers=(employer,))
+    result=parse(raw,'Example Foods Ltd')
+    assert len(result)==1
+    assert (result[0]['name'],result[0]['title'])==('Alex Example','CFO')
+    assert not parse(raw,'Unrelated Holdings')
+    assert not parse(raw.replace('CFO, Example Foods','CFO, Example Foods Ireland'),'Example Foods')
+    assert not parse(raw.replace('alex-example-888/','another-profile/'),'Example Foods')
