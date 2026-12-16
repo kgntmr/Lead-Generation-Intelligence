@@ -45,10 +45,10 @@ def validate(company, domain, pages):
     return domain
 
 
-def project(company, domain, pages, results, routing, *, research, function='finance'):
+def project(company, domain, pages, results, routing, *, research, function='finance', enhanced=False,reviewed=()):
     item = dict(company_name=company, company_domain=domain,
                 id=hashlib.sha256(domain.encode()).hexdigest()[:24])
-    report = recover(item, pages, results, routing['status'], shortlist=True, function=function)
+    report = recover(item, pages, results, routing['status'], shortlist=True, function=function,enhanced=enhanced,reviewed=reviewed)
     for row in report['rows']:
         row.pop('profile_evidence')
         if not research:
@@ -61,11 +61,13 @@ def project(company, domain, pages, results, routing, *, research, function='fin
 
 
 def find(company, domain, pages, *, locator=None, resolver=None, index=None, research=False,
-         method='baseline', function='finance'):
+         method='baseline', function='finance',enhanced=False,reviewed=()):
     domain = validate(company, domain, pages)
-    plan = search_plan(company, domain, method, function)
+    plan = search_plan(company, domain, method, function, reviewed=reviewed)
     key = fingerprint([SCHEMA, PLAN_VERSION, company, domain, pages, method, function, plan,
                        locator is not None, resolver is not None, research])
+    if enhanced or reviewed:
+        key = fingerprint([key,'review-v1',reviewed])
     if index is not None:
         cached = index.get(key)
         if cached is not None:
@@ -81,9 +83,11 @@ def find(company, domain, pages, *, locator=None, resolver=None, index=None, res
             if locator.failure:
                 break
     routing = lookup(resolver, domain) if resolver else {'status': 'UNKNOWN', 'mailbox': 'NOT_CHECKED'}
-    report = project(company,domain,pages,results,routing,research=research,function=function)
+    report = project(company,domain,pages,results,routing,research=research,function=function,enhanced=enhanced,reviewed=reviewed)
     report.update(search=locator.summary() if locator else None, method=method, function=function,
                   methodology=dict(version=PLAN_VERSION, parser=SCHEMA, plan=plan, runs=runs))
+    if enhanced or reviewed:
+        report['methodology'].update(review_version='review-v1',reviewed_aliases=list(reviewed))
     if index is not None:
         report['index_hit'] = False
         index.put(key, report)
@@ -98,6 +102,8 @@ def main():
     parser.add_argument('--pages', type=Path, help='JSON array of public employer snapshots')
     parser.add_argument('--method', choices=METHODS, default='baseline')
     parser.add_argument('--function', choices=['finance','operations','it','executive'], default='finance')
+    parser.add_argument('--enhanced',action='store_true',help='Include employer cards and employment conflict review')
+    parser.add_argument('--company-id',help='Read current reviewed aliases for this exact employer from the local database')
     parser.add_argument('--search', action='store_true', help='Send company-only queries to keyless Parallel MCP')
     parser.add_argument('--mx', action='store_true', help='Check domain mail routing with Google DNS')
     parser.add_argument('--index', type=Path, help='Private SQLite index of completed reports')
@@ -109,7 +115,12 @@ def main():
     if args.output.exists():
         parser.error('Refusing to overwrite an earlier run')
     pages = read_json(args.pages) if args.pages else []
-    options = dict(index=ResearchIndex(args.index) if args.index else None, research=args.research,
+    reviewed=()
+    if args.company_id:
+        from .research_review import current_aliases
+        from .store import Store
+        reviewed=current_aliases(Store(create_schema=False),args.company_id,args.company,args.domain)
+    options = dict(enhanced=args.enhanced,reviewed=reviewed,index=ResearchIndex(args.index) if args.index else None, research=args.research,
                    method=args.method, function=args.function)
     locator = None
     if args.mx or args.search:

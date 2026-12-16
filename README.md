@@ -341,3 +341,5 @@ warm cohorts. No incomplete matrix or mixed live/replay comparison is
 accepted. The duration is worker-only; live cost remains unknown until a
 measured provider ledger is available. The comparison never modifies the
 benchmark graph or runs research against the truth labels.
+
+See the [personal research pilot](docs/PERSONAL-RESEARCH.md) for role-based page ranking, public source discovery, employer biographies and optional local Reacher checks.

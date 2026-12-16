@@ -29,7 +29,8 @@ def test_actual_contact_runtime_roles(monkeypatch):
         admin.claim(c,company,'mail_domain','example.org',snap,'domain',status='accepted')
         admin.claim(c,company,'registry_observation',{'status':'Normal','sector_candidate':'manufacturing'},snap,'registry',status='observed')
         c.exec_driver_sql(Path('deploy/roles.sql').read_text())
-    register(admin,{'company_id':company,'source_id':'contact-pg-page','url':'https://example.org/team','approved_by':'synthetic','licence':'fixture','purpose':'professional business contact research','expires_at':(utcnow()+timedelta(days=7)).isoformat(),'allowed_fields':['role','profile','email','phone'],'domain':'example.org','permission_ref':'synthetic source approval','version':1})
+    monkeypatch.setenv('KW_ROLE_INDEX','1')
+    register(admin,{'company_id':company,'source_id':'contact-pg-page','scope':{'publisher_kind':'first_party','paths':['/team'],'max_documents':1},'url':'https://example.org/team','approved_by':'synthetic','licence':'fixture','purpose':'professional business contact research','expires_at':(utcnow()+timedelta(days=7)).isoformat(),'allowed_fields':['role','profile','email','phone'],'domain':'example.org','permission_ref':'synthetic source approval','version':1})
     register(admin,{'company_id':company,'source_id':'contact-pg-publisher','url':'https://industry.example.net/news','approved_by':'synthetic','licence':'fixture','purpose':'professional business contact research','expires_at':(utcnow()+timedelta(days=7)).isoformat(),'allowed_fields':['role'],'domain':'example.org','permission_ref':'synthetic independent publisher approval','version':1,'scope':{'publisher_kind':'third_party','paths':['/news'],'max_documents':1}})
     monkeypatch.setenv('KW_COLLECTION_PARALLELISM','2')
     def runtime(role):
@@ -46,13 +47,19 @@ def test_actual_contact_runtime_roles(monkeypatch):
         url=policy['url']
         if url in {'https://example.org/team','https://industry.example.net/robots.txt'}:barrier.wait()
         if url.endswith('/robots.txt'):return b'User-agent: *\nDisallow:\n',{}
-        return (source_html()+b'<a href="/cdn-cgi/l/email-protection">protected</a>' if url.endswith('/team') else b'<html>No records</html>'),{}
+        return (source_html()+b'<h1>Leadership team</h1><a href="/cdn-cgi/l/email-protection">protected</a>' if url.endswith('/team') else b'<html>No records</html>'),{}
     research=run_request(worker,ident,fetcher=parallel_fetch)
     assert research['candidate_observations']==1 and research['jobs']=={'completed':2}
     assert research['documents_researched']==2
     with worker.engine.begin() as c:
         pending=list(c.execute(select(claims).where(claims.c.object_id==company,claims.c.status=='pending')).mappings())
         assert len(pending)==4
+        from lead_engine.role_index import remembered
+        from lead_engine.production_store import jobs
+        from lead_engine.document_evidence import documents
+        job=c.execute(select(jobs).join(documents,documents.c.job_id==jobs.c.id).where(
+            documents.c.request_id==ident,documents.c.source_category=='first_party')).mappings().one()
+        assert remembered(c,job,company,'contract_fixture',['finance.cfo'])==['https://example.org/team']
         with pytest.raises(DBAPIError),c.begin_nested():
             c.execute(text("UPDATE claims SET status='accepted' WHERE id=:id"),{'id':pending[0]['id']})
     with reader.engine.connect() as c:

@@ -1,0 +1,19 @@
+services:
+  reacher:
+    image: reacherhq/backend@sha256:658de20fac2bc49360eb81c2ed365c5bdc9eb3285ff05f366328aeab990eba64
+    ports:
+      - "127.0.0.1:18080:8080"
+    environment:
+      RCH__HTTP_HOST: "0.0.0.0"
+      RCH__HTTP_PORT: "8080"
+      RCH__HEADER_SECRET: "${KW_REACHER_SECRET:?set a random private secret}"
+      RCH__HELLO_NAME: "${KW_REACHER_HELLO_NAME:?set the verifier host name}"
+      RCH__FROM_EMAIL: "${KW_REACHER_FROM_EMAIL:?set your business sender}"
+      RCH__WORKER__ENABLE: "false"
+      RCH__SMTP_TIMEOUT: "6"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    logging:
+      driver: "none"

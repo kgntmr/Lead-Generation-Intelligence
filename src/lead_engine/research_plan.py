@@ -101,7 +101,7 @@ METHODS = {
 PLAN_VERSION = 'company-search-2'
 
 
-def search_plan(company, domain, method='baseline', function='finance'):
+def search_plan(company, domain, method='baseline', function='finance', *, reviewed=()):
     if method not in METHODS or function not in {'finance','operations','it','executive'}:
         raise ValueError('Unknown search method or target function')
     jobs = expanded_jobs(company, domain)
@@ -114,6 +114,14 @@ def search_plan(company, domain, method='baseline', function='finance'):
                        search_queries=[short+' '+title+' Ireland' for title in titles])
         jobs[5].update(purpose='current '+function+' role corroboration',
                        search_queries=['site:linkedin.com '+short+' '+t for t in titles])
+    if reviewed:
+        alias = reviewed[0]
+        if not re.fullmatch(r"[\w &.,'’()-]{2,100}",alias):
+            raise ValueError('Invalid reviewed company name')
+        batch = 5 if 5 in METHODS[method] else 0
+        title = dict(finance='finance director',operations='operations director',
+                     it='IT director',executive='CEO')[function]
+        jobs[batch]['search_queries'][-1] = 'site:linkedin.com '+alias+' '+title
     return [dict(batch=i, objective=f"Find {jobs[i]['purpose']} for {company} ({domain}), Ireland. "
                  "Use public employer pages and professional profile references.",
                  search_queries=jobs[i]['search_queries']) for i in METHODS[method]]

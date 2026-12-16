@@ -50,7 +50,7 @@ def corroboration(people, company, domain, results, roles, source_host):
     company_label = employer_key(company)
     for person in people:
         evidence = set()
-        if person.get('url'):
+        if person.get('url') and not person.get('reference_only'):
             evidence.add(person['url'])
         for key in ('site_source', 'phone_source'):
             if person.get(key):

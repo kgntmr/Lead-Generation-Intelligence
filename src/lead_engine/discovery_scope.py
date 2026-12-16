@@ -104,7 +104,7 @@ def permitted_links(raw,seed,scope,base):
         except (ValueError,TypeError,PermissionError):continue
     return sorted(out,key=lambda u:(not bool(re.search(r'team|leadership|management|director|appointment|annual|report',u,re.I)),u))
 
-def crawl(seed,scope,get):
+def crawl(seed,scope,get,*,preferred=()):
     """Finite traversal with a fresh robots check; get must enforce persistent budgets.
 
     An exact prior approval keeps its original one-document behaviour. A scoped
@@ -123,6 +123,7 @@ def crawl(seed,scope,get):
         if '<html' in rules[:500].casefold() or '\x00' in rules:raise ValueError('Invalid robots document')
         robot=Protego.parse(rules)
     except (ValueError,UnicodeError):raise PermissionError('Robots policy invalid') from None
+    order={url:i for i,url in enumerate(preferred)}
     todo=[seed];seen=set();docs=[];failures=0
     while todo and len(seen)<scope['max_documents']:
         url=todo.pop(0)
@@ -142,6 +143,7 @@ def crawl(seed,scope,get):
         docs.append((url,raw))
         for link in permitted_links(raw,seed,scope,url):
             if link not in seen and link not in todo:todo.append(link)
+        if order:todo.sort(key=lambda u:order.get(u,len(preferred)))
         if len(todo)>100:todo=todo[:100]
     return docs,failures
 

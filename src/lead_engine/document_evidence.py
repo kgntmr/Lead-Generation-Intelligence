@@ -18,6 +18,7 @@ documents=Table('professional_document_evidence',m,
     Column('content_sha256',String(64),nullable=False),
     Column('extraction_method',String(40),nullable=False),
     Column('mode',String(24),nullable=False),
+    Column('role_terms',Text),
     Column('observations',Integer,nullable=False),
     Column('retrieved_at',DateTime(timezone=True),nullable=False),
     Column('expires_at',DateTime(timezone=True),nullable=False))
@@ -37,14 +38,16 @@ def protected_email_seen(c, company_id, request_id):
     ).limit(1)).first() is not None
 
 
-def record(c,job,company_id,snapshot_id,url,sha,category,published,method,mode,count):
+def record(c,job,company_id,snapshot_id,url,sha,category,published,method,mode,count,*,raw_html=None):
     from .contact_queue import tasks
+    from .role_index import encode
     request_id=c.execute(select(tasks.c.request_id).where(tasks.c.job_id==job['id'])).scalar_one()
     stamp=utcnow()
     ident=key('document_evidence',[job['id'],snapshot_id,url])
     insert_once(c,documents,{'id':ident,'request_id':request_id,'job_id':job['id'],'company_id':company_id,
         'snapshot_id':snapshot_id,'document_url':url,'source_category':category,'publication_on':published,
         'content_sha256':sha,'extraction_method':method,'mode':mode,'observations':count,
+        'role_terms':encode(raw_html) if raw_html else None,
         'retrieved_at':stamp,'expires_at':stamp+timedelta(days=90)})
     return ident
 

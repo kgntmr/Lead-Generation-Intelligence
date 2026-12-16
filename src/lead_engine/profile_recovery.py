@@ -92,7 +92,7 @@ def headline_agrees(headline,aliases,concept):
     return False
 
 
-def from_result(result,company,stats=None):
+def from_result(result,company,stats=None,*,reviewed=()):
     """Only explicit current-position employer/role pairs on personal profile references."""
     url=linkedin_reference(result['url'])
     if not url:
@@ -110,11 +110,11 @@ def from_result(result,company,stats=None):
         if len(headline)!=2 or not first.startswith(('# '+name, name+' - ')):
             return None
         pair=re.split(r'\s+(?:at|@)\s+',headline[1].split(' | ')[0],maxsplit=1,flags=re.I)
-        if len(pair)!=2 or company_key(pair[1])!=company_key(company) or pair[0].lower() not in ROLES:
+        if len(pair)!=2 or company_key(pair[1]) not in {company_key(x) for x in (company,*reviewed)} or pair[0].lower() not in ROLES:
             return None
         return dict(name=name,title=pair[0],concept=ROLES[pair[0].lower()],url=url,start='',evidence=result['title'][:240])
     # Match the entire employer prefix, including the legal suffix when present.
-    aliases={company_key(company)}
+    aliases={company_key(x) for x in (company,*reviewed)}
     if ' - ' in company:
         aliases.update(company_key(p) for p in company.split(' - ') if len(p.split())>=2 and len(p.strip())>=6)
     for legal in re.split(r'\s+(?:t/a|trading as|dba)\s+',company,flags=re.I):
@@ -146,7 +146,7 @@ def from_result(result,company,stats=None):
     return None
 
 
-def profiles(results,company,stats=None):
+def profiles(results,company,stats=None,*,reviewed=()):
     stats = stats if stats is not None else Counter()
     urls=defaultdict(list)
     disputed=set()
@@ -157,7 +157,7 @@ def profiles(results,company,stats=None):
             continue
         seen.add(url)
         previous=stats['headline_conflicts']
-        p=from_result(row,company,stats)
+        p=from_result(row,company,stats,reviewed=reviewed)
         if previous!=stats['headline_conflicts'] or BAD_CONTEXT.search(row['title']):
             disputed.add(url)
         if p:
@@ -461,7 +461,7 @@ def combine(people, staff):
         not p.get('site_source'),p['rank'],p['url']))
 
 
-def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function='finance',infer=True):
+def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function='finance',infer=True,enhanced=False,reviewed=()):
     stats=Counter()
     target={'finance':'finance.', 'operations':'ops.', 'it':'it.', 'executive':'exec.'}[function]
     domain=item['company_domain']
@@ -478,13 +478,26 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
             staff.append(dict(name=name,title=entry['title'],concept=concept,url='',
                               site_phone=entry['phone'],phone_source=entry['source'],rank=100,
                               evidence=name+' — '+entry['title'],start=''))
+    if enhanced:
+        from .research_review import employer_cards,variants,conflicts
+        staff.extend(employer_cards(pages,domain,item['company_name'],reviewed))
     mail_owners=defaultdict(set)
     for entry in staff:
         if entry.get('site_email'):
             mail_owners[entry['site_email']].add(person_key(entry['name']))
-    candidates=profiles(results,item['company_name'],stats)
+    candidates=profiles(results,item['company_name'],stats,reviewed=reviewed)
     people=combine(candidates,staff)
     stats['identity_conflicts']=len({person_key(p['name']) for p in candidates+staff})-len(people)
+    review={}
+    if enhanced:
+        departures=[hit for person in people if (hit:=conflicts(person,results,(item['company_name'],*reviewed)))]
+        disputed={person_key(d['name']) for d in departures}
+        people=[p for p in people if person_key(p['name']) not in disputed]
+        discovered={p['url'] for p in candidates}
+        for person in people:
+            if person['url'] and person['url'] not in discovered:
+                person['reference_only']=True
+        review['manual_review']=departures+variants(people)
     stats['ranked']=len(people)
     corroboration(people,item['company_name'],domain,results,ROLES,source_host)
     def rank(person):
@@ -581,10 +594,10 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
     stats.update(returned=len(rows), published=sum(bool(r['contact_email_address']) for r in rows),
                  direct_lines=sum(bool(r['contact_phone_number']) for r in rows))
     return dict(id=item['id'],rows=rows,pages=len(pages),public_results=len(results),
-                stages=dict(stats),withheld_without_headline=stats['withheld_without_headline'])
+                stages=dict(stats),withheld_without_headline=stats['withheld_without_headline'],**review)
 
 
-def run(inputs,pages,discovery,mx_file,out,revision,adapters=None):
+def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=False):
     cohort=read_json(inputs)
     items=cohort['items']
     if (not 1<=len(items)<=100 or len({r['id'] for r in items})!=len(items) or
@@ -617,10 +630,11 @@ def run(inputs,pages,discovery,mx_file,out,revision,adapters=None):
         status=routing.get(item['company_domain'],{}).get('status','UNKNOWN')
         if status not in {'UNKNOWN','DOMAIN_NOT_FOUND','NO_MAIL_SERVICE','MX_PRESENT'}:
             raise ValueError('Unrecognized DNS state')
-        predictions.append(recover(item,corpus.get(ident,[]),results,status,adapter_records=agreed.get(ident,())))
+        predictions.append(recover(item,corpus.get(ident,[]),results,status,adapter_records=agreed.get(ident,()),enhanced=enhanced))
     write_private(out,dict(mode='public_search_replay',commit=revision,input_sha256=sha(inputs),
         reference_sha256=cohort['reference_sha256'],corpus_sha256=sha(pages),routing_sha256=sha(mx_file),
-        results_sha256=ledger,adapter_sha256=adapter_hashes,predictions=predictions))
+        results_sha256=ledger,adapter_sha256=adapter_hashes,predictions=predictions,
+        **({'review_version':'review-v1'} if enhanced else {})))
     freeze(out,out.with_suffix('.freeze.json'))
 
 
@@ -628,6 +642,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for key in ('inputs','pages','discovery','mx_file','out'):
         parser.add_argument(key,type=Path)
+    parser.add_argument('--enhanced',action='store_true')
     parser.add_argument('--adapters',type=Path)
     parser.add_argument('--revision',required=True)
     run(**vars(parser.parse_args()))

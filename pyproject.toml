@@ -11,6 +11,7 @@ postgres = ["psycopg[binary]>=3.2,<4"]
 web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "PyJWT[crypto]>=2.8,<3", "httpx>=0.27,<1"]
 test = ["pytest>=8,<10", "httpx>=0.27,<1", "playwright>=1.48,<2"]
 semantic = ["sentence-transformers>=3.3,<6"]
+research = ["httpx>=0.27,<1", "rapidfuzz>=3.9,<4", "tldextract>=5.1,<6", "cleanco==2.3", "trafilatura>=2.0,<3"]
 [project.scripts]
 kw-leads = "lead_engine.cli:main"
 kw-worker = "lead_engine.worker:main"
@@ -21,6 +22,8 @@ kw-contact-recovery = "lead_engine.profile_recovery:main"
 kw-domain-mx = "lead_engine.domain_mx:main"
 kw-find-contacts = "lead_engine.find_contacts:main"
 kw-search-trial = "lead_engine.search_trial:main"
+kw-reacher = "lead_engine.local_reacher:main"
+kw-evidence-search = "lead_engine.evidence_search:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 [tool.pytest.ini_options]

@@ -38,6 +38,33 @@ def cro_id(o):
         if re.fullmatch(r'[0-9]{1,10}',num):found.add(num)
     return next(iter(found)) if len(found)==1 else None
 
+def trading_notices(soup,company_name,registration):
+    """Only explicit declarations with a matching registration in the same block."""
+    if not registration or not re.fullmatch(r'\d{1,10}',registration):
+        return
+    for t in soup.select('style,script,noscript,template,iframe,[hidden],[aria-hidden=true]'):
+        t.decompose()
+    for i,tag in enumerate(soup.select('p,li,address,footer')[:500]):
+        line=' '.join(tag.get_text(' ',strip=True).split())
+        if len(line)>360 or re.search(r'\b(former|formerly|previously|parent|subsidiary|ceased|until)\b',line,re.I):
+            continue
+        match=re.fullmatch(
+            r'(.{2,150}?)\s+(trading as|t/a|is (?:a |the )?trading name of)\s+(.{2,150}?)'
+            r'[,.; ]+(?:CRO|company registration)(?: number| no\.?)?[: #]+(\d{1,10})\.?',line,re.I)
+        if not match or match[4]!=registration:
+            continue
+        company,alias=(match[3],match[1]) if match[2].lower().startswith('is') else (match[1],match[3])
+        if (legal_name(company)!=legal_name(company_name) or not legal_name(alias)
+                or legal_name(alias)==legal_name(company_name)
+                or not re.fullmatch(r"[\w &.'’()-]{2,100}",alias)
+                or re.search(r'\b(trading|registered|copyright|registration|CRO)\b',alias,re.I)):
+            continue
+        yield ('company_identity_observation',dict(identity_basis='registration_and_name',
+               registered_name=company_name,cro_registration=registration,aliases=[alias],
+               website_url=None,website_domain=None,canonical_url=None,website_conflict_candidate=None,
+               relationships=[]),f'HTML trading notice {i+1}')
+
+
 def identity_observations(raw,company_name,registration=None):
     if raw.startswith(b'%PDF-'):return []
     soup=BeautifulSoup(raw,'html.parser');out=[]
@@ -75,6 +102,7 @@ def identity_observations(raw,company_name,registration=None):
                'website_url':site,'website_domain':urlsplit(site).hostname.removeprefix('www.') if site else None,
                'canonical_url':next(iter(canonical)) if len(canonical)==1 else None,'website_conflict_candidate':conflict_url,'relationships':relations}
         out.append(('company_identity_observation',value,loc))
+    out.extend(trading_notices(soup,company_name,registration))
     return out[:10]
 
 def validate_observation(value,company):

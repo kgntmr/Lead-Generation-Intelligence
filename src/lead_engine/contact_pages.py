@@ -143,10 +143,23 @@ def extract_domain_observations(raw,company_name,aliases=()):
             local,dom=email.rsplit('@',1)
             if local not in {'finance','accounts','operations','info','sales','reception','office','contact','enquiries'} or dom in FREE_DOMAINS or not valid_domain(dom):continue
             out.append(('mail_domain',dom,f'JSON-LD[{i}].Organization[{j}].email (generic company inbox)'))
+    for t in soup(['script','style','noscript','template','iframe','svg']):t.decompose()
+    for t in soup.select('[hidden],[aria-hidden="true"]'):t.decompose()
     generic={'finance','accounts','operations','info','sales','reception','office','contact','enquiries'}
     for i,tag in enumerate(soup.select('address,.contact-details,.company-contact')[:40]):
         block=tag.get_text(' ',strip=True)
         if len(block)>1800 or not any(re.search(r'(?<!\w)'+re.escape(n)+r'(?!\w)',legal_name(block)) for n in names):continue
+        # Plain-text contact boxes must explicitly pair a single employer with
+        # a labelled inbox. Do not assign a designer's or agent's address.
+        if not tag.select_one('a[href^="mailto:"]') and block.count('@')==1:
+            match=re.fullmatch(r'(.{2,160}?)[\s,|:–-]+(?:e-?mail|enquiries|contact)\s*:?\s*'
+                               r'([a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,})[.]?',block,re.I)
+            if match and legal_name(match[1]) in names:
+                email=normalize_email(match[2])
+                if email:
+                    local,dom=email.rsplit('@',1)
+                    if local in generic and dom not in FREE_DOMAINS and valid_domain(dom):
+                        out.append(('mail_domain',dom,f'HTML company contact block {i+1}, labelled inbox'))
         for a in tag.select('a[href]')[:20]:
             href=a.get('href','')
             if not isinstance(href,str) or not href.startswith('mailto:'):continue
@@ -155,8 +168,6 @@ def extract_domain_observations(raw,company_name,aliases=()):
             local,dom=email.rsplit('@',1)
             if local in generic and dom not in FREE_DOMAINS and valid_domain(dom):
                 out.append(('mail_domain',dom,f'HTML company contact block {i+1}, generic inbox'))
-    for t in soup(['script','style','noscript','template','iframe','svg']):t.decompose()
-    for t in soup.select('[hidden],[aria-hidden="true"]'):t.decompose()
     text_blocks=[(f'HTML migration paragraph {i+1}',p.get_text(' ',strip=True)) for i,p in enumerate(soup.select('p,li')[:800])]
     out.extend(migration_observations(text_blocks,company_name,aliases))
     return list({(p,json.dumps(v,sort_keys=True),loc):(p,v,loc) for p,v,loc in out}.values())[:10]
@@ -213,8 +224,15 @@ def collect(store,job,*,fetcher=fetch):
         if allowed=={'company_identity_discovery'} and meta.get('redirect_target'):
             redirects.append((url,{'status':meta['redirect_status'],'target_url':meta['redirect_target']}))
         return raw,meta
-    docs,failures=crawl(seed,scope,get)
     mode='live' if fetcher is fetch else 'contract_fixture'
+    use_index=(os.getenv('KW_ROLE_INDEX')=='1' and first_party and 'role' in allowed
+               and scope is not None and not manifest['person_id'])
+    preferred=[]
+    if use_index:
+        from .role_index import remembered
+        with store.engine.connect() as c:
+            preferred=remembered(c,job,company_id,mode,manifest['title_ids'])
+    docs,failures=crawl(seed,scope,get,preferred=preferred)
     from .document_evidence import record,prune
     count=0;receipts=[];seen_hashes=set();duplicates=0;published_emails=0;company_count=0
     shadow_enabled=(os.getenv('KW_CONTACT_SHADOW')=='1' and first_party and
@@ -240,6 +258,9 @@ def collect(store,job,*,fetcher=fetch):
             obs=[]
             if 'role' in allowed:
                 if document_kind(raw)=='html':obs=parse_people(raw,*args,aliases=aliases)
+                if first_party and document_kind(raw)=='html' and os.getenv('KW_LINKED_BIOS')=='1':
+                    from .contact_documents import linked_biographies
+                    obs.extend(linked_biographies(raw,domain,title_ids,manifest['match_mode'],manifest['custom_titles']))
                 visible=parse_visible(raw,*args,first_party=first_party,aliases=aliases) if research_controls.active('document_mining') else []
                 seen={(x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) for x in obs}
                 obs.extend(x for x in visible if (x['name'].casefold(),x['title'].casefold(),x['linkedin'],x['email'],x['phone']) not in seen)
@@ -278,7 +299,8 @@ def collect(store,job,*,fetcher=fetch):
             if obfuscated and 'email' in allowed:
                 from .document_evidence import PROTECTED_HTML
                 method=PROTECTED_HTML
-            doc_id=record(c,job,company_id,snap,url,sha,category,published,method,mode,len(obs)+len(company_obs))
+            doc_id=record(c,job,company_id,snap,url,sha,category,published,method,mode,len(obs)+len(company_obs),
+                          raw_html=raw if use_index and document_kind(raw)=="html" else None)
             receipts.append({'url':url,'sha256':sha,'snapshot_id':snap,'document_evidence_id':doc_id,'method':method,'observations':len(obs)+len(company_obs)})
             for pred,val,loc in company_obs:
                 if (pred=='business_channel' and 'company_channel' in allowed) or (pred=='company_profile' and 'company_profile' in allowed) or (pred=='mail_domain' and allowed=={'mail_domain_discovery'}) or (pred=='company_identity_observation' and allowed=={'company_identity_discovery'}):

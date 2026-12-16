@@ -33,7 +33,7 @@ KW_DATABASE_URL="$KW_MIGRATION_DATABASE_URL" alembic upgrade head
 KW_DATABASE_URL="$KW_MIGRATION_DATABASE_URL" alembic current
 python deploy/provision_roles.py
 ```
-Expected revision: 0011_remediation. Provision requires KW_API_DB_PASSWORD and KW_WORKER_DB_PASSWORD. For the contact stage, inject KW_CONTACT_READER_DB_PASSWORD, KW_CONTACT_WORKER_DB_PASSWORD, KW_CONTACT_REVIEWER_DB_PASSWORD and KW_CONTACT_VERIFIER_DB_PASSWORD as appropriate; missing optional credentials do not silently create logins. Existing runtime logins cause the bootstrap to fail rather than rotate secrets; apply a separately reviewed roles.sql/grant reconciliation and credential rotation procedure. Confirm restricted memberships, RLS, no table ownership/administrator privileges. Never put migration credentials in runtime services.
+Expected revision: 0012_role_index. Provision requires KW_API_DB_PASSWORD and KW_WORKER_DB_PASSWORD. For the contact stage, inject KW_CONTACT_READER_DB_PASSWORD, KW_CONTACT_WORKER_DB_PASSWORD, KW_CONTACT_REVIEWER_DB_PASSWORD and KW_CONTACT_VERIFIER_DB_PASSWORD as appropriate; missing optional credentials do not silently create logins. Existing runtime logins cause the bootstrap to fail rather than rotate secrets; apply a separately reviewed roles.sql/grant reconciliation and credential rotation procedure. Confirm restricted memberships, RLS, no table ownership/administrator privileges. Never put migration credentials in runtime services.
 
 ## 3a. Populate the company graph (separate finite owner task)
 

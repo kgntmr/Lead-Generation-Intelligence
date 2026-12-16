@@ -101,27 +101,7 @@ def parse_visible(raw,domain,company,target_ids,mode='equivalent',custom=(),firs
     soup=BeautifulSoup(raw,'html.parser')
     for t in soup(['script','style','noscript','template','iframe','svg']):t.decompose()
     for t in soup.select('[hidden],[aria-hidden="true"]'):t.decompose()
-    # Section headings count too: leadership grids are often titled at h3/h4
-    # under a generic page heading such as "Our People".
-    # Scope implicit employment to the preceding section. A team heading
-    # elsewhere on the page is insufficient for testimonials or partners.
-    team_heading=re.compile(r'\b(?:our team|our people|leadership|management team|executive team|board of directors|meet the team)\b',re.I)
-    outside=re.compile(r'\b(?:testimonials?|clients?|customers?|partners?|alumni|advisors?|case studies|guest speakers?)\b',re.I)
-    team_nodes=set()
-    if first_party:
-        active=False
-        for node in soup.find_all(True,limit=12000):
-            if node.name in {'h1','h2','h3','h4','h5','h6'}:
-                text=clean(node.get_text(' ',strip=True))
-                if outside.search(text):
-                    active=False
-                elif team_heading.search(text):
-                    active=True
-            if active:
-                team_nodes.add(id(node))
-
-    def team_context(tag):
-        return id(tag) in team_nodes and not tag.find_parent(['aside','blockquote','footer','nav'])
+    team_context=_team_context(soup,first_party)
 
     out=[];seen=set()
     def add(name,title,employer,tag,loc,implicit=False):
@@ -317,3 +297,82 @@ def contact_page_channels(raw, url, domain, first_party):
                                      'value': value}, 'First-party contact page: ' + kind)
     return [observation('contact_page', url)] + [
         observation('general_email', address) for address in sorted(inboxes)]
+
+
+def linked_biographies(raw,domain,target_ids,mode='equivalent',custom=()):
+    """First-party leadership pages only. Match a single profile to its own bio."""
+    from itertools import islice
+    from .email_patterns import token, variants
+    if b'linkedin.com/in/' not in raw:
+        return []
+    soup=BeautifulSoup(raw,'html.parser')
+    for el in soup.select('script,style,noscript,template,iframe,[hidden],[aria-hidden=true],nav,footer'):
+        el.decompose()
+    team_context=_team_context(soup,True)
+    out=[]
+    for i,link in enumerate(soup.select('a[href*="linkedin.com/in/"]')[:100]):
+        profile=linkedin_reference(link['href'])
+        if not profile or not team_context(link):
+            continue
+        heading=link.find_previous(['h1','h2'])
+        if heading and re.search(r'\b(former|retired|past|previous|speakers?)\b',heading.get_text(' ',strip=True),re.I):
+            continue
+        slug=token(profile.rsplit('/',1)[1])
+        for card in islice(link.parents,6):
+            if card.name in ('body','main','html') or len(card.select('a[href*="linkedin.com/in/"]',limit=2))!=1:
+                break
+            lines=[clean(line) for line in islice(card.stripped_strings,42)]
+            if len(lines)>40 or sum(map(len,lines))>6000:
+                break
+            if len(lines)<2:
+                continue
+            pairs=[(name,title) for name,title in zip(lines,lines[1:])
+                   if plausible_name(name) and match_title(title,target_ids,mode,custom)]
+            if not pairs:
+                continue
+            if len(pairs)!=1 or not (card.name=='article' or len(lines)>=3):
+                break
+            name,title=pairs[0]
+            first,last=named_parts(name)
+            if not first or lines[0]!=name or not re.fullmatch(
+                    re.escape(token(first))+r'[a-z]?'+re.escape(token(last))+r'[a-f0-9]{0,12}',slug):
+                break
+            if any(re.search(r'\b(former|retired|previous|past|guest|external|speakers?)\b',s,re.I)
+                   for s in lines[:lines.index(title)+1]):
+                break
+            block=' '.join(lines)
+            # Do not attach an ambiguous mailto or a name belonging to a colleague.
+            mail={m.casefold() for m in EMAIL.findall(block)}
+            targets={a['href'][7:].split('?')[0].casefold() for a in card.select('a[href^="mailto:"]')}
+            record=item(name,title,block,[profile],domain,f'HTML leadership biography {i+1}')
+            record['email']=None
+            if len(mail|targets)==1 and mail:
+                addr=business_email(next(iter(mail)),domain)
+                if addr and addr.split('@')[0] in variants(first,last).values():
+                    record['email']=addr
+            out.append(record)
+            break
+    return out
+
+
+def _team_context(soup,first_party):
+    # Section headings count too: leadership grids are often titled at h3/h4
+    # under a generic page heading such as "Our People".
+    # Scope implicit employment to the preceding section. A team heading
+    # elsewhere on the page is insufficient for testimonials or partners.
+    team_heading=re.compile(r'\b(?:our team|our people|leadership|management team|executive team|board of directors|meet the team)\b',re.I)
+    outside=re.compile(r'\b(?:testimonials?|clients?|customers?|partners?|alumni|advisors?|case studies|guest speakers?)\b',re.I)
+    team_nodes=set()
+    if first_party:
+        active=False
+        for node in soup.find_all(True,limit=12000):
+            if node.name in {'h1','h2','h3','h4','h5','h6'}:
+                text=clean(node.get_text(' ',strip=True))
+                if outside.search(text):
+                    active=False
+                elif team_heading.search(text):
+                    active=True
+            if active:
+                team_nodes.add(id(node))
+
+    return lambda tag: id(tag) in team_nodes and not tag.find_parent(['aside','blockquote','footer','nav'])
