@@ -8,7 +8,7 @@ from .find_contacts import project, validate
 from .domain_mx import lookup
 from .research_plan import search_plan, PLAN_VERSION
 from .research_index import fingerprint, SCHEMA
-from .titles import linkedin_reference
+from .titles import CONCEPTS, linkedin_reference
 
 VERSION = 'managed-1'
 # Conservative local ceilings, not promises of upstream capacity.
@@ -128,7 +128,8 @@ def _channels(report, local):
 
 def managed(company, domain, pages, *, providers, index, fetch, method='baseline',
             function='finance', enhanced=False, reviewed=(), research=False, routing=None,
-            budget=8, compare=False, resolver=None, frozen=None):
+            budget=8, compare=False, resolver=None, frozen=None,
+            knowledge=None):
     """Compare on identical planned batches or escalate progressively until enough."""
     domain = validate(company,domain,pages)
     if (not re.fullmatch(r"[\w &.,'’()-]{2,160}",company)
@@ -137,14 +138,30 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
             or type(budget) is not int or not 1<=budget<=13):
         raise ValueError('Expected company name, supported sources and 1–13 searches')
     replay = frozen is not None
-    if replay and (set(providers)!={'parallel'} or resolver is not None or index is not None
+    if replay and (knowledge is not None or set(providers)!={'parallel'} or resolver is not None or index is not None
                    or fetch is not None or compare or not isinstance(frozen,dict)):
         raise ValueError('Replay accepts frozen Parallel batches only')
     providers = [p for p in LIMITS if p in providers]
     plan = search_plan(company,domain,method,function,reviewed=reviewed)
+    hint = None
+    if knowledge is not None:
+        if (company, domain) != (knowledge.company, knowledge.domain):
+            raise ValueError('Research graph scope mismatch')
+        if not compare:
+            hint = knowledge.hint(function)
+            if hint:
+                # The only graph-derived text is a fixed taxonomy label. Keep
+                # every job, its budget, and any reviewed alias query.
+                first = 5 if any(j['batch']==5 for j in plan) else 0
+                plan.sort(key=lambda j: j['batch'] != first)
+                label = CONCEPTS[hint]['label']
+                prefix = 'site:linkedin.com ' if first==5 else ''
+                plan[0]['search_queries'][0] = f'{prefix}{company} {label}'
     routing = routing or dict(status='UNKNOWN',mailbox='NOT_CHECKED')
     key = fingerprint([VERSION,SCHEMA,PLAN_VERSION,company,domain,pages,providers,plan,method,
                        function,enhanced,reviewed,research,routing['status'],resolver is not None,budget,compare])
+    if knowledge is not None:
+        key = fingerprint([key,'research-graph-1',hint])
     cached = None if replay else index.get(key)
     if cached is not None:
         cached['index_hit'] = True
@@ -261,6 +278,11 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
         methodology=dict(version=VERSION,plan_version=PLAN_VERSION,parser=SCHEMA,plan=plan,
                          providers=providers,runs=history,budget=budget,compare=compare,
                          local_contacts=len(local['rows']),enhanced=enhanced,reviewed_aliases=list(reviewed)))
+    if knowledge is not None:
+        selected = {r['contact_linkedin_profile_url'].casefold() for r in report['rows']}
+        references = {u.casefold() for row in combined if (u:=linkedin_reference(row['url']))}
+        report['unresolved_profiles'] = sorted(references-selected)
+        report['methodology']['knowledge_role'] = hint
     if not disabled and not replay:
         index.put(key,report)
     return report

@@ -28,6 +28,7 @@ The CRO financial index is metadata, not actual financial figures. Candidate acc
 ## Research workflow
 
 See [Managed company search](docs/MANAGED-SEARCH.md) for the eight optional sources, local services, usage limits and paired trials.
+See [Private research graph](docs/RESEARCH-GRAPH.md) for repeatable collection, duplicate review and role-guided search.
 
 1. Import the CRO company and filing snapshots; names are matched conservatively by normalised legal names, with CRO number as identity. No fuzzy merge. Modern NACE 10–33 and 46 are initial candidates, not definitive sector qualification.
 2. Use `entity`, `approve-local-source`, `claim` and `review` to register reviewed identities, employer links (`works_at`), mail domains (`mail_domain`), relationships and dated financial evidence (`qualification_evidence`). Evidence JSON comes from a local document, with a precise locator and source hash. See `kw-leads --help` and subcommand help.

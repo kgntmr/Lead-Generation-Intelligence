@@ -1,6 +1,7 @@
 """Find pending business contacts for one company from official pages or public search."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 
 from .contact_benchmark import read_json, write_private, sha
@@ -113,6 +114,9 @@ def main():
                         help='Run matching single-query batches and report standalone results')
     parser.add_argument('--mx', action='store_true', help='Check domain mail routing with Google DNS')
     parser.add_argument('--index', type=Path, help='Private SQLite index of completed reports')
+    parser.add_argument('--knowledge', type=Path, default=os.getenv('KLI_KNOWLEDGE_PATH') or None,
+                        help='Private research graph for collecting evidence and planning managed searches')
+    parser.add_argument('--no-knowledge', action='store_true', help='Ignore configured graph for this run')
     parser.add_argument('--research', action='store_true', help='Include separate, unverified hypotheses')
     parser.add_argument('--reacher-receipts', type=Path, help='Existing self-hosted results for published mail only')
     args = parser.parse_args()
@@ -136,6 +140,14 @@ def main():
         reviewed=current_aliases(Store(create_schema=False),args.company_id,args.company,args.domain)
     options = dict(enhanced=args.enhanced,reviewed=reviewed,index=ResearchIndex(args.index) if args.index else None, research=args.research,
                    method=args.method, function=args.function)
+    knowledge = None
+    if args.knowledge and not args.no_knowledge:
+        from .research_graph import ResearchGraph
+        if any(f and f.resolve()==args.knowledge.resolve()
+               for f in (args.output, args.index, args.pages, args.reacher_receipts)):
+            parser.error('Keep graph, cache, inputs and output separate')
+        validate(args.company, args.domain, pages)
+        knowledge = ResearchGraph(args.knowledge, args.company, args.domain)
     locator = None
     if args.provider:
         from .search_sources import Sources
@@ -143,7 +155,7 @@ def main():
         with Sources(index=options['index']) as sources:
             result=managed(args.company,domain,pages,providers=args.provider,
                            fetch=sources,budget=args.budget or 8,compare=args.compare_sources,
-                           resolver=sources.web if args.mx else None,**options)
+                           resolver=sources.web if args.mx else None,knowledge=knowledge,**options)
     elif args.mx or args.search:
         import httpx
         from contextlib import ExitStack
@@ -160,6 +172,9 @@ def main():
         result['receipt_sha256'] = sha(args.reacher_receipts)
     if args.pages:
         result['pages_sha256'] = sha(args.pages)
+    if knowledge is not None:
+        knowledge.collect(pages, [result])
+        result['research_company_id'] = knowledge.root
     write_private(args.output, result)
     print(f"{len(result['rows'])} pending contacts")
     if args.provider and result['search']['failure']:

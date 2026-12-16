@@ -25,6 +25,8 @@ kw-search-trial = "lead_engine.search_trial:main"
 kw-reacher = "lead_engine.local_reacher:main"
 kw-evidence-search = "lead_engine.evidence_search:main"
 kw-yacy-index = "lead_engine.yacy_index:main"
+kw-knowledge = "lead_engine.research_graph:main"
+kw-collect = "lead_engine.collect_research:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 [tool.pytest.ini_options]
