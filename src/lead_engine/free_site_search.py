@@ -83,6 +83,9 @@ def _event_lines(response):
 
 class KeylessSearch:
     """Anonymous, read-only MCP search. No credentials or paid tool calls."""
+    endpoint = ENDPOINT
+    tool = 'web_search'
+
     def __init__(self, *, client=None):
         self.client = client
         self.attempts = self.completed = 0
@@ -102,7 +105,7 @@ class KeylessSearch:
         if not notification:
             message['id']=self.next_id
             self.next_id+=1
-        with client.stream('POST',ENDPOINT,json=message,headers=headers) as response:
+        with client.stream('POST',self.endpoint,json=message,headers=headers,follow_redirects=False) as response:
             if response.status_code not in ({200,202,204} if notification else {200}):
                 raise SearchUnavailable('http_'+str(response.status_code))
             if notification:
@@ -139,6 +142,26 @@ class KeylessSearch:
             'search_queries':[query_for(label),label[:100]+' Ireland contact'],
         },lambda rows: candidate_links(rows,label))
 
+    def _records(self, result):
+        data = result.get('structuredContent')
+        if not isinstance(data, dict):
+            for item in result.get('content', []):
+                if item.get('type') != 'text':
+                    continue
+                try:
+                    obj = json.loads(item.get('text',''))
+                except (ValueError,TypeError):
+                    continue
+                if isinstance(obj,dict) and 'results' in obj:
+                    data = obj
+                    break
+        if not isinstance(data,dict):
+            raise ValueError('Search result contract')
+        return data.get('results')
+
+    def _rows(self, result):
+        return self._records(result)
+
     def _search(self,arguments,project):
         """One bounded lookup. Project the response in memory without caching it."""
         if self.failure or self.attempts>=MAX_QUERIES:return []
@@ -157,21 +180,15 @@ class KeylessSearch:
                     raise ValueError('Unsupported MCP protocol')
                 self.protocol=version;self.initialized=True
                 self.rpc(client,'notifications/initialized',{},notification=True)
-            result=self.rpc(client,'tools/call',{'name':'web_search','arguments':arguments})
-            if result.get('isError'):raise SearchUnavailable('tool_error')
-            data=result.get('structuredContent')
-            if not isinstance(data,dict):
-                data=None
-                for item in result.get('content',[]):
-                    if item.get('type')!='text':continue
-                    try:obj=json.loads(item.get('text',''))
-                    except (ValueError,TypeError):continue
-                    if isinstance(obj,dict) and isinstance(obj.get('results'),list):
-                        data=obj;break
-            if not isinstance(data,dict) or not isinstance(data.get('results'),list):
+            result=self.rpc(client,'tools/call',{'name':self.tool,'arguments':arguments})
+            if result.get('isError'):
+                error = str(result.get('content',''))[:1024].casefold()
+                raise SearchUnavailable('http_429' if 'rate limit' in error else 'tool_error')
+            rows = self._rows(result)
+            if not isinstance(rows,list):
                 raise ValueError('Search result contract')
             self.completed+=1
-            return project(data['results'][:MAX_RESULTS])
+            return project(rows[:MAX_RESULTS])
         except SearchUnavailable as exc:
             self.failure=str(exc);return []
         except (ValueError,TypeError,AttributeError,httpx.HTTPError):

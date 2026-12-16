@@ -27,6 +27,8 @@ The CRO financial index is metadata, not actual financial figures. Candidate acc
 
 ## Research workflow
 
+See [Managed company search](docs/MANAGED-SEARCH.md) for the eight optional sources, local services, usage limits and paired trials.
+
 1. Import the CRO company and filing snapshots; names are matched conservatively by normalised legal names, with CRO number as identity. No fuzzy merge. Modern NACE 10–33 and 46 are initial candidates, not definitive sector qualification.
 2. Use `entity`, `approve-local-source`, `claim` and `review` to register reviewed identities, employer links (`works_at`), mail domains (`mail_domain`), relationships and dated financial evidence (`qualification_evidence`). Evidence JSON comes from a local document, with a precise locator and source hash. See `kw-leads --help` and subcommand help.
 3. For an explicitly approved named contact, supply a local JSON manifest with `person_id`, `company_id`, `first`, `last`, `domain`, `documents` (list of `source_id`, `path`, optional `stage`) and optionally `observations` (reviewed pattern examples). `kw-leads contact-research local/manifest.json --approve-named-contact` runs bounded sequential tiers with parallel local document extraction. Published candidates require association review; pattern candidates are inferred only. Results never mean delivery is verified.

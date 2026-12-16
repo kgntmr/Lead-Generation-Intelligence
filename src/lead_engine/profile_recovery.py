@@ -597,7 +597,11 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
                 stages=dict(stats),withheld_without_headline=stats['withheld_without_headline'],**review)
 
 
-def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=False):
+def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=False,managed_method=None,control_method=None):
+    from .research_plan import METHODS
+    method = managed_method or control_method
+    if method and (method not in METHODS or (managed_method and control_method) or adapters):
+        raise ValueError('Select one five-search replay without adapter inputs')
     cohort=read_json(inputs)
     items=cohort['items']
     if (not 1<=len(items)<=100 or len({r['id'] for r in items})!=len(items) or
@@ -614,6 +618,7 @@ def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=Fal
     for item in items:
         ident=item['id']
         results=[]
+        batches={}
         for i in range(13):
             f=discovery/f'{ident}-{i}.json'
             if not f.exists():
@@ -625,16 +630,38 @@ def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=Fal
                     or any(not isinstance(row[key],str) or len(row[key])>20000
                            for key in ('url','title','excerpt')) for row in batch)):
                 raise ValueError('Invalid result batch')
+            batches[i]=batch
             ledger[f.name]=sha(f)
             results.extend(batch)
         status=routing.get(item['company_domain'],{}).get('status','UNKNOWN')
         if status not in {'UNKNOWN','DOMAIN_NOT_FOUND','NO_MAIL_SERVICE','MX_PRESENT'}:
             raise ValueError('Unrecognized DNS state')
-        predictions.append(recover(item,corpus.get(ident,[]),results,status,adapter_records=agreed.get(ident,()),enhanced=enhanced))
+        pages_for_company=corpus.get(ident,[])
+        if not method:
+            prediction=recover(item,pages_for_company,results,status,adapter_records=agreed.get(ident,()),enhanced=enhanced)
+        elif item['company_domain']=='linktr.ee':
+            prediction=dict(id=ident,rows=[],pages=len(pages_for_company),search={'failure':'shared_domain'})
+        else:
+            from .find_contacts import project,validate
+            from .search_manager import managed
+            company,domain=item['company_name'],item['company_domain']
+            routing=dict(status=status,mailbox='NOT_CHECKED')
+            if managed_method:
+                prediction=managed(company,domain,pages_for_company,providers=['parallel'],
+                    fetch=None,index=None,method=method,enhanced=enhanced,research=True,
+                    routing=routing,budget=5,frozen=batches)
+            else:
+                validate(company,domain,pages_for_company)
+                selected=[r for i in METHODS[method] for r in batches.get(i,())]
+                prediction=project(company,domain,pages_for_company,selected,routing,research=True,enhanced=enhanced)
+                prediction['search']=dict(failure=None if set(METHODS[method])<=batches.keys() else 'missing_batch')
+            prediction['id']=ident
+        predictions.append(prediction)
     write_private(out,dict(mode='public_search_replay',commit=revision,input_sha256=sha(inputs),
         reference_sha256=cohort['reference_sha256'],corpus_sha256=sha(pages),routing_sha256=sha(mx_file),
         results_sha256=ledger,adapter_sha256=adapter_hashes,predictions=predictions,
-        **({'review_version':'review-v2'} if enhanced else {})))
+        **({'review_version':'review-v2'} if enhanced else {}),
+        **({'method':method,'managed':bool(managed_method)} if method else {})))
     freeze(out,out.with_suffix('.freeze.json'))
 
 
@@ -643,6 +670,10 @@ def main():
     for key in ('inputs','pages','discovery','mx_file','out'):
         parser.add_argument(key,type=Path)
     parser.add_argument('--enhanced',action='store_true')
+    from .research_plan import METHODS
+    comparison=parser.add_mutually_exclusive_group()
+    comparison.add_argument('--managed-method',choices=METHODS,help='Replay the manager on the five frozen Parallel batches')
+    comparison.add_argument('--control-method',choices=METHODS,help='Replay the original finder with the same five batches')
     parser.add_argument('--adapters',type=Path)
     parser.add_argument('--revision',required=True)
     run(**vars(parser.parse_args()))

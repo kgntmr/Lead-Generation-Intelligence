@@ -43,6 +43,8 @@ def _links(records,domain=None):
             url=clean_url(r['url'])
         except (ValueError,TypeError,KeyError,AttributeError,PermissionError):
             continue
+        if urlsplit(url).path.lower() in ('/robots.txt','/ads.txt','/security.txt'):
+            continue
         if domain and (urlsplit(url).hostname.removeprefix('www.')!=domain or not RELEVANT.search(urlsplit(url).path)):
             continue
         if url not in seen:
@@ -74,11 +76,11 @@ def registrations(data,company,registration=None):
                    updated=(a.get('registration') or {}).get('lastUpdateDate'))
 
 
-def _lookup(client,source,calls,company,domain,registration):
+def _lookup(client,source,calls,company,domain,registration,*,collection=None):
     def get(url,params=None):
         return json.loads(_read(client,calls,url,params))
     if source=='commoncrawl':
-        index=get(CC+'collinfo.json')[0]['id']
+        index=collection or get(CC+'collinfo.json')[0]['id']
         if not re.fullmatch(r'CC-MAIN-\d{4}-\d{2}',index):
             raise ValueError('Unknown crawl index')
         data=_read(client,calls,CC+index+'-index',dict(url=domain+'/*',output='json',

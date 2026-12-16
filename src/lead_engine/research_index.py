@@ -52,9 +52,13 @@ class ResearchIndex:
 
     def put(self, key, report):
         now = int(self.clock())
-        if report['search'] and (report['search']['failure'] or report['search']['completed'] != 5):
+        search = report['search']
+        if search and (search['failure'] or (search.get('provider')!='managed' and search['completed']!=5)):
             return
-        if any('profile_evidence' in r for r in report['rows']):
+        rows = list(report['rows'])
+        for result in report.get('comparison',{}).values():
+            rows.extend(result['rows'])
+        if any('profile_evidence' in r for r in rows):
             raise ValueError('Raw excerpts cannot enter the index')
         with self.db() as c:
             c.execute('INSERT OR REPLACE INTO research VALUES (?,?,?,?)',

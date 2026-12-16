@@ -95,6 +95,7 @@ def find(company, domain, pages, *, locator=None, resolver=None, index=None, res
 
 
 def main():
+    from .search_manager import LIMITS, managed
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('company')
     parser.add_argument('domain')
@@ -105,13 +106,26 @@ def main():
     parser.add_argument('--enhanced',action='store_true',help='Include employer cards and employment conflict review')
     parser.add_argument('--company-id',help='Read current reviewed aliases for this exact employer from the local database')
     parser.add_argument('--search', action='store_true', help='Send company-only queries to keyless Parallel MCP')
+    parser.add_argument('--provider', choices=tuple(LIMITS),action='append',
+                        help='Opt into one managed source. Repeat to combine sources.')
+    parser.add_argument('--budget',type=int,choices=range(1,14),help='Managed lookup limit (default 8)')
+    parser.add_argument('--compare-sources',action='store_true',
+                        help='Run matching single-query batches and report standalone results')
     parser.add_argument('--mx', action='store_true', help='Check domain mail routing with Google DNS')
     parser.add_argument('--index', type=Path, help='Private SQLite index of completed reports')
     parser.add_argument('--research', action='store_true', help='Include separate, unverified hypotheses')
     parser.add_argument('--reacher-receipts', type=Path, help='Existing self-hosted results for published mail only')
     args = parser.parse_args()
-    if not args.pages and not args.search:
-        parser.error('Supply --pages or --search')
+    if not args.pages and not args.search and not args.provider:
+        parser.error('Supply --pages, --search or --provider')
+    if args.provider and args.search:
+        parser.error('Use --provider parallel for managed search, --search for the original control')
+    if (args.compare_sources or args.budget) and not args.provider:
+        parser.error('Managed search options require --provider')
+    if args.provider and not args.index:
+        args.index=Path.home()/'.local/state/kli/search.sqlite'
+    if args.index and args.index.resolve()==args.output.resolve():
+        parser.error('Keep search state and output separate')
     if args.output.exists():
         parser.error('Refusing to overwrite an earlier run')
     pages = read_json(args.pages) if args.pages else []
@@ -123,7 +137,14 @@ def main():
     options = dict(enhanced=args.enhanced,reviewed=reviewed,index=ResearchIndex(args.index) if args.index else None, research=args.research,
                    method=args.method, function=args.function)
     locator = None
-    if args.mx or args.search:
+    if args.provider:
+        from .search_sources import Sources
+        domain=validate(args.company,args.domain,pages)
+        with Sources(index=options['index']) as sources:
+            result=managed(args.company,domain,pages,providers=args.provider,
+                           fetch=sources,budget=args.budget or 8,compare=args.compare_sources,
+                           resolver=sources.web if args.mx else None,**options)
+    elif args.mx or args.search:
         import httpx
         from contextlib import ExitStack
         with ExitStack() as stack:
@@ -141,6 +162,8 @@ def main():
         result['pages_sha256'] = sha(args.pages)
     write_private(args.output, result)
     print(f"{len(result['rows'])} pending contacts")
+    if args.provider and result['search']['failure']:
+        raise SystemExit('Managed search incomplete. Inspect methodology.runs in the saved report.')
     if locator and locator.failure:
         raise SystemExit(f'Search incomplete ({locator.failure}). Partial results saved.')
 

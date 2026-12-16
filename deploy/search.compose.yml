@@ -1,0 +1,57 @@
+name: kli-search
+services:
+  searxng:
+    image: searxng/searxng@sha256:3ef88db494711025b27edfc1139f172ac0963b9672d4bd207420d929594146a8
+    ports:
+      - "127.0.0.1:18088:8080"
+    environment:
+      SEARXNG_SECRET: "${KLI_SEARCH_SECRET:?set a private random secret}"
+      FORCE_OWNERSHIP: "false"
+      GRANIAN_WORKERS: "1"
+    volumes:
+      - ./searxng.yml:/etc/searxng/settings.yml:ro
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: "none"
+
+  yacy:
+    image: yacy/yacy_search_server@sha256:1c0c0fa6e169e87e619df914677d22f8d941a349ea3a1a238050f741b5cf1110
+    environment:
+      YACY_JAVASTART_XMX: Xmx512m
+      KLI_YACY_SECRET: "${KLI_YACY_SECRET:?set a separate private YaCy password}"
+    working_dir: /opt/yacy_search_server
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        mkdir -p DATA/SETTINGS
+        if [ ! -e DATA/SETTINGS/yacy.conf ]; then
+          printf '%s\n' 'network.unit.definition=defaults/yacy.network.webportal.unit' \
+            'port=8090' 'adminRealm=YaCy' 'server.https=false' 'adminAccountForLocalhost=false' \
+            'adminAccountBase64MD5=MD5:'"$$(printf 'admin:YaCy:%s' "$$KLI_YACY_SECRET" | md5sum | cut -d' ' -f1)" \
+            > DATA/SETTINGS/yacy.conf
+        fi
+        unset KLI_YACY_SECRET
+        exec /bin/sh ./startYACY.sh -f
+    volumes:
+      - yacy-data:/opt/yacy_search_server/DATA
+    networks: [local-index]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: "none"
+  yacy-loopback:
+    image: alpine/socat@sha256:3e4ba3a02f29305a2bcf78851a2046a340663ccba6891e0be3a2fd2791d73824
+    depends_on: [yacy]
+    command: ["TCP-LISTEN:8090,fork,reuseaddr", "TCP:yacy:8090"]
+    ports:
+      - "127.0.0.1:18090:8090"
+    networks: [local-index, relay]
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+networks:
+  relay: {}
+  local-index:
+    internal: true
+volumes:
+  yacy-data:

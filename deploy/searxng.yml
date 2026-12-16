@@ -1,0 +1,14 @@
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo
+      - qwant
+      - wikipedia
+search:
+  formats: [html, json]
+server:
+  limiter: false
+  image_proxy: false
+outgoing:
+  request_timeout: 6
+  max_request_timeout: 10
