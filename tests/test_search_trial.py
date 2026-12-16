@@ -199,3 +199,16 @@ def test_exploratory_balanced_plan_reuses_existing_batches():
         result=compare(COMPANY,DOMAIN,lambda method,job:([],None),ROUTING,offset=offset)
         assert len(result['ledger'])==7
         assert set(result['methods'])==set(METHODS)
+
+
+def test_sweep_is_a_projection_only_and_includes_exact_controls():
+    from lead_engine.search_trial import strategies, summarize
+    def fetch(method, job):
+        return ([profile()] if job['batch']==5 else []),None
+    original=compare(COMPANY,DOMAIN,fetch,ROUTING)
+    trial=compare(COMPANY,DOMAIN,fetch,ROUTING,sweep=True)
+    assert len(trial['ledger'])==7
+    assert len(trial['methods'])==len(set(strategies(True).values()))==21
+    assert len(summarize([trial],sweep=True))==21
+    for name in METHODS:
+        assert trial['methods'][name]==original['methods'][name]

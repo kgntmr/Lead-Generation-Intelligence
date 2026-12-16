@@ -11,7 +11,7 @@ kw-find-contacts "Example Foods Ltd" example.org local/run-01.json --search --mx
 
 Replace the example with the known employer and its official domain. The search flag sends up to five company-only queries to the anonymous Parallel MCP endpoint. An error stops further requests. A partial result is saved and the command exits unsuccessfully. There is no paid fallback. The optional MX flag sends the domain to Google DNS. Mail routing does not establish mailbox existence.
 
-The private report has up to three pending contacts, ranked with finance roles first. Name-only search headings are held back when a profile is the sole channel. Each contact must have an individual profile reference, published work address or labelled direct office number. A search result can be stale or refer to a namesake. Confirm the current employer, title, region and channel before downstream use. The default report excludes inferred email addresses and raw search snippets. Check the search completion counts even when there are no contacts.
+The private report has up to three pending contacts, ranked with finance roles first. Name-only search headings require corroboration when a profile is the sole channel. Each contact must have an individual profile reference, published work address or labelled direct office number. A search result can be stale or refer to a namesake. Confirm the current employer, title, region and channel before downstream use. The default report excludes inferred email addresses and raw search snippets. Check the search completion counts even when there are no contacts.
 
 For offline operation, use the same command with only `--pages local/employer.json`. This file is an array of up to eight approved public employer snapshots. Each requires an HTTPS URL on the employer's domain and either HTML or a text excerpt. Use the same format to supplement live search.
 
@@ -44,7 +44,7 @@ For the previously reviewed contact API and spreadsheet filters see [Offline con
 
 ## Expanded evidence and reusable searches
 
-Run a bounded search with the installed web extra. Keep the index private to one operator and one research purpose. The five live queries cover employer staff pages, finance and other leadership roles, trade directories, news, PDF results and corporate email conventions. PDF search uses text returned by the search service. The approved document worker handles full PDF extraction.
+Run a bounded search with the installed web extra. Keep the index private to one operator and one research purpose. The five default live queries cover employer staff pages, finance and other leadership roles, trade directories, news, PDF results and corporate email conventions. PDF search uses text returned by the search service. The approved document worker handles full PDF extraction.
 
 ```sh
 kw-find-contacts "Example Foods Ltd" example.org local/run-02.json \
@@ -73,3 +73,57 @@ The Reacher evaluation used upstream [backend Cargo metadata](https://github.com
 ### Regression process
 
 CI runs synthetic source, ranking, verification, cache and frozen-output checks with the normal unit suite. The private evaluation happens outside the repository. Supply a separate evaluator with the frozen predictions, the source manifest, the private row mapping, the unchanged reference, the full revision and the preceding aggregate report. Validate all hashes before scoring. Report exact person and profile, person and address, and the same person's complete record. Attribute each source category by candidate and report observed and inferred email agreement separately. Keep the previous denominator and note any difference in search evidence. No private reference files, scores tied to a person, or provider credentials belong in CI.
+
+## Comparing five-search methods
+
+Use the original search plan as the control. Select a different method explicitly. The function flag prioritizes a department and changes search terms. It does not exclude other decision-makers.
+
+```sh
+kw-find-contacts "Example Foods Ltd" example.org local/targeted.json \
+  --search --mx --research --method targeted --function finance
+```
+
+| Method | Batches in ranking order | Purpose |
+|---|---|---|
+| baseline (default) | 2, 0, 1, 8, 9 | Staff, role, executive, trade/news/documents, mixed mail |
+| targeted | 2, 0, 1, 5, 4 | Staff, role, executive, targeted profiles, formats |
+| focused | 2, 0, 5, 4, 9 | Staff, role, targeted profiles, formats, mixed mail |
+| balanced | 2, 1, 5, 4, 9 | Staff, executive, targeted profiles, formats, mixed mail |
+
+Each batch is one search call with three query strings and up to ten results. Finance is the default function. Operations, IT and executive variants are available as `operations`, `it` and `executive`. The current position must identify the employer. Declared trading names may establish an alias. Similar names alone cannot. A profile without a headline now needs independent support plus a start date or employer support unless an employer channel is present. Eligibility runs before the three-person cutoff. The report retains the plan, parser version, stage counts and source references. Performance counts indicate coverage, not accuracy.
+
+### Paired trial
+
+Start from the two-field company file described above. Keep the output in a private directory. Use a clean checkout and installed web extra. This opt-in trial includes hypotheses even though ordinary CLI searches hide them.
+
+```sh
+d=local/paired-01
+kw-research-plan local/companies.json "$d" --expanded
+kw-search-trial "$d/inputs.json" "$d/live.json" --live --revision "$(git rev-parse HEAD)" --sweep
+```
+
+The trial rotates collection order across companies. It shares identical searches across methods, so all four plans together cost at most seven unique free search calls plus one domain-only MX lookup per company. Each method still sees five batches, in its original order. A failure invalidates the entire paired comparison for that company. The live command stops further searches and retains all remaining misses. A partial run exits unsuccessfully after writing the report. Never infer a winner from a partial trial.
+
+The optional sweep projects every five-element subset of the fixed order 2, 0, 1, 5, 4, 8, 9. There are 21 subsets and no extra network calls. It does not try all permutations. Treat a winner selected after inspecting these results as exploratory. Reserve a new company cohort to evaluate it.
+
+For offline comparisons use an existing finance corpus with the same numbered batches, opaque IDs and routing snapshot. The following command does not contact a provider.
+
+```sh
+kw-search-trial "$d/inputs.json" "$d/replay.json" \
+  --discovery "$d/discovery" --mx "$d/mx.json" --revision "$(git rev-parse HEAD)" --sweep
+```
+
+The private ledger records the planned objectives and query strings, response digests, counts, elapsed milliseconds, failures and ordered batch IDs. The live tool discards raw result text. Repeating live searches can therefore give different results. Exact parser replay requires the separately collected, approved snapshots. Preserve the plan version alongside those snapshots and verify query provenance before interpreting a historical batch as equivalent. The SHA-256 receipt detects changes relative to a trusted copy. It does not authenticate the producer.
+
+### Decision rule
+
+1. Freeze predictions before accessing reference answers on the separate evaluator. Use the same evidence, parser, ranking, time window and per-company budget across methods.
+2. Count the exact person and profile, person and email, and complete matching record at ranks one and three. Use one address per person before trying alternatives, with three total. Compare wins and losses by company. Preserve all misses. Report employer observations, third-party suggestions, patterns and mailbox status separately.
+3. Independently collect employer pages for new companies. Withhold these snapshots from search. Review distinct person and role pairs without method labels, then rejoin the outcomes. Record ambiguous roles, other titles and missing evidence separately. A published role alone does not validate the associated profile or mailbox.
+4. Keep the control until a challenger improves supported coverage on new companies without sacrificing first-choice quality, cost or review safeguards. Count repeated use of the same benchmark as development evidence. No method is promoted automatically.
+
+### Staging diagnostics
+
+Set `KW_CONTACT_SHADOW=1` on an isolated test worker to compare first-party extraction with the existing observations. This optional comparison uses up to eight already authorized HTML documents per job, with no additional fetches or inferred addresses. It skips partial permissions, targeted individuals, restricted departments, seniority filters and protected email pages. The receipt exposes only page and person counts under `collection_diagnostics.contact_shadow`. Overlap is by normalized name within the eligible roles and one job. Counts across jobs may include the same individual. The three-person shortlist and existing worker observation limits differ. The comparison never creates a claim or changes review status. Unset the flag to disable it.
+
+A controlled check of Reacher backend v0.11.11 used the pinned Docker image digest `sha256:658de20fac2bc49360eb81c2ed365c5bdc9eb3285ff05f366328aeab990eba64`. The backend binary ran with a loopback DNS and mail simulator and no external network. The three synthetic cases produced safe, invalid and risky catch-all results. The corresponding parser tests use reserved test domains. No production mailbox result can be inferred from this check.

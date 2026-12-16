@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from datetime import datetime, timezone
+from itertools import combinations
 from pathlib import Path
 import re
 import time
@@ -14,7 +15,16 @@ from .research_index import SCHEMA, fingerprint
 from .research_plan import METHODS, PLAN_VERSION, search_plan
 
 
-def compare(company, domain, fetch, routing, *, function='finance', offset=0):
+def strategies(sweep=False):
+    if not sweep:
+        return METHODS
+    # Keep one canonical order per subset. Four named methods use that order too.
+    order = (2, 0, 1, 5, 4, 8, 9)
+    names = {v:k for k,v in METHODS.items()}
+    return {names.get(c, '-'.join(map(str,c))):c for c in combinations(order,5)}
+
+
+def compare(company, domain, fetch, routing, *, function='finance', offset=0, sweep=False):
     """Fetch each distinct query once. Rotate collection order, never ranking order."""
     domain = validate(company, domain, [])
     plans = {name: search_plan(company, domain, name, function) for name in METHODS}
@@ -37,14 +47,14 @@ def compare(company, domain, fetch, routing, *, function='finance', offset=0):
                 return dict(domain=domain, ledger=ledger, methods={}, failure=failure)
             batches[batch] = rows
     methods = {}
-    for method, plan in plans.items():
-        results = [r for job in plan for r in batches[job['batch']]]
+    for method, selected in strategies(sweep).items():
+        results = [r for batch in selected for r in batches[batch]]
         methods[method] = project(company, domain, [], results, routing,
                                   research=True, function=function)
     return dict(domain=domain, ledger=ledger, methods=methods, failure=None)
 
 
-def live(company, domain, offset, *, function='finance'):
+def live(company, domain, offset, *, function='finance', sweep=False):
     import httpx
     domain = validate(company, domain, [])
     with httpx.Client(timeout=20, follow_redirects=False) as client:
@@ -55,10 +65,10 @@ def live(company, domain, offset, *, function='finance'):
             rows = locator._search({k:v for k,v in job.items() if k != 'batch'}, _excerpts)
             return rows, locator.failure
 
-        return compare(company, domain, fetch, lookup(client,domain), function=function, offset=offset)
+        return compare(company, domain, fetch, lookup(client,domain), function=function, offset=offset, sweep=sweep)
 
 
-def replay(item, discovery, mx, *, function='finance'):
+def replay(item, discovery, mx, *, function='finance', sweep=False):
     # Historical slots contain finance queries. Never relabel them as another function.
     if function != 'finance':
         raise ValueError('The numbered historical corpus is finance only')
@@ -84,12 +94,12 @@ def replay(item, discovery, mx, *, function='finance'):
     status = mx.get(domain,{}).get('status','UNKNOWN')
     if status not in {'UNKNOWN','DOMAIN_NOT_FOUND','NO_MAIL_SERVICE','MX_PRESENT'}:
         raise ValueError('Invalid routing')
-    return compare(item['company_name'],domain,fetch,dict(status=status,mailbox='NOT_CHECKED'))
+    return compare(item['company_name'],domain,fetch,dict(status=status,mailbox='NOT_CHECKED'),sweep=sweep)
 
 
-def summarize(results):
+def summarize(results, *, sweep=False):
     totals = {}
-    for method in METHODS:
+    for method in strategies(sweep):
         counts = Counter(companies=len(results), completed=0, returned=0, profiles=0,
                          published=0, direct_lines=0, suggested=0, multiple_publishers=0)
         for entry in results:
@@ -106,7 +116,7 @@ def summarize(results):
     return totals
 
 
-def run(inputs, output, revision, *, discovery=None, mx=None, function='finance'):
+def run(inputs, output, revision, *, discovery=None, mx=None, function='finance', sweep=False):
     if output.suffix!='.json' or not re.fullmatch('[0-9a-f]{40}',revision) or output.exists() or output.with_suffix('.freeze.json').exists():
         raise ValueError('Supply full revision and unused output path')
     input_hash=sha(inputs)
@@ -135,18 +145,18 @@ def run(inputs, output, revision, *, discovery=None, mx=None, function='finance'
     for i, item in enumerate(items):
         domain=item['company_domain']
         if discovery is not None:
-            entry=replay(item,discovery,routing,function=function)
+            entry=replay(item,discovery,routing,function=function,sweep=sweep)
         elif stopped or domain=='linktr.ee':
             entry=dict(domain=domain,ledger=[],methods={},failure='stopped' if stopped else 'shared_domain')
         else:
-            entry=live(item['company_name'],domain,i,function=function)
+            entry=live(item['company_name'],domain,i,function=function,sweep=sweep)
             stopped=bool(entry['failure'])
         results.append(dict(id=item['id'],**entry))
     if input_hash!=sha(inputs) or (mx and routing_hash!=sha(mx)):
         raise ValueError('Trial inputs changed during collection')
     report=dict(commit=revision, input_sha256=input_hash, reference_sha256=cohort['reference_sha256'],
                 mode='replay' if discovery else 'live', plan=PLAN_VERSION, parser=SCHEMA, function=function,
-                started_at=started, methods=METHODS, results=results, coverage=summarize(results),
+                started_at=started, methods=strategies(sweep), results=results, coverage=summarize(results,sweep=sweep),
                 routing_sha256=routing_hash)
     write_private(output,report)
     freeze(output,output.with_suffix('.freeze.json'))
@@ -163,8 +173,9 @@ def main():
     source.add_argument('--discovery',type=Path)
     parser.add_argument('--mx',type=Path,help='Frozen domain routing for replay only')
     parser.add_argument('--function',choices=['finance','operations','executive','it'],default='finance')
+    parser.add_argument('--sweep',action='store_true',help='Project all 21 five-batch combinations without extra calls')
     args=parser.parse_args()
-    result=run(args.inputs,args.output,args.revision,discovery=args.discovery,mx=args.mx,function=args.function)
+    result=run(args.inputs,args.output,args.revision,discovery=args.discovery,mx=args.mx,function=args.function,sweep=args.sweep)
     print(result['coverage'])
     if any(entry['failure'] for entry in result['results']):
         raise SystemExit('Incomplete trial. All misses retained.')
