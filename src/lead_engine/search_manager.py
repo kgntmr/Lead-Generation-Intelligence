@@ -188,7 +188,8 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
     if knowledge is not None:
         key = fingerprint([key,'research-graph-1',hint])
     if identity is not None:
-        key = fingerprint([key,*identity.key(),observations])
+        from .employer_identity import reviewed_key
+        key = fingerprint([key,*identity.key(),observations,reviewed_key(reviewed)])
     cached = None if replay else index.get(key)
     if cached is not None:
         cached['index_hit'] = True

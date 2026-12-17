@@ -20,10 +20,11 @@ import re
 
 from .profile_recovery import BAD_CONTEXT, ROLES, clean_name, company_key
 from .research_evidence import person_key
+from .employer_identity import RELATED, TARGET, EmployerIdentity
 from .title_match import FALLBACKS, TIERS, Matcher, default_titles
 from .titles import linkedin_reference, normalized
 
-VERSION = 'identity-v2.3'
+VERSION = 'identity-v2.4'
 CONFIDENCE = ('high', 'medium', 'low')
 LABEL = {'high': 'confirmed', 'medium': 'probable', 'low': 'review'}
 CAPS = {'main': 3, 'executive_fallback': 3, 'operations_fallback': 3, 'review': 5}
@@ -54,32 +55,12 @@ class Options:
 
 
 def aliases_for(company, reviewed=()):
-    """Full employer prefixes accepted for this company, as in the original parser."""
-    aliases = {company_key(x) for x in (company, *reviewed)}
-    if ' - ' in company:
-        aliases.update(company_key(p) for p in company.split(' - ') if len(p.split()) >= 2 and len(p.strip()) >= 6)
-    for legal in re.split(r'\s+(?:t/a|trading as|dba)\s+', company, flags=re.I):
-        if len(legal.strip()) >= 4:
-            aliases.add(company_key(legal))
-    aliases.update(re.sub(r' (?:private |public )?(?:limited company|llc|incorporated|inc|llp)$','',v)
-                   for v in tuple(aliases))
-    return {a.replace(' ', '') for a in aliases if a}
+    """Employer identity for this company: names, variants and reviewed relationships."""
+    return EmployerIdentity(company, reviewed)
 
 
-def employer_match(text, aliases):
-    text = text.strip(' ,;:')
-    if not text:
-        return 'none'
-    def key(value):
-        label = company_key(re.sub(r'\s+\(irl\)$', '', value, flags=re.I))
-        return re.sub(r' (?:private |public )?(?:limited company|llc|incorporated|inc|llp)$','',label).replace(' ', '')
-    actual = key(text)
-    if not text.endswith(('...', '…')) and actual and (actual in aliases or actual+'irl' in aliases):
-        return 'exact'
-    actual = key(text.rstrip('.…'))
-    if text.endswith(('...', '…')) and len(actual) >= 5 and any(a.startswith(actual) for a in aliases):
-        return 'truncated'
-    return 'other'
+def employer_match(text, identity):
+    return identity.match(text)
 
 
 def _role_phrase(text, matcher):
@@ -184,7 +165,7 @@ def claims(row, company, matcher, *, reviewed=()):
             add('directory_record', rest[0], rest[1], evidence=clean_title)
         elif matcher.is_title(rest[0]):
             add('headline', '', rest[0], evidence=clean_title)
-        elif employer_match(rest[0], aliases) in {'exact', 'truncated'}:
+        elif employer_match(rest[0], aliases) in TARGET:
             add('headline', rest[0], '', evidence=clean_title)
 
     # 3. Experience field: the profile's listed employer, without a role.
@@ -236,8 +217,15 @@ def claims(row, company, matcher, *, reviewed=()):
     return unique, prefix_recognised
 
 
+HONORIFIC = re.compile(r'^(?:dr|mr|mrs|ms|miss|prof|professor|sir)\.?\s+', re.I)
+EXTRA_CREDENTIALS = re.compile(r'(?:[,\s]+(?:CTA|AITI|ATT|CA|CIMA|FCCA|ACCA|ACA|FCA|CPA|MBA|MSc|BSc|BA|BComm|PhD|CFA|ACMA|CGMA|FCMA|AMCT|ACT|CIPS|MCIPS|FCIPS|CEng|MIEI|FIEI|PMP|LLB|BL|DipIFR))+\s*$')
+
+
 def _name(row, matcher):
-    name = clean_name(row.get('title') or '')
+    title = HONORIFIC.sub('', (row.get('title') or '').strip())
+    head = re.split(r'(\s+[-–—|·]\s+)', title, maxsplit=1)
+    head[0] = EXTRA_CREDENTIALS.sub('', head[0])
+    name = clean_name(''.join(head))
     if name and matcher.is_title(name):
         return None
     return name
@@ -271,10 +259,20 @@ def reconcile(url, rows, company, matcher, *, reviewed=()):
         return decide('rejected', 'name_conflict')
     name = min(names,key=lambda n:(-len(n.split()),-len(n),n))
     record['name'] = name
-    target = [c for c in all_claims if c['employer_match'] in {'exact', 'truncated'}]
+    target = [c for c in all_claims if c['employer_match'] in TARGET]
     others = [c for c in all_claims if c['employer_match'] == 'other' and c['role']]
+    # Parents, subsidiaries and group variants are related companies, never
+    # contradictions and never the employer without separate evidence.
+    corporate = [c for c in all_claims if c['employer_match'] in (*RELATED, 'family') and c['role']]
     if not target:
-        return decide('rejected' if others else 'withheld', 'other_employer' if others else 'employer_not_found')
+        related = [dict(c, pairing='reviewed_'+c['employer_match']+'_company') for c in corporate
+                   if c['employer_match'] in RELATED and c['status'] in {'stated', 'current'}]
+        if related:
+            target = related
+        elif corporate:
+            return decide('withheld', 'related_company_unreviewed')
+        else:
+            return decide('rejected' if others else 'withheld', 'other_employer' if others else 'employer_not_found')
     context = [m[0].lower() for r in rows if (m := BAD_CONTEXT.search(r.get('title') or ''))]
     if context:
         historical = {'retired', 'former', 'previously'} & set(context)
@@ -302,7 +300,7 @@ def reconcile(url, rows, company, matcher, *, reviewed=()):
     roles = [c for c in current if c['role'] and not c['modifier']]
     if modified and not roles:
         return decide('rejected', 'modifier_veto')
-    employer_only = [c for c in current if not c['role']]
+    employer_only = [c for c in current if not c['role'] and not c.get('pairing')]
     unattached = [c for c in all_claims if c['employer_match'] == 'none' and c['role'] and c['status'] in {'stated', 'current'}]
     if not roles:
         if employer_only and unattached:
@@ -322,6 +320,22 @@ def reconcile(url, rows, company, matcher, *, reviewed=()):
         return (tier, m['score'], c['format'] == 'position')
     best_match, best = max(matched, key=strength)
     concepts = {m.get('concept') or 'custom:'+normalized(c['role']) for m, c in matches}
+    changed = False
+    if len(concepts) > 1:
+        # Promotions and role changes: one dated current role supersedes undated
+        # titles. Never choose a stale requested title over the latest role.
+        dated = [(m, c) for m, c in matches if c['start'] or c['status'] == 'current']
+        undated = [(m, c) for m, c in matches if not (c['start'] or c['status'] == 'current')]
+        recency = lambda pair: (pair[1]['status'] == 'current', pair[1]['start'])
+        if dated and undated:
+            top = max(dated, key=recency)
+            if sum(recency(p) == recency(top) for p in dated) == 1:
+                if not top[0]['match']:
+                    return decide('withheld', 'title_not_requested', title=top[1]['role'],
+                                  title_reasons=top[0]['reasons']+['latest_role'])
+                best_match, best = top
+                concepts = {best_match.get('concept') or 'custom:'+normalized(best['role'])}
+                changed = True
     explicit = [c for c in roles if c['employer_match'] == 'exact' and not c.get('pairing')]
     formats = {c['format'] for c in explicit}
     explanation = []
@@ -335,6 +349,12 @@ def reconcile(url, rows, company, matcher, *, reviewed=()):
         explanation.append(best['pairing'])
     if len(concepts) > 1:
         explanation.append('title_disagreement')
+    if changed:
+        explanation.append('latest_dated_role')
+    if any(c['employer_match'] == 'abbreviation' for c in roles):
+        explanation.append('abbreviated_employer')
+    explanation.extend(sorted({'related_company_claim:'+c['employer_match'] for c in corporate
+                               if c['employer_match'] not in {x['employer_match'] for x in target}}))
     if any(c['status'] == 'current' for c in roles):
         explanation.append('marked_current')
     start = next((c['start'] for c in roles if c['start']), '')
@@ -344,6 +364,8 @@ def reconcile(url, rows, company, matcher, *, reviewed=()):
         confidence = 'high'
         explanation.append('independent_fields_agree')
     else:
+        confidence = 'medium'
+    if changed and confidence == 'high':
         confidence = 'medium'
     return decide('accepted', 'matched', name=name, title=best['role'], title_match=best_match,
                   start=start, evidence=best['evidence'], format=best['format'],
@@ -387,7 +409,7 @@ def profiles(results, company, options, stats, *, reviewed=()):
                                title_match=r['title_match'], identity=identity, ambiguous=not same,
                                employer_evidence=[dict(format=c['format'], employer=c['employer'],
                                                        match=c['employer_match'], evidence=c['evidence'])
-                                                  for c in r['claims'] if c['employer_match'] in {'exact', 'truncated'}][:4]))
+                                                  for c in r['claims'] if c['employer_match'] in (*TARGET, *RELATED)][:4]))
     funnel = Counter(profile_urls=len(records))
     for r in records:
         named = r['reason'] not in {'invalid_name', 'name_conflict'}

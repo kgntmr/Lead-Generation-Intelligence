@@ -50,13 +50,28 @@ def title_plan(plan, company, domain, options, reviewed):
 def choose(remaining, report, *, prior_card=False):
     """Choose one unused job and log which evidence was missing."""
     strong = [r for r in report['rows'] if r['title_match'] in ('exact', 'equivalent')]
-    if not strong:
+    review = [r for r in (report.get('sections') or {}).get('review', ())
+              if r.get('title_match') in ('exact', 'equivalent')]
+    def explained(row, *marks):
+        text = row.get('identity_explanation') or ''
+        text = text if isinstance(text, str) else ' '.join(text)
+        return any(m in text for m in marks)
+    employer_gap = ('reviewed_parent_company', 'reviewed_subsidiary_company', 'abbreviated_employer',
+                    'truncated_employer', 'related_company_claim')
+    if not strong and any(explained(r, *employer_gap) for r in review):
+        # Requested title found, employer unconfirmed: reviewed aliases first (batch 1).
+        order, reason = (1,5,0,2,8), 'missing_employer_confirmation'
+    elif not strong:
         if prior_card:
             order, reason = (5,0,1,2,8), 'prior_employer_card'
         else:
             order, reason = (0,5,1,2,8), 'missing_requested_title'
     elif not any(r['contact_linkedin_profile_url'] for r in strong):
         order, reason = (5,0,1,8,2), 'missing_profile'
+    elif (not any(r['identity_confidence']=='high' for r in strong)
+          and any(explained(r, 'latest_dated_role', 'title_disagreement') for r in strong)):
+        # Role change or stale title: recent appointment announcements (batch 8).
+        order, reason = (8,2,0,1,5), 'missing_current_employment'
     elif not any(r['identity_confidence']=='high' and r['contact_linkedin_profile_url'] for r in strong):
         order, reason = (2,8,0,1,5), 'missing_corroboration'
     else:

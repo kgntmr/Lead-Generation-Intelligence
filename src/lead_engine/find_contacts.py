@@ -82,7 +82,8 @@ def find(company, domain, pages, *, locator=None, resolver=None, index=None, res
     if enhanced or reviewed:
         key = fingerprint([key,'review-v2',reviewed])
     if identity is not None:
-        key = fingerprint([key,*identity.key(),observations])
+        from .employer_identity import reviewed_key
+        key = fingerprint([key,*identity.key(),observations,reviewed_key(reviewed)])
     if index is not None:
         cached = index.get(key)
         if cached is not None:
@@ -157,7 +158,11 @@ def main():
     if args.company_id:
         from .research_review import current_aliases
         from .store import Store
-        reviewed=current_aliases(Store(create_schema=False),args.company_id,args.company,args.domain)
+        if identity is not None:
+            from .employer_identity import from_store
+            reviewed=from_store(Store(create_schema=False),args.company_id,args.company,args.domain)
+        else:
+            reviewed=current_aliases(Store(create_schema=False),args.company_id,args.company,args.domain)
     options = dict(enhanced=args.enhanced,reviewed=reviewed,index=ResearchIndex(args.index) if args.index else None, research=args.research,
                    method=args.method, function=args.function, identity=identity)
     knowledge = None

@@ -11,7 +11,9 @@ def compatible(a, b):
     x,y = person_key(a), person_key(b)
     if not all((*x,*y)):
         return normalized(a)==normalized(b)
-    if x[0]!=y[0]:
+    if ''.join(x)==''.join(y):
+        return True  # Hyphenated or spaced compound names.
+    if x[0]!=y[0] and not (min(len(x[0]),len(y[0]))==1 and x[0][0]==y[0][0]):
         return False
     if ''.join(x[1:])==''.join(y[1:]):
         return True
@@ -25,6 +27,16 @@ def compatible(a, b):
 
 def resolve_records(profiles, staff, review):
     """Reconcile only one-to-one profile/name/role matches, before channel binding."""
+    # An employer record naming a spelling variant joins exactly one profile of
+    # the same role; with two candidates it stays separate.
+    for entry in staff:
+        if entry.get('url'):
+            continue
+        hits=[p for p in profiles if not p.get('ambiguous') and p['concept']==entry['concept']
+              and person_key(p['name'])!=person_key(entry['name']) and compatible(p['name'],entry['name'])
+              and person_key(p['name'])[-1]==person_key(entry['name'])[-1]]
+        if len(hits)==1 and not any(person_key(p['name'])==person_key(entry['name']) for p in profiles):
+            entry['name']=hits[0]['name']
     owners=defaultdict(list)
     for p in profiles+staff:
         if p['url']:
@@ -135,6 +147,54 @@ def current_pages(pages):
         yield page
 
 
+LD_JSON=re.compile(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>',re.I|re.S)
+
+
+def structured_people(html,url,company,reviewed,options):
+    """schema.org Person in JSON-LD: name and jobTitle, worksFor must not name another employer."""
+    import json
+    from .employer_identity import TARGET, EmployerIdentity
+    from .profile_recovery import clean_name
+    from .titles import linkedin_reference
+    identity=EmployerIdentity(company,reviewed)
+    def walk(node):
+        if isinstance(node,list):
+            for item in node[:200]:
+                yield from walk(item)
+        elif isinstance(node,dict):
+            kind=node.get('@type')
+            kinds=kind if isinstance(kind,list) else [kind]
+            if 'Person' in kinds:
+                yield node
+            for key in ('@graph','employee','member','founder','employees','members'):
+                if key in node:
+                    yield from walk(node[key])
+    seen=set()
+    for block in LD_JSON.findall(html)[:20]:
+        try:
+            data=json.loads(block)
+        except ValueError:
+            continue
+        for person in walk(data):
+            name,title=person.get('name'),person.get('jobTitle')
+            if not isinstance(name,str) or not isinstance(title,str):
+                continue
+            works=person.get('worksFor')
+            works=works.get('name') if isinstance(works,dict) else works
+            if isinstance(works,str) and works.strip() and identity.match(works) not in TARGET:
+                continue
+            name=clean_name(re.sub(r'^(?:Dr|Mr|Ms|Mrs|Prof)\.?\s+','',name.strip(),flags=re.I))
+            key=concept(options.matcher,title) if name else None
+            if not key or (name,key) in seen:
+                continue
+            seen.add((name,key))
+            links=person.get('sameAs') or []
+            links=[links] if isinstance(links,str) else links
+            profile=next((linkedin_reference(l) for l in links if isinstance(l,str) and linkedin_reference(l)),'')
+            yield dict(name=name,title=title.strip(),concept=key,url=profile,start='',
+                       site_source=url,rank=100,evidence='')
+
+
 def employer_records(pages,domain,company,reviewed,options,review):
     """Supplied pages only. Keep the date and source of non-current observations."""
     from .contact_documents import parse_text_records
@@ -146,6 +206,7 @@ def employer_records(pages,domain,company,reviewed,options,review):
         if source_host(url)!=domain or domain=='linktr.ee':
             continue
         if 'html' in page:
+            yield from structured_people(page['html'],url,company,reviewed,options)
             for m in mentions(page,company,resolve=lambda title:concept(options.matcher,title)):
                 if m['kind']!='card' or m['published']:
                     review.append(dict(**m, source=url, review='dated_or_narrative_mention'))

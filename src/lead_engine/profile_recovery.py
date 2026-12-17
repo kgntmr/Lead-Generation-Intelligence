@@ -494,6 +494,14 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
         from . import identity_v2
         from .reconcile_v2 import employer_records, resolve_records, apply_graph
         staff.extend(employer_records(pages,domain,item['company_name'],reviewed,identity,manual))
+        # Reviewed alternative websites publish names and roles, never channels.
+        for alternate in getattr(reviewed,'domains',()):
+            alt_pages=[p for p in pages if source_host(p['url'])==alternate]
+            alt_pages+=[dict(url=r['url'],excerpt=r['excerpt']) for r in results if source_host(r['url'])==alternate]
+            for entry in employer_records(alt_pages,alternate,item['company_name'],reviewed,identity,manual):
+                entry.pop('site_email',None)
+                entry['alternate_site']=alternate
+                staff.append(entry)
         before=len(staff)
         staff=identity_v2.classify_staff(staff,identity)
         stats['v2_staff_not_requested']=before-len(staff)
