@@ -6,6 +6,7 @@ from sqlalchemy import text
 from .store import Store
 from .contact_queue import enqueue,run_request,cancel,begin_discovery,record_stage_failure,clear_stage_failure
 from .wake import authorised,consume
+from .title_research import check_wake_approval
 
 class Command(BaseModel):
     request_id:str=Field(max_length=80)
@@ -61,6 +62,7 @@ def create_app(store=None,secret=None,fetcher=None):
         except Exception:
             lock.release();raise
         try:
+            check_wake_approval(store, body.request_id)
             if search_approval is not None:begin_discovery(store,body.request_id)
             else:enqueue(store,body.request_id)
         except Exception:

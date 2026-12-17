@@ -27,6 +27,7 @@ tasks=Table('professional_request_jobs',m,
 wakes=Table('professional_wakes',m,
     Column('request_id',ForeignKey('lead_requests.id'),primary_key=True),
     Column('state',String(20),nullable=False),
+    Column('title_approval_digest',String(64)),
     Column('updated_at',DateTime(timezone=True),nullable=False))
 host_quotas=Table('professional_host_quotas',m,
     Column('id',String(80),primary_key=True),Column('used',Integer,nullable=False))
@@ -119,7 +120,14 @@ def request_wake(store,actor,request_id,*,watch_id=None):
             c.execute(update(subscriptions).where(subscriptions.c.id==watch_id).values(last_request=request_id,next_due=utcnow()+timedelta(days=watch['interval_days']) if watch['interval_days'] else None))
         prior=c.execute(select(wakes).where(wakes.c.request_id==request_id)).mappings().first()
         if prior and prior['state']=='cancelled':raise ValueError('Research request cancelled')
-        if not prior:insert_once(c,wakes,dict(request_id=request_id,state='pending',updated_at=utcnow()))
+        approval_digest = None
+        if LeadRequest.model_validate_json(r['request_json']).identity_v2:
+            approval_digest = title_research.approval_digest(title_research.approval())
+            if not approval_digest or (prior and prior['title_approval_digest'] != approval_digest):
+                raise PermissionError('Missing or mismatched title research approval')
+        if not prior:
+            insert_once(c,wakes,dict(request_id=request_id,state='pending',updated_at=utcnow(),
+                                     title_approval_digest=approval_digest))
     return request_id
 
 def begin_discovery(store,request_id):
@@ -239,6 +247,7 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=Non
     from .contact_pages import collect
     from .acquisition import fetch
     if not 1<=max_jobs<=200:raise ValueError('Invalid finite execution budget')
+    title_research.check_wake_approval(store, request_id)
     if search_approval is None and fetcher is None:search_approval=publisher_discovery.Approval.from_env()
     if search_approval is not None:
         begin_discovery(store,request_id)
