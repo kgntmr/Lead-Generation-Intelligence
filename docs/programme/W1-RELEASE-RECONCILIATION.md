@@ -94,28 +94,53 @@ Rollback points (Railway shows `canRollback: true` for each):
 
 ## 4. Scheduled CRO refresh (P1.4)
 
-Recommended setup: a separate scheduled Railway service using the
-`lead-bootstrap` image. It needs registry authorisation and is an owner
-action.
+Live since 17 December 2026 as Railway service `lead-cro-refresh`
+(`a64b60b8-382a-4c02-8bb7-26bde8622ed7`). It is a cron service: it runs
+once and exits, and never runs inside the API or the worker.
 
-- Command:
-  `kw-cro-bootstrap --from-env --dataset companies --private-root <volume> --live --refresh`
-- Schedule: `0 3 * * *`
+| Setting | Value |
+|---|---|
+| Source | `main`, pinned to `e899fc6`, `deploy/Dockerfile` |
+| Schedule | `0 3 * * *` (03:00 UTC), restart policy `NEVER` |
+| Database | `KW_DATABASE_URL` references the bootstrap's `KW_MIGRATION_DATABASE_URL` (owner role, runbook section 3a) |
+| Approvals | References the bootstrap's `KW_CRO_COMPANIES_APPROVAL` and `KW_FIRST_PARTY_APPROVAL` |
+| Snapshots | A private temporary directory per run, removed on exit. The usable data is the database import. A failed download never replaces it. |
+
+Command:
+`sh -c 'umask 077; d=$(mktemp -d); kw-cro-bootstrap --from-env --dataset companies --live --refresh --private-root "$d"; s=$?; rm -rf "$d"; exit $s'`
 
 How the command behaves:
 
-- It holds a single-run lock: a PostgreSQL advisory lock, or a file lock.
+- It holds a single-run lock: a PostgreSQL advisory lock.
 - It skips if an import ran in the last 20 hours.
 - On failure it exits with status 1 and emits `{"refresh":"failed","alert":true}`.
-  The previous snapshot is kept.
+  The previous import is kept.
 
-## 5. Owner actions to close Wave 1
+Evidence:
 
-- [ ] Merge PR #10. Close PR #7 and PR #8. Decide Komova #632.
-- [ ] Update the bootstrap migration command for 0014 (section 2). Deploy the
-      API and the worker on main. Run the health and workbook checks.
-- [ ] Create the scheduled CRO refresh service (section 4).
-- [ ] P4.8: renew the research approval before 17 March 2027, 09:30 UTC.
-- [ ] P4.2: name the independent adjudicator and supply the private label
-      file. Run `kw-identity-compare` with the passed live check.
-- [ ] P1.5: hold the authorised owner session for the end-to-end production test.
+| Acceptance | Evidence |
+|---|---|
+| Successful authorised refresh receipt | Manual run, 17 Dec 2026 15:30 UTC. Dataset `companies`, CC-BY-4.0. Snapshot SHA-256 `1d5d9575…666df4`, 47,801,426 bytes. 831,948 rows; 136,192 unique candidates; `refresh: completed`. |
+| Successful subsequent scheduled invocation | Pending: first scheduled run 18 Dec 2026 03:00 UTC. |
+| No duplicates on unchanged data | `tests/test_registry_refresh_p14.py` |
+| Invalid input preserves previous snapshot | `tests/test_registry_refresh_p14.py` |
+| Failed execution alerts | `tests/test_registry_refresh_p14.py`; alert line plus non-zero exit, visible as a failed cron run in Railway |
+
+## 5. Wave 1 status
+
+Production runs `e899fc6` on the API (`029ad23b`), the worker (`a8b8093b`)
+and the bootstrap (`b65dfcc8`). The database is at `0014_title_attempts`.
+The bootstrap command was updated as described in section 2.
+
+| Criterion | Status | Remaining |
+|---|---|---|
+| P4.7 Release reconciliation | Done | Owner decision on Komova #632 |
+| P1.4 Registry refresh | Live; receipt recorded | Scheduled-run evidence (18 Dec 03:00 UTC) |
+| P4.4 Interrupted-search recovery | Done (tests, deployed) | — |
+| P4.1 Engineering evaluation | Tool built and tested | Identity v2 default decision, after P4.2 |
+| P4.2 Unseen company evaluation | Tool ready | Owner: independent adjudicator, label file of ≥30 companies, live check |
+| P4.8 Approval renewal | Not started | Owner: renewed approval recorded before 17 March 2027, 09:30 UTC |
+| P1.5 End-to-end production test | Not started | Owner: authorised owner session, workbook check |
+
+Wave 1 cannot close until P4.2, P4.8 and P1.5 pass and the identity v2
+default decision is recorded. All of them need owner input.
