@@ -12,7 +12,7 @@ Recorded 17 December 2026. Engineering record only: every action marked
 | #7 `feature/native-mailbox-evidence` | **Retire whole PR** (owner closes) | File-level review below. Merge base `dc3e135`; 14 files. |
 | #8 | **Retire** (owner closes) | Head is an ancestor of main: nothing left to merge. |
 | #9 `claude/relaxed-sagan-hng6wn` | **Integrated** | Head `bef6f42` is in main by merge commit `e1f01ac`. |
-| Komova #632 | **Owner action** | Another repository. This session has no access to it, so its disposition is the owner's. |
+| Komova #632 | **Resolved by owner** | Another repository. The owner reported its issues resolved on 17 December 2026.
 
 ### PR #7 file-level review
 
@@ -134,7 +134,7 @@ The bootstrap command was updated as described in section 2.
 
 | Criterion | Status | Remaining |
 |---|---|---|
-| P4.7 Release reconciliation | Done | Owner decision on Komova #632 |
+| P4.7 Release reconciliation | Done | — |
 | P1.4 Registry refresh | Live; receipt recorded | Scheduled-run evidence (18 Dec 03:00 UTC) |
 | P4.4 Interrupted-search recovery | Done (tests, deployed) | — |
 | P4.1 Engineering evaluation | Tool built and tested | Identity v2 default decision, after P4.2 |
