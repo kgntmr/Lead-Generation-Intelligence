@@ -55,10 +55,12 @@ class ResearchIndex:
         search = report['search']
         if search and (search['failure'] or (search.get('provider')!='managed' and search['completed']!=5)):
             return
-        rows = list(report['rows'])
-        for result in report.get('comparison',{}).values():
-            rows.extend(result['rows'])
-        if any('profile_evidence' in r for r in rows):
+        def contains_raw(value):
+            if isinstance(value, dict):
+                return (bool({'profile_evidence','excerpt','role_text','evidence'} & value.keys())
+                        or any(contains_raw(v) for v in value.values()))
+            return isinstance(value, list) and any(contains_raw(v) for v in value)
+        if contains_raw(report):
             raise ValueError('Raw excerpts cannot enter the index')
         with self.db() as c:
             c.execute('INSERT OR REPLACE INTO research VALUES (?,?,?,?)',

@@ -39,7 +39,7 @@ def main():
     parser.add_argument('--function', choices=['finance','operations','executive','it'], default='finance')
     parser.add_argument('--research', action='store_true')
     parser.add_argument('--enhanced', action='store_true')
-    from .identity_v2 import add_arguments, from_arguments, for_graph
+    from .identity_v2 import add_arguments, from_arguments
     add_arguments(parser)
     args = parser.parse_args()
     identity = from_arguments(parser, args.identity_v2, args.title, args.title_match, args.title_taxonomy, args.function)
@@ -57,6 +57,9 @@ def main():
         index = ResearchIndex(args.index)
     for name, domain in targets:
         pages = read_json(args.pages_dir/(domain+'.json')) if args.pages_dir else []
+        if identity is not None:
+            from .reconcile_v2 import decode_pages
+            pages=decode_pages(pages,name,domain)
         validate(name,domain,pages)
         graph = ResearchGraph(args.knowledge, name, domain)
         try:
@@ -66,8 +69,8 @@ def main():
                     result = managed(name, domain, pages, providers=args.provider, index=index,
                                      fetch=source, knowledge=graph, budget=args.budget, **options)
             else:
-                result = find(name, domain, pages, **options)
-            graph.collect(pages, [for_graph(result) if identity is not None else result])
+                result = find(name, domain, pages, observations=graph.observations() if identity else (), **options)
+            graph.collect(pages, [result], identity=identity)
             result['research_company_id'] = graph.root
             write_private(args.output/(domain+'.json'), result)
             search = result['search'] or {}

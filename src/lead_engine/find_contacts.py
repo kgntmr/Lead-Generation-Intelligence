@@ -46,10 +46,10 @@ def validate(company, domain, pages):
     return domain
 
 
-def project(company, domain, pages, results, routing, *, research, function='finance', enhanced=False,reviewed=(),identity=None):
+def project(company, domain, pages, results, routing, *, research, function='finance', enhanced=False,reviewed=(),identity=None,observations=()):
     item = dict(company_name=company, company_domain=domain,
                 id=hashlib.sha256(domain.encode()).hexdigest()[:24])
-    report = recover(item, pages, results, routing['status'], shortlist=True, function=function,enhanced=enhanced,reviewed=reviewed,identity=identity)
+    report = recover(item, pages, results, routing['status'], shortlist=True, function=function,enhanced=enhanced,reviewed=reviewed,identity=identity,observations=observations)
     for row in [r for rows in [report['rows'], *report.get('sections', {}).values()] for r in rows]:
         row.pop('profile_evidence')
         if not research:
@@ -57,20 +57,32 @@ def project(company, domain, pages, results, routing, *, research, function='fin
         else:
             for candidate in row['email_hypotheses']:
                 candidate.update(origin='predicted', mailbox='NOT_CHECKED')
+    if identity is not None:
+        for record in report['diagnostics']['profiles']:
+            for entry in [record, *record['claims']]:
+                entry.pop('evidence', None)
+                entry.pop('role_text', None)
+        for group in [report['rows'], *report['sections'].values()]:
+            for row in group:
+                for entry in row['employer_evidence']:
+                    entry.pop('evidence', None)
     report.update(company=company, domain=domain, routing=routing)
     return report
 
 
 def find(company, domain, pages, *, locator=None, resolver=None, index=None, research=False,
-         method='baseline', function='finance',enhanced=False,reviewed=(),identity=None):
+         method='baseline', function='finance',enhanced=False,reviewed=(),identity=None,observations=()):
     domain = validate(company, domain, pages)
     plan = search_plan(company, domain, method, function, reviewed=reviewed)
+    if identity is not None and locator is not None:
+        from .title_search import title_plan
+        plan = title_plan(plan, company, domain, identity, reviewed)
     key = fingerprint([SCHEMA, PLAN_VERSION, company, domain, pages, method, function, plan,
                        locator is not None, resolver is not None, research])
     if enhanced or reviewed:
         key = fingerprint([key,'review-v2',reviewed])
     if identity is not None:
-        key = fingerprint([key,*identity.key()])
+        key = fingerprint([key,*identity.key(),observations])
     if index is not None:
         cached = index.get(key)
         if cached is not None:
@@ -86,7 +98,7 @@ def find(company, domain, pages, *, locator=None, resolver=None, index=None, res
             if locator.failure:
                 break
     routing = lookup(resolver, domain) if resolver else {'status': 'UNKNOWN', 'mailbox': 'NOT_CHECKED'}
-    report = project(company,domain,pages,results,routing,research=research,function=function,enhanced=enhanced,reviewed=reviewed,identity=identity)
+    report = project(company,domain,pages,results,routing,research=research,function=function,enhanced=enhanced,reviewed=reviewed,identity=identity,observations=observations)
     report.update(search=locator.summary() if locator else None, method=method, function=function,
                   methodology=dict(version=PLAN_VERSION, parser=SCHEMA, plan=plan, runs=runs))
     if enhanced or reviewed:
@@ -121,7 +133,7 @@ def main():
     parser.add_argument('--no-knowledge', action='store_true', help='Ignore configured graph for this run')
     parser.add_argument('--research', action='store_true', help='Include separate, unverified hypotheses')
     parser.add_argument('--reacher-receipts', type=Path, help='Existing self-hosted results for published mail only')
-    from .identity_v2 import add_arguments, from_arguments, for_graph
+    from .identity_v2 import add_arguments, from_arguments
     add_arguments(parser)
     args = parser.parse_args()
     identity = from_arguments(parser, args.identity_v2, args.title, args.title_match, args.title_taxonomy, args.function)
@@ -138,6 +150,9 @@ def main():
     if args.output.exists():
         parser.error('Refusing to overwrite an earlier run')
     pages = read_json(args.pages) if args.pages else []
+    if identity is not None:
+        from .reconcile_v2 import decode_pages
+        pages=decode_pages(pages,args.company,args.domain)
     reviewed=()
     if args.company_id:
         from .research_review import current_aliases
@@ -153,6 +168,8 @@ def main():
             parser.error('Keep graph, cache, inputs and output separate')
         validate(args.company, args.domain, pages)
         knowledge = ResearchGraph(args.knowledge, args.company, args.domain)
+    if knowledge and identity and not args.provider:
+        options['observations'] = knowledge.observations()
     locator = None
     if args.provider:
         from .search_sources import Sources
@@ -178,7 +195,7 @@ def main():
     if args.pages:
         result['pages_sha256'] = sha(args.pages)
     if knowledge is not None:
-        knowledge.collect(pages, [for_graph(result) if identity is not None else result])
+        knowledge.collect(pages, [result], identity=identity)
         result['research_company_id'] = knowledge.root
     write_private(args.output, result)
     print(f"{len(result['rows'])} pending contacts")

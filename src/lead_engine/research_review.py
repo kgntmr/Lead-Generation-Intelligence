@@ -6,7 +6,7 @@ from .titles import CONCEPTS, match_title
 
 
 def variants(people):
-    from rapidfuzz.fuzz import ratio
+    from .title_match import _ratio as ratio
     proposals=[]
     for i,one in enumerate(people[:100]):
         a=person_key(one['name'])
@@ -42,7 +42,7 @@ def conflicts(person,results,companies):
                             appointment=person.get('start') or None,review='employment_conflict')
 
 
-def employer_cards(pages,domain,company,aliases):
+def employer_cards(pages,domain,company,aliases,*,identity=None):
     from .contact_documents import parse_visible,linked_biographies
     from .contact_pages import parse_people
     from .profile_recovery import clean_name, source_host
@@ -54,16 +54,21 @@ def employer_cards(pages,domain,company,aliases):
             continue
         raw=page['html'].encode()
         args=(raw,domain,company,list(CONCEPTS))
-        records=parse_people(*args,aliases=aliases)
-        records.extend(linked_biographies(raw,domain,list(CONCEPTS),employers=(company,*aliases)))
-        records.extend(parse_visible(*args,first_party=True,aliases=aliases))
+        custom = identity.titles if identity else ()
+        records=parse_people(*args,aliases=aliases,custom=custom)
+        records.extend(linked_biographies(raw,domain,list(CONCEPTS),custom=custom,employers=(company,*aliases)))
+        records.extend(parse_visible(*args,first_party=True,aliases=aliases,custom=custom))
         if any(r.get('phone') for r in records):
             suppress_shared(records,BeautifulSoup(raw,'html.parser').get_text(' ',strip=True))
         for r in records[:40]:
             name=clean_name(r['name'])
             match=match_title(r['title'],list(CONCEPTS))
-            if name and match:
-                yield dict(name=name,title=r['title'],concept=match['concept'],url=r['linkedin'] or '',
+            role=match['concept'] if match else None
+            if identity:
+                from .reconcile_v2 import concept
+                role=concept(identity.matcher,r['title'])
+            if name and role:
+                yield dict(name=name,title=r['title'],concept=role,url=r['linkedin'] or '',
                            start='',site_source=page['url'],site_email=r['email'] or '',
                            site_phone=r['phone'] or '',phone_source=page['url'],rank=100,
                            evidence=name+' — '+r['title'])

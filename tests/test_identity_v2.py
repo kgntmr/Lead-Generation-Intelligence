@@ -186,7 +186,7 @@ def test_finder_cache_key_and_graph_projection(tmp_path):
     report = project(COMPANY, DOMAIN, [], [result('sam-hart', 'Sam Hart - Head of Sustainability at Example Foods | LinkedIn')],
                      dict(status='UNKNOWN'), research=False, identity=custom)
     assert report['rows'][0]['role_concept'].startswith('custom:')
-    assert not for_graph(report)['rows']
+    assert for_graph(report)['rows'] == report['rows']
 
 
 def test_cli_options_and_collector(tmp_path, monkeypatch):

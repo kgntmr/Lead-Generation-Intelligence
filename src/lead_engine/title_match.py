@@ -208,6 +208,8 @@ class Matcher:
         best = None
         for index, requested in enumerate(self.requested):
             result = self._one(requested, discovered)
+            if self.mode == 'exact' and result['match'] == 'equivalent':
+                result.update(match=None, score=0, reasons=['equivalent_not_requested'])
             result.update(requested=requested, requested_index=index)
             key = (TIERS.get(result['match'], 0) or (0.5 if result['match'] in FALLBACKS else 0),
                    result['score'], -index)
@@ -229,6 +231,8 @@ class Matcher:
         if r_text == d_text:
             return dict(match='exact', score=100, concept=self._concept(requested)[0], reasons=['identical_title'],
                         scope=sorted(d_facets['scope']))
+        if re.search(r'\b(?:non executive|nonexecutive|ned)\b', d_text):
+            return none('non_executive')
         if d_text in self.custom:
             return dict(match='exact', score=99, concept=None, reasons=['custom_title'], scope=[])
         r_concept, _ = self._concept(requested)

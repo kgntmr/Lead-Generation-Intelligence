@@ -23,7 +23,7 @@ from .research_evidence import person_key
 from .title_match import FALLBACKS, TIERS, Matcher, default_titles
 from .titles import linkedin_reference, normalized
 
-VERSION = 'identity-v2.1'
+VERSION = 'identity-v2.2'
 CONFIDENCE = ('high', 'medium', 'low')
 LABEL = {'high': 'confirmed', 'medium': 'probable', 'low': 'review'}
 CAPS = {'main': 3, 'executive_fallback': 3, 'operations_fallback': 3, 'review': 5}
@@ -61,19 +61,21 @@ def aliases_for(company, reviewed=()):
     for legal in re.split(r'\s+(?:t/a|trading as|dba)\s+', company, flags=re.I):
         if len(legal.strip()) >= 4:
             aliases.add(company_key(legal))
+    aliases.update(re.sub(r' (?:private |public )?(?:limited company|llc|incorporated|inc|llp)$','',v)
+                   for v in tuple(aliases))
     return {a.replace(' ', '') for a in aliases if a}
 
 
 def employer_match(text, aliases):
-    text = text.strip(' .,;:')
+    text = text.strip(' ,;:')
     if not text:
         return 'none'
     def key(value):
-        return company_key(re.sub(r'\s+\(irl\)$', '', value, flags=re.I)).replace(' ', '')
-    for label in [text, *re.split(r'\s+&\s+', text)]:
-        actual = key(label)
-        if actual and (actual in aliases or actual+'irl' in aliases):
-            return 'exact'
+        label = company_key(re.sub(r'\s+\(irl\)$', '', value, flags=re.I))
+        return re.sub(r' (?:private |public )?(?:limited company|llc|incorporated|inc|llp)$','',label).replace(' ', '')
+    actual = key(text)
+    if not text.endswith(('...', '…')) and actual and (actual in aliases or actual+'irl' in aliases):
+        return 'exact'
     actual = key(text.rstrip('.…'))
     if text.endswith(('...', '…')) and len(actual) >= 5 and any(a.startswith(actual) for a in aliases):
         return 'truncated'
@@ -83,7 +85,15 @@ def employer_match(text, aliases):
 def _role_phrase(text, matcher):
     """Longest leading phrase that reads as a title; trailing scope words are dropped."""
     phrase = ROLE_STOP.split(text, maxsplit=1)[0].strip(' .;:')
+    # A job description sometimes follows a title without punctuation.
+    phrase = re.split(r'\s+(?=(?:I am|responsible for|presently|duties include|main jobs|responsibilities include|•|present\b))',phrase,maxsplit=1,flags=re.I)[0]
     words = phrase.split()[:8]
+    # Prefer a complete curated role over a sentence headed by that role.
+    if len(words)>=5 and not matcher.is_title(phrase,strict=True):
+        for k in range(len(words)-1,0,-1):
+            candidate=' '.join(words[:k])
+            if matcher._concept(candidate)[0] and normalized(words[k]) not in {'and','of','for','at'}:
+                return candidate,text[len(candidate):]
     for k in range(len(words), 0, -1):
         candidate = ' '.join(words[:k])
         if k > 1 and normalized(words[k-1]) in {'ireland', 'irish', 'uk', 'dublin', 'cork', 'galway', 'limerick'}:
@@ -133,13 +143,16 @@ def claims(row, company, matcher, *, reviewed=()):
         position = first.removeprefix('Position: ').strip()
         matched = False
         boundaries = [b for b in re.finditer(r'\s+', position[:160])
-                      if company_key(position[:b.start()]).replace(' ', '') in aliases]
+                      if employer_match(position[:b.start()], aliases) == 'exact']
         # Longest employer prefix first, so a legal suffix never joins the role.
-        for boundary in reversed(boundaries):
+        for boundary in boundaries[-1:]:
             prefix_recognised = True
             rest = re.sub(r'^[-–—|:]\s+', '', position[boundary.end():])
             role, suffix = _role_phrase(rest, matcher)
             if not role:
+                continue
+            # Do not silently absorb a subsidiary into the role on a partial prefix.
+            if not matcher.is_title(role, strict=True) and matcher.classify(role)['match']!='equivalent':
                 continue
             suffix = suffix.strip()
             if re.match(r'^(?:at |@|of |to )', suffix, re.I):
@@ -201,6 +214,8 @@ def claims(row, company, matcher, *, reviewed=()):
                 if not role:
                     continue
                 employer = re.split(r'\s+(?:in|based in|from|since)\s+', m['emp'], maxsplit=1)[0]
+                if normalized(employer) in {'in','on','at','the','a','an','our','my'}:
+                    continue
                 status = ('historical' if pre in {'previously', 'formerly', 'former', 'was', 'ex', 'ex-'}
                           else 'current' if pre in {'currently', 'now'} else _status(sentence[m.end():]))
                 add('role_statement', employer, role, status, evidence=sentence[max(0, m.start()-60):m.end()+40])
@@ -245,9 +260,10 @@ def reconcile(url, rows, company, matcher, *, reviewed=()):
         return record
     if not names:
         return decide('rejected', 'invalid_name')
-    if len({person_key(n) for n in names}) > 1:
+    from .reconcile_v2 import compatible
+    if any(not compatible(a,b) for a in names for b in names):
         return decide('rejected', 'name_conflict')
-    name = min(names, key=len)
+    name = min(names,key=lambda n:(-len(n.split()),-len(n),n))
     record['name'] = name
     target = [c for c in all_claims if c['employer_match'] in {'exact', 'truncated'}]
     others = [c for c in all_claims if c['employer_match'] == 'other' and c['role']]
@@ -290,7 +306,7 @@ def reconcile(url, rows, company, matcher, *, reviewed=()):
         tier = TIERS.get(m['match'], 0.5 if m['match'] in FALLBACKS else 0)
         return (tier, m['score'], c['format'] == 'position')
     best_match, best = max(matched, key=strength)
-    concepts = {m.get('concept') for m, _ in matched if m.get('concept')}
+    concepts = {m.get('concept') or 'custom:'+normalized(c['role']) for m, c in matches}
     explicit = [c for c in roles if c['employer_match'] == 'exact' and not c.get('pairing')]
     formats = {c['format'] for c in explicit}
     explanation = []
@@ -324,6 +340,7 @@ def profiles(results, company, options, stats, *, reviewed=()):
         url = linkedin_reference(row['url'])
         if not url:
             continue
+        url=url.casefold()
         by_url[url].append(row)
         order.setdefault(url, rank)
     records = [reconcile(url, rows, company, options.matcher, reviewed=reviewed) for url, rows in by_url.items()]
@@ -335,7 +352,7 @@ def profiles(results, company, options, stats, *, reviewed=()):
     for group in by_name.values():
         suffixes = {r['url'].rsplit('-', 1)[-1] for r in group}
         same = len(group) == 1 or (len(suffixes) == 1 and re.fullmatch('[a-f0-9]{8,12}', next(iter(suffixes)))
-                                   and len({r['title_match'].get('concept') for r in group}) == 1)
+                                   and len({r['title_match'].get('concept') or normalized(r['title']) for r in group}) == 1)
         chosen = [min(group, key=lambda r: (len(r['url']), order[r['url']]))] if same else group
         for r in group:
             if r not in chosen:
@@ -378,7 +395,8 @@ def classify_staff(entries, options):
         m = options.matcher.classify(entry['title'])
         if not m['match']:
             continue
-        kept.append(dict(entry, title_match=m, ambiguous=False,
+        role = m.get('concept') or 'custom:'+normalized(entry['title'])
+        kept.append(dict(entry, concept=role, title_match=m, ambiguous=False,
                          identity=dict(confidence='medium', explanation=['employer_site_listing']),
                          employer_evidence=[dict(format='employer_site', employer='', match='exact',
                                                  evidence=entry.get('evidence', ''))]))
@@ -393,7 +411,7 @@ def finalize(person):
     if person.get('site_source') and person.get('url') and 'employer_site_listing' not in explanation:
         explanation.append('employer_site_agrees')
     support = person.get('publisher_count', 0) >= 2
-    if support and not person.get('ambiguous') and level != 'high':
+    if support and not person.get('ambiguous') and level != 'high' and 'title_disagreement' not in explanation:
         level = 'high' if level == 'medium' else 'medium'
         explanation.append('independent_publishers')
     person['identity'] = dict(confidence=level, explanation=explanation)
@@ -429,9 +447,12 @@ def row_fields(person, options):
 
 
 def for_graph(report):
-    """Only curated-taxonomy main rows are projected until graph reconciliation (step 7)."""
-    rows = [r for r in report['rows'] if ROLES.get(r['contact_job_title'].casefold()) == r['role_concept']]
-    return dict(report, rows=rows[:3])
+    """Keep pending main and fallback identities separate. Never import review-only rows."""
+    def eligible(key, rows):
+        return [r for r in rows if r.get('section') == key
+                and r.get('identity_confidence') in ('high', 'medium')][:CAPS[key]]
+    return dict(report, rows=eligible('main', report['rows']),
+                sections={k:eligible(k, report['sections'][k]) for k in FALLBACKS})
 
 
 def outcomes(diagnostics, candidates, people, sections, dropped):

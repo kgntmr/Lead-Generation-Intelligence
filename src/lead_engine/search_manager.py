@@ -126,8 +126,10 @@ def _channels(report, local):
                     row['email_origin'] = 'none'
         if row['selection_basis']=='direct' and not (row['contact_email_address'] or row['contact_phone_number']):
             row['selection_basis']='profile_reference'
+    local_sites = {u for r in local_rows for u in r['identity_sources']}
     def keep(rows):
-        return [r for r in rows if any(r[k] for k in
+        return [r for r in rows if (r['selection_basis']=='employer_mention'
+                and local_sites.intersection(r['identity_sources'])) or any(r[k] for k in
             ('contact_linkedin_profile_url','contact_email_address','contact_phone_number'))]
     report['rows'] = keep(report['rows'])
     for key, rows in groups[1:]:
@@ -155,11 +157,22 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
         raise ValueError('Replay accepts frozen Parallel batches only')
     providers = [p for p in LIMITS if p in providers]
     plan = search_plan(company,domain,method,function,reviewed=reviewed)
+    observations = ()
+    adaptive = identity is not None and not replay and not compare
+    if identity is not None and not replay:
+        from .title_search import title_plan, choose
+        plan = title_plan(plan, company, domain, identity, reviewed)
     hint = None
     if knowledge is not None:
         if (company, domain) != (knowledge.company, knowledge.domain):
             raise ValueError('Research graph scope mismatch')
-        if not compare:
+        if adaptive:
+            observations = knowledge.observations()
+            departed = {r['value']['name'] for r in observations if r['predicate']=='departure_report'}
+            hint = next((r['value']['concept'] for r in observations if
+                         r['predicate']=='employer_mention' and r['value']['name'] not in departed
+                         and identity.matcher.classify(r['value']['title'])['match'] in ('exact','equivalent')), None)
+        elif not compare:
             hint = knowledge.hint(function)
             if hint:
                 # The only graph-derived text is a fixed taxonomy label. Keep
@@ -175,7 +188,7 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
     if knowledge is not None:
         key = fingerprint([key,'research-graph-1',hint])
     if identity is not None:
-        key = fingerprint([key,*identity.key()])
+        key = fingerprint([key,*identity.key(),observations])
     cached = None if replay else index.get(key)
     if cached is not None:
         cached['index_hit'] = True
@@ -188,7 +201,7 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
     quota = None if replay else Budget(index)
     def score(rows):
         return project(company,domain,pages,rows,routing,research=research,function=function,
-                       enhanced=enhanced,reviewed=reviewed,identity=identity)
+                       enhanced=enhanced,reviewed=reviewed,identity=identity,observations=observations)
 
     local = report = score([])
     batches = {p:[] for p in providers}
@@ -201,7 +214,10 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
     web = set(providers)-LOCATORS
     if compare:
         plan.sort(key=lambda j: {0:0,5:1,1:2,2:3}.get(j['batch'],4))
-    for job in plan:
+    remaining = list(plan)
+    while remaining:
+        job, gap = (choose(remaining, report, prior_card=bool(hint)) if adaptive
+                    else (remaining.pop(0), None))
         if compare and calls and budget-calls < len(web-disabled):
             stop = 'budget'
             break
@@ -223,6 +239,8 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
             digest = fingerprint([provider,company,domain,queries])
             event = dict(source=provider,batch=None if provider in LOCATORS else job['batch'],
                          queries=queries,attempted=False)
+            if gap and provider not in LOCATORS:
+                event['reason'] = gap
             history.append(event)
             attempted.add(provider)
             if not replay:
@@ -293,7 +311,10 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
                          providers=providers,runs=history,budget=budget,compare=compare,
                          local_contacts=len(local['rows']),enhanced=enhanced,reviewed_aliases=list(reviewed)))
     if knowledge is not None:
-        selected = {r['contact_linkedin_profile_url'].casefold() for r in report['rows']}
+        selected = {r['contact_linkedin_profile_url'].casefold()
+                    for group in [report['rows'], *report.get('sections', {}).values()] for r in group}
+        selected.update(r['url'] for r in report.get('diagnostics', {}).get('profiles', [])
+                        if r['decision']=='rejected')
         references = {u.casefold() for row in combined if (u:=linkedin_reference(row['url']))}
         report['unresolved_profiles'] = sorted(references-selected)
         report['methodology']['knowledge_role'] = hint

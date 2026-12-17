@@ -461,14 +461,18 @@ def combine(people, staff):
         not p.get('site_source'),p['rank'],p['url']))
 
 
-def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function='finance',infer=True,enhanced=False,reviewed=(),identity=None):
+def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function='finance',infer=True,enhanced=False,reviewed=(),identity=None,observations=()):
     """Rank pending candidates. identity (identity_v2.Options) opts into v2 matching."""
     stats=Counter()
     target={'finance':'finance.', 'operations':'ops.', 'it':'it.', 'executive':'exec.'}[function]
     domain=item['company_domain']
     if not valid_domain(domain) or len(results)>130 or len(pages)>8:
         raise ValueError('Invalid domain or evidence budget')
-    directories=list(first_party(domain,pages,results))
+    current=pages
+    if identity is not None:
+        from .reconcile_v2 import current_pages
+        current=list(current_pages(pages))
+    directories=list(first_party(domain,current,results))
     staff=list(staff_directory(directories,domain))
     staff.extend(supported_records(adapter_records,directories,ROLES,clean_name))
     # Resolve duplicate lines across the whole directory before ranking by title.
@@ -479,11 +483,14 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
             staff.append(dict(name=name,title=entry['title'],concept=concept,url='',
                               site_phone=entry['phone'],phone_source=entry['source'],rank=100,
                               evidence=name+' — '+entry['title'],start=''))
-    if enhanced:
+    manual=[]
+    if enhanced or identity is not None:
         from .research_review import employer_cards,variants,conflicts
-        staff.extend(employer_cards(pages,domain,item['company_name'],reviewed))
+        staff.extend(employer_cards(current,domain,item['company_name'],reviewed,identity=identity))
     if identity is not None:
         from . import identity_v2
+        from .reconcile_v2 import employer_records, resolve_records, apply_graph
+        staff.extend(employer_records(pages,domain,item['company_name'],reviewed,identity,manual))
         before=len(staff)
         staff=identity_v2.classify_staff(staff,identity)
         stats['v2_staff_not_requested']=before-len(staff)
@@ -497,13 +504,14 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
     else:
         candidates,records,funnel=identity_v2.profiles(results,item['company_name'],identity,stats,reviewed=reviewed)
         diagnostics=dict(funnel=funnel,profiles=records)
+        staff=resolve_records(candidates,staff,manual)
     # Namesakes stay separate and never combine with an employer record.
     ambiguous=[p for p in candidates if p.get('ambiguous')]
     people=combine([p for p in candidates if not p.get('ambiguous')],staff)
     stats['identity_conflicts']=len({person_key(p['name']) for p in candidates+staff if not p.get('ambiguous')})-len(people)
     people+=ambiguous
     review={}
-    if enhanced:
+    if enhanced or identity is not None:
         departures=[hit for person in people if (hit:=conflicts(person,results,(item['company_name'],*reviewed)))]
         disputed={person_key(d['name']) for d in departures}
         people=[p for p in people if person_key(p['name']) not in disputed]
@@ -511,7 +519,7 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
         for person in people:
             if person['url'] and person['url'] not in discovered:
                 person['reference_only']=True
-        review['manual_review']=departures+variants(people)
+        review['manual_review']=manual+departures+variants(people)
     stats['ranked']=len(people)
     roles=ROLES
     if identity is not None:
@@ -526,6 +534,7 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
     if identity is None:
         people.sort(key=rank)
     else:
+        people=apply_graph(people,observations,review['manual_review'])
         people=identity_v2.order([identity_v2.finalize(person) for person in people])
     caps=identity_v2.CAPS if identity is not None else {'main':3}
     placed=Counter()
@@ -569,11 +578,15 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
             email,refs='',[]
         if mx in {'NO_MAIL_SERVICE','DOMAIN_NOT_FOUND'}:
             email,refs='',[]
-        if not (email or phone or person['url']):
+        if identity is not None and section=='review':
+            email,refs,phone,phone_refs='',[],'',[]
+        if not (email or phone or person['url'] or identity is not None and person.get('site_source')):
             stats['no_channel']+=1
             dropped[person['url']]='no_channel'
             continue
         basis='direct' if email or phone else 'employer_profile' if person.get('site_source') else 'headline'
+        if identity is not None and not (email or phone or person['url']):
+            basis='employer_mention'
         if shortlist and identity is None and basis=='headline' and not person.get('headline'):
             # No promotion from mere repetitions of a profile or copied directory.
             if person['publisher_count']<2 or not (person.get('start') or 'employer' in person['source_kinds']):
@@ -611,6 +624,8 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
                                          rule=rule,sources=sorted(set(matching)))
             if len(direct)==1:
                 hypotheses=(list(direct.values())+[h for h in hypotheses if h['email'] not in direct])[:3]
+        if identity is not None and section=='review':
+            hypotheses=[]
         rows.append(dict(company_domain=domain,contact_first_name=first,contact_last_name=last,
             contact_job_title=person['title'],contact_linkedin_profile_url=person['url'],
             profile_evidence=person['evidence'],selection_basis=basis,contact_email_address=email,email_sources=refs,
@@ -683,6 +698,9 @@ def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=Fal
         if status not in {'UNKNOWN','DOMAIN_NOT_FOUND','NO_MAIL_SERVICE','MX_PRESENT'}:
             raise ValueError('Unrecognized DNS state')
         pages_for_company=corpus.get(ident,[])
+        if identity and any('pdf_base64' in page for page in pages_for_company):
+            from .reconcile_v2 import decode_pages
+            pages_for_company=decode_pages(pages_for_company,item['company_name'],item['company_domain'])
         if not method:
             prediction=recover(item,pages_for_company,results,status,adapter_records=agreed.get(ident,()),enhanced=enhanced,identity=identity)
         elif item['company_domain']=='linktr.ee':

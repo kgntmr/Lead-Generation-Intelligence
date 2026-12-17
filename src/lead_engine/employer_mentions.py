@@ -23,7 +23,7 @@ def published(text):
     return None
 
 
-def mentions(page, company):
+def mentions(page, company, *, resolve=None):
     """Match adjacent card fields, explicit appointments and attributed quotes.
 
     A dated article describes a past observation. Even an undated card is
@@ -34,12 +34,7 @@ def mentions(page, company):
     soup = BeautifulSoup(page['html'], 'html.parser')
     for el in soup.select('script,style,noscript,template,iframe,[hidden],[aria-hidden=true]'):
         el.decompose()
-    meta = soup.select_one('meta[property="article:published_time"]')
-    stamp = published(str(meta.get('content', ''))[:40]) if meta else None
-    if not stamp:
-        header = ' '.join(soup.stripped_strings)[:3500]
-        press = re.search(r'press release\s*[-:|]?\s*(.{1,24})', header, re.I)
-        stamp = published(press[1]) if press else None
+    stamp = article_date(soup)
     seen = set()
     for tag in soup.select('h1,h2,h3,h4,h5,h6,strong,b', limit=600):
         text = ' '.join(tag.stripped_strings)
@@ -67,7 +62,14 @@ def mentions(page, company):
             anchor = tag.find('a', href=True)
             if anchor and ' '.join(anchor.stripped_strings) == name:
                 profile = linkedin_reference(anchor['href'])
-        concept = ROLES.get(role.casefold())
+        if resolve:
+            # A speaker or testimonial may name another employer on the host's site.
+            pair = re.split(r'\s+(?:at|@)\s+', role, maxsplit=1, flags=re.I)
+            if len(pair)==2:
+                if employer_key(pair[1]) != employer_key(company):
+                    continue
+                role = pair[0]
+        concept = resolve(role) if resolve else ROLES.get(role.casefold())
         if not concept or not plausible_name(name) or not name[0].isupper():
             continue
         record = (name, role, concept, kind, when, profile)
@@ -77,3 +79,13 @@ def mentions(page, company):
                        published=when, profile=profile)
         if len(seen) >= 40:
             return
+
+
+def article_date(soup):
+    meta = soup.select_one('meta[property="article:published_time"]')
+    stamp = published(str(meta.get('content', ''))[:40]) if meta else None
+    if not stamp:
+        header = ' '.join(soup.stripped_strings)[:3500]
+        press = re.search(r'press release\s*[-:|]?\s*(.{1,24})', header, re.I)
+        stamp = published(press[1]) if press else None
+    return stamp
