@@ -135,7 +135,8 @@ def selection_query(body):
 
 def superseded_registry_snapshots(c):
     """CRO company-register snapshots older than the latest imported one."""
-    # Read only claims: kw_api cannot read runs or snapshots. Bulk register
+    # Read only claims: kw_api cannot read snapshots and reads only
+    # runs.finished_at. Bulk register
     # imports are the registry_observation claims located at "CSV row N".
     from sqlalchemy import func
     bulk=(claims.c.predicate=='registry_observation')&claims.c.locator.like('CSV row %')
