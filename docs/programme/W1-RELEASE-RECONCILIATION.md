@@ -1,0 +1,121 @@
+# Wave 1 — P4.7 release reconciliation record
+
+Programme: KLI Capability Enhancement Programme, frozen v2.4
+(`docs/KLI-PROGRAMME.md`, digest in `docs/KLI-PROGRAMME.sha256`).
+Recorded 17 December 2026. Engineering record only: every action marked
+**owner** below still needs the programme owner's authority.
+
+## 1. PR dispositions
+
+| PR | Disposition | Evidence |
+|---|---|---|
+| #7 `feature/native-mailbox-evidence` | **Retire whole PR** (owner closes) | File-level review below. Merge base `dc3e135`; 14 files. |
+| #8 | **Retire** (owner closes) | Head is an ancestor of main: nothing left to merge. |
+| #9 `claude/relaxed-sagan-hng6wn` | **Integrated** | Head `bef6f42` is in main by merge commit `e1f01ac`. |
+| Komova #632 | **Owner action** | Another repository. This session has no access to it, so its disposition is the owner's. |
+
+### PR #7 file-level review
+
+| File group | Decision | Reason |
+|---|---|---|
+| `controlled_smtp.py` and its test | Retire | SMTP probing is prohibited by the frozen plan and the README. |
+| `native_mailbox.py`, `native_mailbox_api.py`, mailbox docs | Retire | A directory-receipt source. It belongs to P1.3, which is deferred. |
+| `native_email_check.py`, the `api.py` attach, the static UI | Retire | An owner diagnostic outside the plan's scope. |
+| `test_adversarial_remediation` exact-tool-set assertion | Already preserved | Main already asserts the exact eight-tool set. Nothing to reapply. |
+
+No safeguard from #7 needs reapplying. No verification capability was added.
+
+## 2. Production and main
+
+Railway project "KomodoWorks Lead Intelligence". The environment named
+`staging` serves the live domain and is treated as production.
+
+| Service | Live deployment | Revision |
+|---|---|---|
+| `lead-api` | `870a5e77-2322-4a37-83b7-ad7aae6fbfcd` | `0fb3141` |
+| `lead-contact-worker` | `ddaa0823-96d7-406e-bd8b-55b694d74a46` | `0fb3141` |
+| `lead-bootstrap` | `5f731973-c9db-481f-b08a-7b7642944b3c` | `0fb3141` |
+
+- The API and the worker run the same revision, so they are compatible.
+- Main (`e1f01ac`) is one merge ahead of production. It adds `bef6f42`
+  (PR #9): 9 files, 439 insertions and 39 deletions. It adds no migration.
+- One API deployment of `c08d9c8` (`1b7df85a-…`) failed at the
+  pre-deploy command. It was superseded by `0fb3141`; nothing of it is live.
+- The `lead-bootstrap` config pins source commit `d161aec`. Its start command
+  asserts that the database revision is one of 0011, 0012 or 0013, upgrades
+  to `0013_title_research`, then applies `deploy/roles.sql`.
+
+### Wave 1 changes not yet in production
+
+These are on branch `claude/relaxed-sagan-hng6wn`, in PR #10:
+
+| Commit | Criterion | Migration |
+|---|---|---|
+| `6a946a2` | P1.4: scheduled CRO refresh lock and failure alert | none |
+| `3acbc72` | P4.4: interrupted-search attempt ledger | `0014_title_attempts` plus `roles.sql` grants and RLS |
+| `a881645` | P4.1/P4.2: `kw-identity-compare` | none |
+
+To deploy them, the owner must:
+
+1. Merge PR #10 into main.
+2. Change the bootstrap start command:
+   - accept 0011, 0012, 0013 or 0014 as the current revision;
+   - upgrade to `0014_title_attempts` (`deployment.REVISION`);
+   - re-apply `deploy/roles.sql`.
+   This must run before the API and the worker start on the new revision:
+   `check_runtime` requires the database to be at exactly `0014_title_attempts`.
+3. Deploy the API and the worker together on the same revision.
+
+## 3. Rollback procedure
+
+Rollback points (Railway shows `canRollback: true` for each):
+
+| Service | Roll back to | Revision |
+|---|---|---|
+| `lead-api` | `870a5e77-2322-4a37-83b7-ad7aae6fbfcd` | `0fb3141` |
+| `lead-contact-worker` | `ddaa0823-96d7-406e-bd8b-55b694d74a46` | `0fb3141` |
+| `lead-bootstrap` | `5f731973-c9db-481f-b08a-7b7642944b3c` | `0fb3141` |
+| Earlier `lead-api` | `27907476-a895-44d5-a00b-8947e5efd95d` | `a327e7a` |
+| Earlier `lead-contact-worker` | `718797d1-554a-49c1-88d4-fa568afe363e` | `1759f55` |
+| Earlier `lead-bootstrap` | `ce0b4ae4-4c50-48f2-a9f4-7d306b5e7b43` | `1759f55` |
+
+1. Stop the worker so that no title research run is in flight.
+2. If the database is at `0014_title_attempts`, downgrade the schema to
+   `0013_title_research`. This drops only `title_research_attempts`, which
+   holds per-batch recovery state and no evidence or contacts. It is required:
+   `check_runtime` refuses to start when the database revision differs from
+   the code's `REVISION` ("Database migration required").
+3. Roll the API and the worker back together, to the same revision.
+4. Readiness check: `GET /health` returns `alive`, and `GET /ready` returns
+   `ready`. With production auth enabled, `/ready` runs `check_runtime`, which
+   confirms the role, the revision and RLS.
+5. Workbook check: an owner workbook export still opens and pending contacts
+   are still kept apart.
+
+## 4. Scheduled CRO refresh (P1.4)
+
+Recommended setup: a separate scheduled Railway service using the
+`lead-bootstrap` image. It needs registry authorisation and is an owner
+action.
+
+- Command:
+  `kw-cro-bootstrap --from-env --dataset companies --private-root <volume> --live --refresh`
+- Schedule: `0 3 * * *`
+
+How the command behaves:
+
+- It holds a single-run lock: a PostgreSQL advisory lock, or a file lock.
+- It skips if an import ran in the last 20 hours.
+- On failure it exits with status 1 and emits `{"refresh":"failed","alert":true}`.
+  The previous snapshot is kept.
+
+## 5. Owner actions to close Wave 1
+
+- [ ] Merge PR #10. Close PR #7 and PR #8. Decide Komova #632.
+- [ ] Update the bootstrap migration command for 0014 (section 2). Deploy the
+      API and the worker on main. Run the health and workbook checks.
+- [ ] Create the scheduled CRO refresh service (section 4).
+- [ ] P4.8: renew the research approval before 17 March 2027, 09:30 UTC.
+- [ ] P4.2: name the independent adjudicator and supply the private label
+      file. Run `kw-identity-compare` with the passed live check.
+- [ ] P1.5: hold the authorised owner session for the end-to-end production test.

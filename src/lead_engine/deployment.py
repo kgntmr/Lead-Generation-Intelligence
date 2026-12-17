@@ -1,8 +1,8 @@
 """Fail-closed production database checks; no credentials in diagnostics."""
 from sqlalchemy import text
 
-REVISION='0013_title_research'
-RLS_TABLES=('entities','claims','company_search_documents','title_research_runs')
+REVISION='0014_title_attempts'
+RLS_TABLES=('entities','claims','company_search_documents','title_research_runs','title_research_attempts')
 
 def check_runtime(c):
     if c.dialect.name!='postgresql':raise RuntimeError('Production requires PostgreSQL')
@@ -21,6 +21,6 @@ def check_runtime(c):
     if revision!=REVISION:raise RuntimeError('Database migration required')
     rows=c.execute(text("""SELECT relname,relrowsecurity FROM pg_class
       JOIN pg_namespace n ON n.oid=relnamespace
-      WHERE n.nspname='public' AND relname IN ('entities','claims','company_search_documents','title_research_runs')""")).all()
+      WHERE n.nspname='public' AND relname IN ('entities','claims','company_search_documents','title_research_runs','title_research_attempts')""")).all()
     if dict(rows)!={t:True for t in RLS_TABLES}:raise RuntimeError('Required row-level security missing')
     return True

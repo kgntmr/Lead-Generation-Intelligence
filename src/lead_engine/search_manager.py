@@ -143,7 +143,7 @@ def _channels(report, local):
 def managed(company, domain, pages, *, providers, index, fetch, method='baseline',
             function='finance', enhanced=False, reviewed=(), research=False, routing=None,
             budget=8, compare=False, resolver=None, frozen=None,
-            knowledge=None, identity=None):
+            knowledge=None, identity=None, recorded=None):
     """Compare on identical planned batches or escalate progressively until enough."""
     domain = validate(company,domain,pages)
     if (not re.fullmatch(r"[\w &.,'’()-]{2,160}",company)
@@ -244,9 +244,13 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
                 event['reason'] = gap
             history.append(event)
             attempted.add(provider)
-            if not replay:
+            # A batch recorded before an interruption is reused, never resent or recharged.
+            stored = (None if replay or recorded is None else
+                      recorded(provider,company,domain,dict(job,search_queries=queries)))
+            live = not replay and stored is None
+            if live:
                 quota.pace(provider)
-            reason = None if replay else quota.reserve(provider,digest)
+            reason = quota.reserve(provider,digest) if live else None
             if reason:
                 event['state'] = reason
                 disabled.add(provider)
@@ -257,6 +261,9 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
             if replay:
                 batch = (Batch(frozen[job['batch']]) if job['batch'] in frozen
                          else Batch([], 'missing_batch'))
+            elif stored is not None:
+                batch = stored
+                event['recovered'] = True
             else:
                 batch = fetch(provider,company,domain,dict(job,search_queries=queries))
                 quota.finish(provider,digest,batch)

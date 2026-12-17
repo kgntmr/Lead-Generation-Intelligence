@@ -29,6 +29,54 @@ runs = Table('title_research_runs', m,
     Column('expires_at', DateTime(timezone=True), nullable=False),
     Column('payload', Text, nullable=False))
 
+# P4.4: per-batch execution ledger. Intent is written before a provider call,
+# 'dispatched' immediately before it, the result after it. An interrupted run
+# resumes only when no call has an unknown outcome.
+attempts = Table('title_research_attempts', m,
+    Column('request_id', ForeignKey('lead_requests.id', ondelete='CASCADE'), primary_key=True),
+    Column('company_id', ForeignKey('entities.id'), primary_key=True),
+    Column('attempt', String(64), primary_key=True),
+    Column('state', String(16), nullable=False),
+    Column('remaining', Integer, nullable=False),
+    Column('result', Text, nullable=False),
+    Column('updated_at', DateTime(timezone=True), nullable=False),
+    Column('expires_at', DateTime(timezone=True), nullable=False))
+SPENT = ('dispatched', 'received', 'failed')
+LEASE = timedelta(minutes=10)
+
+
+class UnknownOutcome(Exception):
+    """A provider call was sent and its outcome was never recorded."""
+
+
+def attempt_key(provider, company, domain, job):
+    return fingerprint([provider, company, domain, job.get('batch'), job.get('search_queries')])
+
+
+def spent(c, request_id, company_id=None):
+    q = select(attempts.c.attempt).where(attempts.c.request_id==request_id, attempts.c.state.in_(SPENT))
+    if company_id is not None:
+        q = q.where(attempts.c.company_id==company_id)
+    return len(c.execute(q).all())
+
+
+def recover(c, request_id):
+    """Stale running companies: resume known-safe work, isolate unknown outcomes."""
+    resumable = []
+    stale = c.execute(select(runs.c.company_id).where(runs.c.request_id==request_id,
+        runs.c.state=='running', runs.c.started_at<=utcnow()-LEASE, runs.c.expires_at>utcnow())).scalars().all()
+    for company in stale:
+        states = set(c.execute(select(attempts.c.state).where(attempts.c.request_id==request_id,
+            attempts.c.company_id==company)).scalars())
+        if 'dispatched' in states:
+            c.execute(update(runs).where(runs.c.request_id==request_id,runs.c.company_id==company)
+                      .values(state='interrupted', dispatched=spent(c,request_id,company), payload='{}'))
+            continue
+        c.execute(update(runs).where(runs.c.request_id==request_id,runs.c.company_id==company)
+                  .values(started_at=utcnow()))
+        resumable.append(company)
+    return resumable
+
 
 class Approval(BaseModel):
     """Server-side opt-in for private research. Chat cannot supply provider settings."""
@@ -97,6 +145,8 @@ def prepare(store, request_id):
         # invocation cannot safely be retried after an unknown provider outcome.
         c.execute(update(runs).where(runs.c.expires_at<=utcnow(),runs.c.state!='expired')
                   .values(payload='{}',state='expired'))
+        c.execute(update(attempts).where(attempts.c.expires_at<=utcnow(),attempts.c.result!='{}')
+                  .values(result='{}'))
         companies = []
         ids = c.execute(select(results.c.entity_id).where(results.c.request_id==request_id)
                         .order_by(results.c.status_at_discovery=='provisional',results.c.entity_id).limit(100)).scalars().all()
@@ -107,6 +157,8 @@ def prepare(store, request_id):
                     started_at=utcnow(),expires_at=min(config.expires_at,utcnow()+timedelta(days=7)),
                     state='running',dispatched=0,payload='{}')):
                 companies.append(company)
+        companies += [company for company in recover(c,request_id)
+                      if company not in companies and not store.blocked(c,company)]
         return Capture(body,config,companies) if companies else None
 
 
@@ -235,7 +287,8 @@ def run(store,request_id,capture,fetch,*,fixture=False):
     body,config = capture.body,capture.config
     options = Options(body.custom_titles+[CONCEPTS[t]['label'] for t in body.title_ids],mode=body.match_mode)
     deadline = time.monotonic()+180
-    remaining = config.max_queries
+    with store.engine.connect() as c:
+        remaining = max(0, config.max_queries-spent(c,request_id))
     index = None
 
     def active(c):
@@ -243,9 +296,32 @@ def run(store,request_id,capture,fetch,*,fixture=False):
             wakes.c.request_id==request_id)).scalar_one()!='cancelled')
 
     for cid in capture.companies:
-        dispatched = 0
+        with store.engine.connect() as c:
+            dispatched = prior_calls = spent(c,request_id,cid)
+            expires = c.execute(select(runs.c.expires_at).where(runs.c.request_id==request_id,
+                runs.c.company_id==cid)).scalar_one()
         payload = {}
         state = 'failed'
+
+        def ledger(key, **values):
+            with store.engine.begin() as c:
+                if not insert_once(c,attempts,dict(dict(request_id=request_id,company_id=cid,attempt=key,
+                        result='{}',updated_at=utcnow(),expires_at=expires),**values)):
+                    c.execute(update(attempts).where(attempts.c.request_id==request_id,
+                        attempts.c.company_id==cid,attempts.c.attempt==key)
+                        .values(updated_at=utcnow(),**values))
+
+        def recorded(*args):
+            from .search_manager import Batch
+            with store.engine.connect() as c:
+                row = c.execute(select(attempts.c.state,attempts.c.result).where(
+                    attempts.c.request_id==request_id,attempts.c.company_id==cid,
+                    attempts.c.attempt==attempt_key(*args))).first()
+            if row is None or row.state=='intended':
+                return None
+            if row.state=='dispatched':
+                raise UnknownOutcome('Provider outcome unknown')
+            return Batch(**json.loads(row.result))
         try:
             with store.engine.connect() as c:
                 if not active(c):
@@ -273,7 +349,7 @@ def run(store,request_id,capture,fetch,*,fixture=False):
                         raise PermissionError('Research scope changed')
 
             opts = dict(identity=options,method='targeted',reviewed=scope['aliases'],research='email' in body.target_fields)
-            if config.providers and remaining and time.monotonic()<deadline:
+            if config.providers and (remaining or prior_calls) and time.monotonic()<deadline:
                 if index is None:
                     index = Quotas(Path(os.environ['KW_KLI_QUOTA_PATH']))
                 with ExitStack() as stack:
@@ -286,9 +362,20 @@ def run(store,request_id,capture,fetch,*,fixture=False):
                         guard()
                         if remaining<=0:
                             raise PermissionError('Request search budget exhausted')
+                        key = attempt_key(*args)
+                        ledger(key,state='intended',remaining=remaining)
+                        ledger(key,state='dispatched',remaining=remaining)
                         remaining -= 1
                         dispatched += 1
-                        return source(*args)
+                        try:
+                            batch = source(*args)
+                        except Exception as exc:
+                            ledger(key,state='failed',remaining=remaining,
+                                   result=json.dumps(dict(rows=[],failure=type(exc).__name__)))
+                            raise
+                        ledger(key,state='received',remaining=remaining,result=json.dumps(
+                            dict(rows=batch.rows,failure=batch.failure,retry_after=batch.retry_after)))
+                        return batch
 
                     class Evidence:
                         def observations(self):
@@ -299,7 +386,8 @@ def run(store,request_id,capture,fetch,*,fixture=False):
                     guard()
                     resolver = source.web if config.mx and not fetch and 'email' in body.target_fields else None
                     report = managed(company,domain,pages,index=index,providers=config.providers,fetch=dispatch,
-                        resolver=resolver,knowledge=graph,budget=min(config.per_company,remaining),**opts)
+                        resolver=resolver,knowledge=graph,recorded=recorded,
+                        budget=min(config.per_company,remaining+prior_calls),**opts)
                 state = 'partial' if report['search']['failure'] else 'completed'
             elif pages:
                 report = find(company,domain,pages,observations=prior,**opts)
@@ -315,6 +403,8 @@ def run(store,request_id,capture,fetch,*,fixture=False):
                 people=people,runs=[{k:v for k,v in event.items() if k in
                     ('source','batch','reason','count','state','sha256','queries')}
                     for event in report['methodology']['runs']])
+        except UnknownOutcome:
+            state,payload = 'interrupted',{}
         except PermissionError:
             state = 'blocked'
         except Exception as exc:
@@ -327,6 +417,9 @@ def run(store,request_id,capture,fetch,*,fixture=False):
                 c.execute(update(runs).where(runs.c.request_id==request_id,runs.c.company_id==cid)
                     .values(state=state,dispatched=dispatched,live=bool(dispatched and fetch is None),
                             payload=json.dumps(payload)))
+                # Raw provider rows are only needed to resume this run.
+                c.execute(update(attempts).where(attempts.c.request_id==request_id,
+                    attempts.c.company_id==cid).values(result='{}'))
 
 
 def projected(store,request_id,ids):

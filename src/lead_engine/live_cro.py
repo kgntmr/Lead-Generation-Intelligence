@@ -178,13 +178,72 @@ def main():
     approvals=environment_approvals(args.dataset) if args.from_env else [Approval(**json.loads(args.approval.read_text()))]
     for a in approvals:a.validate()
     store=Store(create_schema=False)
-    if args.refresh and not refresh_due(store):
-        print(json.dumps({'refresh':'skipped_recent_import'}));return
-    for a in approvals:print(json.dumps(acquire(store,a,args.private_root,enabled=True)))
-    if args.refresh:
-        from .site_resolution import Approval as SiteApproval,import_recognition
-        site=SiteApproval.from_env()
-        if site is not None and site.recognition_lists:print(json.dumps({'recognition':import_recognition(store,site)}))
+    if not args.refresh:
+        for a in approvals:print(json.dumps(acquire(store,a,args.private_root,enabled=True)))
+        return
+    raise SystemExit(scheduled_refresh(store,approvals,args.private_root))
+
+
+REFRESH_LOCK=0x4B4C4943  # One registry refresh at a time across all replicas.
+
+
+class RefreshLock:
+    """Single-run guard. PostgreSQL advisory lock; file lock for local stores."""
+    def __init__(self,store,root):
+        self.store,self.root,self.held=store,Path(root),None
+
+    def __enter__(self):
+        if self.store.engine.dialect.name=='postgresql':
+            from sqlalchemy import text
+            conn=self.store.engine.connect()
+            if conn.execute(text('SELECT pg_try_advisory_lock(:k)'),{'k':REFRESH_LOCK}).scalar():
+                self.held=('pg',conn);return True
+            conn.close();return False
+        import fcntl
+        self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        fd=os.open(self.root/'.refresh.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd);return False
+        self.held=('file',fd);return True
+
+    def __exit__(self,*exc):
+        if self.held is None:return False
+        kind,handle=self.held
+        if kind=='pg':
+            from sqlalchemy import text
+            handle.execute(text('SELECT pg_advisory_unlock(:k)'),{'k':REFRESH_LOCK});handle.close()
+        else:
+            import fcntl
+            fcntl.flock(handle,fcntl.LOCK_UN);os.close(handle)
+        self.held=None;return False
+
+
+def scheduled_refresh(store,approvals,root,*,acquire_fn=None,emit=print):
+    """Scheduled companies refresh. Returns a process exit status.
+
+    A concurrent run exits without work. A failure keeps the last usable
+    snapshot (acquire validates before replacing it) and emits one structured
+    alert line with a non-zero status for the scheduler to surface.
+    """
+    acquire_fn=acquire_fn or acquire
+    with RefreshLock(store,root) as locked:
+        if not locked:
+            emit(json.dumps({'refresh':'skipped_concurrent_run'}));return 0
+        if not refresh_due(store):
+            emit(json.dumps({'refresh':'skipped_recent_import'}));return 0
+        try:
+            for a in approvals:emit(json.dumps(acquire_fn(store,a,root,enabled=True)))
+            from .site_resolution import Approval as SiteApproval,import_recognition
+            site=SiteApproval.from_env()
+            if site is not None and site.recognition_lists:emit(json.dumps({'recognition':import_recognition(store,site)}))
+        except Exception as exc:  # Alert, never partial success.
+            emit(json.dumps({'refresh':'failed','alert':True,'error':type(exc).__name__,
+                             'at':datetime.now(timezone.utc).isoformat()}))
+            return 1
+    emit(json.dumps({'refresh':'completed'}))
+    return 0
 
 def refresh_due(store,hours=20):
     """A1 daily refresh is idempotent: an unchanged snapshot replays, and a
