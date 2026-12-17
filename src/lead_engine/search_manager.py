@@ -87,6 +87,12 @@ class Budget:
 
 
 def _enough(report, function):
+    if report.get('identity_v2'):
+        # Stop early only for a confirmed requested-title match with a channel.
+        return any(row['title_match'] in ('exact', 'equivalent') and row['identity_confidence'] == 'high'
+                   and row['contact_linkedin_profile_url']
+                   and (row['contact_email_address'] or row['contact_phone_number'])
+                   for row in report['rows'])
     return any(row['role_concept'].startswith(FUNCTION[function])
                and row['contact_linkedin_profile_url']
                and (row['contact_email_address'] or row['contact_phone_number'])
@@ -102,8 +108,10 @@ def _key(row):
 
 def _channels(report, local):
     """Only supplied first-party documents can substantiate a direct channel."""
-    for row in report['rows']:
-        matches = [r for r in local['rows'] if all(r[k]==row[k] for k in (
+    local_rows = local['rows']+[r for rows in local.get('sections', {}).values() for r in rows]
+    groups = [('rows', report['rows'])]+[(k, v) for k, v in report.get('sections', {}).items()]
+    for row in [r for _, rows in groups for r in rows]:
+        matches = [r for r in local_rows if all(r[k]==row[k] for k in (
             'contact_first_name','contact_last_name','role_concept')) and
             (not r['contact_linkedin_profile_url'] or not row['contact_linkedin_profile_url']
              or r['contact_linkedin_profile_url']==row['contact_linkedin_profile_url'])]
@@ -118,8 +126,14 @@ def _channels(report, local):
                     row['email_origin'] = 'none'
         if row['selection_basis']=='direct' and not (row['contact_email_address'] or row['contact_phone_number']):
             row['selection_basis']='profile_reference'
-    report['rows'] = [r for r in report['rows'] if any(r[k] for k in
-        ('contact_linkedin_profile_url','contact_email_address','contact_phone_number'))]
+    local_sites = {u for r in local_rows for u in r['identity_sources']}
+    def keep(rows):
+        return [r for r in rows if (r['selection_basis']=='employer_mention'
+                and local_sites.intersection(r['identity_sources'])) or any(r[k] for k in
+            ('contact_linkedin_profile_url','contact_email_address','contact_phone_number'))]
+    report['rows'] = keep(report['rows'])
+    for key, rows in groups[1:]:
+        report['sections'][key] = keep(rows)
     report['stages'].update(returned=len(report['rows']),
         published=sum(bool(r['contact_email_address']) for r in report['rows']),
         direct_lines=sum(bool(r['contact_phone_number']) for r in report['rows']))
@@ -129,7 +143,7 @@ def _channels(report, local):
 def managed(company, domain, pages, *, providers, index, fetch, method='baseline',
             function='finance', enhanced=False, reviewed=(), research=False, routing=None,
             budget=8, compare=False, resolver=None, frozen=None,
-            knowledge=None):
+            knowledge=None, identity=None):
     """Compare on identical planned batches or escalate progressively until enough."""
     domain = validate(company,domain,pages)
     if (not re.fullmatch(r"[\w &.,'’()-]{2,160}",company)
@@ -143,11 +157,22 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
         raise ValueError('Replay accepts frozen Parallel batches only')
     providers = [p for p in LIMITS if p in providers]
     plan = search_plan(company,domain,method,function,reviewed=reviewed)
+    observations = ()
+    adaptive = identity is not None and not replay and not compare
+    if identity is not None and not replay:
+        from .title_search import title_plan, choose
+        plan = title_plan(plan, company, domain, identity, reviewed)
     hint = None
     if knowledge is not None:
         if (company, domain) != (knowledge.company, knowledge.domain):
             raise ValueError('Research graph scope mismatch')
-        if not compare:
+        if adaptive:
+            observations = knowledge.observations()
+            departed = {r['value']['name'] for r in observations if r['predicate']=='departure_report'}
+            hint = next((r['value']['concept'] for r in observations if
+                         r['predicate']=='employer_mention' and r['value']['name'] not in departed
+                         and identity.matcher.classify(r['value']['title'])['match'] in ('exact','equivalent')), None)
+        elif not compare:
             hint = knowledge.hint(function)
             if hint:
                 # The only graph-derived text is a fixed taxonomy label. Keep
@@ -162,6 +187,9 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
                        function,enhanced,reviewed,research,routing['status'],resolver is not None,budget,compare])
     if knowledge is not None:
         key = fingerprint([key,'research-graph-1',hint])
+    if identity is not None:
+        from .employer_identity import reviewed_key
+        key = fingerprint([key,*identity.key(),observations,reviewed_key(reviewed)])
     cached = None if replay else index.get(key)
     if cached is not None:
         cached['index_hit'] = True
@@ -174,7 +202,7 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
     quota = None if replay else Budget(index)
     def score(rows):
         return project(company,domain,pages,rows,routing,research=research,function=function,
-                       enhanced=enhanced,reviewed=reviewed)
+                       enhanced=enhanced,reviewed=reviewed,identity=identity,observations=observations)
 
     local = report = score([])
     batches = {p:[] for p in providers}
@@ -187,7 +215,10 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
     web = set(providers)-LOCATORS
     if compare:
         plan.sort(key=lambda j: {0:0,5:1,1:2,2:3}.get(j['batch'],4))
-    for job in plan:
+    remaining = list(plan)
+    while remaining:
+        job, gap = (choose(remaining, report, prior_card=bool(hint)) if adaptive
+                    else (remaining.pop(0), None))
         if compare and calls and budget-calls < len(web-disabled):
             stop = 'budget'
             break
@@ -209,6 +240,8 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
             digest = fingerprint([provider,company,domain,queries])
             event = dict(source=provider,batch=None if provider in LOCATORS else job['batch'],
                          queries=queries,attempted=False)
+            if gap and provider not in LOCATORS:
+                event['reason'] = gap
             history.append(event)
             attempted.add(provider)
             if not replay:
@@ -279,7 +312,10 @@ def managed(company, domain, pages, *, providers, index, fetch, method='baseline
                          providers=providers,runs=history,budget=budget,compare=compare,
                          local_contacts=len(local['rows']),enhanced=enhanced,reviewed_aliases=list(reviewed)))
     if knowledge is not None:
-        selected = {r['contact_linkedin_profile_url'].casefold() for r in report['rows']}
+        selected = {r['contact_linkedin_profile_url'].casefold()
+                    for group in [report['rows'], *report.get('sections', {}).values()] for r in group}
+        selected.update(r['url'] for r in report.get('diagnostics', {}).get('profiles', [])
+                        if r['decision']=='rejected')
         references = {u.casefold() for row in combined if (u:=linkedin_reference(row['url']))}
         report['unresolved_profiles'] = sorted(references-selected)
         report['methodology']['knowledge_role'] = hint

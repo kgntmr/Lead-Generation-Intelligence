@@ -54,7 +54,7 @@ def sheet(headers,rows,*,filter_rows=True):
     parts.append('</worksheet>')
     return ''.join(parts)
 
-def render_xlsx(rows,metadata):
+def render_xlsx(rows,metadata,*,research_rows=None):
     if len(rows)>MAX_ROWS:raise ValueError('Spreadsheet exceeds request row limit')
     seen=set();unique=[]
     for row in rows:
@@ -69,16 +69,36 @@ def render_xlsx(rows,metadata):
         ('Generated UTC',metadata.get('generated_at','')),
         ('Interpretation','Current reviewed projection only; blank fields are unknown. Company fallbacks are not verified named contacts.'),
         ('Completeness','A pending, running, failed or empty result is not a successful completed lead discovery.')]
-    types=XML+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+''.join(f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in (1,2))+'</Types>'
+    sheets=[('Leads',sheet(FIELDS,[[r.get(k,'') for k in FIELDS] for r in unique]))]
+    if research_rows is not None:
+        summary.extend([('Unreviewed research rows',len(research_rows)),
+            ('Research guidance','Research sheets contain pending leads only. Confidence describes identity evidence. Predicted emails are unverified. Review before use.')])
+    sheets.append(('Request summary',sheet(['Field','Value'],summary,filter_rows=False)))
+    if research_rows is not None:
+        fields=['company','domain','name','title','requested','match','confidence','profile',
+                'phone','published','predicted','mailbox','routing','sources']
+        labels=['Company','Domain','Name','Job title','Requested title','Title match','Identity confidence',
+                'Profile reference','Published phone','Published email','Predicted email (unverified)',
+                'Mailbox check','Domain routing','Sources']
+        for section,name in [('main','Pending matches'),('executive_fallback','Executive fallback'),
+                             ('operations_fallback','Operations fallback')]:
+            group=[r for r in research_rows if r['section']==section]
+            if len(group)>300:
+                raise ValueError('Research sheet exceeds request limit')
+            values=[[chr(10).join(r[k]) if k=='sources' else r[k] for k in fields] for r in group]
+            sheets.append((name,sheet(labels,values)))
+    numbers=range(1,len(sheets)+1)
+    types=XML+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+''.join(f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in numbers)+'</Types>'
     relns='http://schemas.openxmlformats.org/package/2006/relationships'
     root=XML+f'<Relationships xmlns="{relns}"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>'
-    workbook=XML+f'<workbook xmlns="{NS}" xmlns:r="{REL}"><bookViews><workbookView/></bookViews><sheets><sheet name="Leads" sheetId="1" r:id="rId1"/><sheet name="Request summary" sheetId="2" r:id="rId2"/></sheets></workbook>'
-    rels=XML+f'<Relationships xmlns="{relns}">'+''.join(f'<Relationship Id="rId{i}" Type="{REL}/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in (1,2))+f'<Relationship Id="rId3" Type="{REL}/styles" Target="styles.xml"/></Relationships>'
+    tabs=''.join(f'<sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>' for i,(name,_) in enumerate(sheets,1))
+    workbook=XML+f'<workbook xmlns="{NS}" xmlns:r="{REL}"><bookViews><workbookView/></bookViews><sheets>{tabs}</sheets></workbook>'
+    rels=XML+f'<Relationships xmlns="{relns}">'+''.join(f'<Relationship Id="rId{i}" Type="{REL}/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in numbers)+f'<Relationship Id="rId{len(sheets)+1}" Type="{REL}/styles" Target="styles.xml"/></Relationships>'
     styles=XML+f'<styleSheet xmlns="{NS}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF176B5C"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
     buf=io.BytesIO()
     with zipfile.ZipFile(buf,'w',compression=zipfile.ZIP_DEFLATED) as z:
         for path,body in {'[Content_Types].xml':types,'_rels/.rels':root,'xl/workbook.xml':workbook,'xl/_rels/workbook.xml.rels':rels,'xl/styles.xml':styles,
-            'xl/worksheets/sheet1.xml':sheet(FIELDS,[[r.get(k,'') for k in FIELDS] for r in unique]),
-            'xl/worksheets/sheet2.xml':sheet(['Field','Value'],summary,filter_rows=False)}.items():z.writestr(path,body)
+            **{f'xl/worksheets/sheet{i}.xml':data for i,(_,data) in enumerate(sheets,1)}
+        }.items():z.writestr(path,body)
     if buf.tell()>MAX_BYTES:raise ValueError('Spreadsheet exceeds file size limit')
     return buf.getvalue()

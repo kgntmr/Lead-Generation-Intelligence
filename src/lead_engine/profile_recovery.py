@@ -454,6 +454,9 @@ def combine(people, staff):
                 conflict.add(key)
         if key not in conflict:
             for field in ('url','site_email','site_source','site_phone','phone_source','adapters'):
+                if (field=='site_source' and entry.get('title_match') and existing.get('site_email')
+                        and existing.get('site_source') and not entry.get('site_email')):
+                    continue
                 if entry.get(field):
                     existing[field]=entry[field]
     return sorted((p for key,p in rows.items() if key not in conflict),key=lambda p:(
@@ -461,13 +464,18 @@ def combine(people, staff):
         not p.get('site_source'),p['rank'],p['url']))
 
 
-def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function='finance',infer=True,enhanced=False,reviewed=()):
+def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function='finance',infer=True,enhanced=False,reviewed=(),identity=None,observations=()):
+    """Rank pending candidates. identity (identity_v2.Options) opts into v2 matching."""
     stats=Counter()
     target={'finance':'finance.', 'operations':'ops.', 'it':'it.', 'executive':'exec.'}[function]
     domain=item['company_domain']
     if not valid_domain(domain) or len(results)>130 or len(pages)>8:
         raise ValueError('Invalid domain or evidence budget')
-    directories=list(first_party(domain,pages,results))
+    current=pages
+    if identity is not None:
+        from .reconcile_v2 import current_pages
+        current=list(current_pages(pages))
+    directories=list(first_party(domain,current,results))
     staff=list(staff_directory(directories,domain))
     staff.extend(supported_records(adapter_records,directories,ROLES,clean_name))
     # Resolve duplicate lines across the whole directory before ranking by title.
@@ -478,18 +486,43 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
             staff.append(dict(name=name,title=entry['title'],concept=concept,url='',
                               site_phone=entry['phone'],phone_source=entry['source'],rank=100,
                               evidence=name+' — '+entry['title'],start=''))
-    if enhanced:
+    manual=[]
+    if enhanced or identity is not None:
         from .research_review import employer_cards,variants,conflicts
-        staff.extend(employer_cards(pages,domain,item['company_name'],reviewed))
+        staff.extend(employer_cards(current,domain,item['company_name'],reviewed,identity=identity))
+    if identity is not None:
+        from . import identity_v2
+        from .reconcile_v2 import employer_records, resolve_records, apply_graph
+        staff.extend(employer_records(pages,domain,item['company_name'],reviewed,identity,manual))
+        # Reviewed alternative websites publish names and roles, never channels.
+        for alternate in getattr(reviewed,'domains',()):
+            alt_pages=[p for p in pages if source_host(p['url'])==alternate]
+            alt_pages+=[dict(url=r['url'],excerpt=r['excerpt']) for r in results if source_host(r['url'])==alternate]
+            for entry in employer_records(alt_pages,alternate,item['company_name'],reviewed,identity,manual):
+                entry.pop('site_email',None)
+                entry['alternate_site']=alternate
+                staff.append(entry)
+        before=len(staff)
+        staff=identity_v2.classify_staff(staff,identity)
+        stats['v2_staff_not_requested']=before-len(staff)
     mail_owners=defaultdict(set)
     for entry in staff:
         if entry.get('site_email'):
             mail_owners[entry['site_email']].add(person_key(entry['name']))
-    candidates=profiles(results,item['company_name'],stats,reviewed=reviewed)
-    people=combine(candidates,staff)
-    stats['identity_conflicts']=len({person_key(p['name']) for p in candidates+staff})-len(people)
+    diagnostics=None
+    if identity is None:
+        candidates=profiles(results,item['company_name'],stats,reviewed=reviewed)
+    else:
+        candidates,records,funnel=identity_v2.profiles(results,item['company_name'],identity,stats,reviewed=reviewed)
+        diagnostics=dict(funnel=funnel,profiles=records)
+        staff=resolve_records(candidates,staff,manual)
+    # Namesakes stay separate and never combine with an employer record.
+    ambiguous=[p for p in candidates if p.get('ambiguous')]
+    people=combine([p for p in candidates if not p.get('ambiguous')],staff)
+    stats['identity_conflicts']=len({person_key(p['name']) for p in candidates+staff if not p.get('ambiguous')})-len(people)
+    people+=ambiguous
     review={}
-    if enhanced:
+    if enhanced or identity is not None:
         departures=[hit for person in people if (hit:=conflicts(person,results,(item['company_name'],*reviewed)))]
         disputed={person_key(d['name']) for d in departures}
         people=[p for p in people if person_key(p['name']) not in disputed]
@@ -497,14 +530,26 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
         for person in people:
             if person['url'] and person['url'] not in discovered:
                 person['reference_only']=True
-        review['manual_review']=departures+variants(people)
+        review['manual_review']=manual+departures+variants(people)
     stats['ranked']=len(people)
-    corroboration(people,item['company_name'],domain,results,ROLES,source_host)
+    roles=ROLES
+    if identity is not None:
+        roles=dict(ROLES)
+        for person in people:
+            roles.setdefault(person['title'].casefold(),person['concept'])
+    corroboration(people,item['company_name'],domain,results,roles,source_host)
     def rank(person):
         concept=person['concept']
         index=PRIORITY.index(concept) if concept in PRIORITY else len(PRIORITY)
         return (function!='finance' and not concept.startswith(target),index//5, -person['evidence_score'], index, person['rank'], person['url'])
-    people.sort(key=rank)
+    if identity is None:
+        people.sort(key=rank)
+    else:
+        people=apply_graph(people,observations,review['manual_review'],domain)
+        people=identity_v2.order([identity_v2.finalize(person) for person in people])
+    caps=identity_v2.CAPS if identity is not None else {'main':3}
+    placed=Counter()
+    dropped={}
     documents=[(r['url'],re.sub(r'\s+',' ',r['excerpt'])) for r in directories]
     found=addresses(domain,documents) if infer else {}
     signals=[]
@@ -523,14 +568,20 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
                 external[address].add(result['url'])
     rows=[]
     for person in people:
-        if len(rows)>=3:
+        section=person.get('section','main')
+        if placed[section]>=caps[section]:
             stats['past_limit']+=1
+            dropped[person['url']]='past_limit'
             continue
         email,refs=observed_roles(person,domain,documents)
+        if person.get('ambiguous'):
+            # No channel transfer between unresolved namesakes.
+            email,refs='',[]
         phone=person.get('site_phone','')
         phone_refs=[person['phone_source']] if phone else []
         if person.get('site_email'):
             if email and email!=person['site_email']:
+                dropped[person['url']]='email_conflict'
                 continue
             email=person['site_email']
             refs=sorted(set(refs)|{person['site_source']})
@@ -538,21 +589,26 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
             email,refs='',[]
         if mx in {'NO_MAIL_SERVICE','DOMAIN_NOT_FOUND'}:
             email,refs='',[]
-        if not (email or phone or person['url']):
+        if identity is not None and section=='review':
+            email,refs,phone,phone_refs='',[],'',[]
+        if not (email or phone or person['url'] or identity is not None and person.get('site_source')):
             stats['no_channel']+=1
+            dropped[person['url']]='no_channel'
             continue
         basis='direct' if email or phone else 'employer_profile' if person.get('site_source') else 'headline'
-        if shortlist and basis=='headline' and not person.get('headline'):
+        if identity is not None and not (email or phone or person['url']):
+            basis='employer_mention'
+        if shortlist and identity is None and basis=='headline' and not person.get('headline'):
             # No promotion from mere repetitions of a profile or copied directory.
             if person['publisher_count']<2 or not (person.get('start') or 'employer' in person['source_kinds']):
                 stats['withheld_without_headline']+=1
                 continue
             basis='corroborated_position'
             stats[basis]+=1
-        hypotheses=[] if email or not infer else mail_hypotheses(person,domain,found,signals,people,mx)
+        hypotheses=[] if email or not infer or person.get('ambiguous') else mail_hypotheses(person,domain,found,signals,people,mx)
         hypotheses=[h for h in hypotheses if not mail_owners.get(h['email'],set())-{person_key(person['name'])}]
         first,last=person['name'].split(' ',1)
-        if infer and not email and mx not in {'DOMAIN_NOT_FOUND','NO_MAIL_SERVICE'}:
+        if infer and not email and not person.get('ambiguous') and mx not in {'DOMAIN_NOT_FOUND','NO_MAIL_SERVICE'}:
             occupied={local for other in people if other is not person for local in local_parts(other).values()}
             direct={}
             for rule,local in local_parts(person).items():
@@ -579,6 +635,8 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
                                          rule=rule,sources=sorted(set(matching)))
             if len(direct)==1:
                 hypotheses=(list(direct.values())+[h for h in hypotheses if h['email'] not in direct])[:3]
+        if identity is not None and section=='review':
+            hypotheses=[]
         rows.append(dict(company_domain=domain,contact_first_name=first,contact_last_name=last,
             contact_job_title=person['title'],contact_linkedin_profile_url=person['url'],
             profile_evidence=person['evidence'],selection_basis=basis,contact_email_address=email,email_sources=refs,
@@ -588,16 +646,44 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
             adapters=person.get('adapters',[]),role_concept=person['concept'],
             email_origin='published' if email else 'none',
             mailbox='NOT_CHECKED',routing=mx,review='pending'))
+        placed[section]+=1
+        if identity is not None:
+            rows[-1].update(identity_v2.row_fields(person,identity),section=section)
     if len({r['contact_phone_number'] for r in rows if r['contact_phone_number']})<sum(bool(r['contact_phone_number']) for r in rows):
         for row in rows:
             row.update(contact_phone_number='',phone_sources=[])
+    extra={}
+    if identity is not None:
+        sections={key:[r for r in rows if r['section']==key] for key in caps if key!='main'}
+        rows=[r for r in rows if r['section']=='main']
+        extra=dict(sections=sections,identity_v2=identity.describe(),
+                   diagnostics=identity_v2.outcomes(diagnostics,candidates,people,dict(main=rows,**sections),dropped))
     stats.update(returned=len(rows), published=sum(bool(r['contact_email_address']) for r in rows),
                  direct_lines=sum(bool(r['contact_phone_number']) for r in rows))
     return dict(id=item['id'],rows=rows,pages=len(pages),public_results=len(results),
-                stages=dict(stats),withheld_without_headline=stats['withheld_without_headline'],**review)
+                stages=dict(stats),withheld_without_headline=stats['withheld_without_headline'],**review,**extra)
 
 
-def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=False,managed_method=None,control_method=None):
+def load_batches(discovery,ident,ledger):
+    """Frozen result batches for one opaque company ID, validated and hashed."""
+    batches={}
+    for i in range(13):
+        f=discovery/f'{ident}-{i}.json'
+        if not f.exists():
+            continue
+        batch=read_json(f)
+        if (not isinstance(batch,list) or len(batch)>10 or
+            any(not isinstance(row,dict) or not {'url','title','excerpt'}<=row.keys()
+                or not row.keys()<={'url','title','excerpt','date'}
+                or any(not isinstance(row[key],str) or len(row[key])>20000
+                       for key in ('url','title','excerpt')) for row in batch)):
+            raise ValueError('Invalid result batch')
+        batches[i]=batch
+        ledger[f.name]=sha(f)
+    return batches
+
+
+def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=False,managed_method=None,control_method=None,identity=None):
     from .research_plan import METHODS
     method = managed_method or control_method
     if method and (method not in METHODS or (managed_method and control_method) or adapters):
@@ -617,28 +703,17 @@ def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=Fal
     ledger={}
     for item in items:
         ident=item['id']
-        results=[]
-        batches={}
-        for i in range(13):
-            f=discovery/f'{ident}-{i}.json'
-            if not f.exists():
-                continue
-            batch=read_json(f)
-            if (not isinstance(batch,list) or len(batch)>10 or
-                any(not isinstance(row,dict) or not {'url','title','excerpt'}<=row.keys()
-                    or not row.keys()<={'url','title','excerpt','date'}
-                    or any(not isinstance(row[key],str) or len(row[key])>20000
-                           for key in ('url','title','excerpt')) for row in batch)):
-                raise ValueError('Invalid result batch')
-            batches[i]=batch
-            ledger[f.name]=sha(f)
-            results.extend(batch)
+        batches=load_batches(discovery,ident,ledger)
+        results=[row for i in sorted(batches) for row in batches[i]]
         status=routing.get(item['company_domain'],{}).get('status','UNKNOWN')
         if status not in {'UNKNOWN','DOMAIN_NOT_FOUND','NO_MAIL_SERVICE','MX_PRESENT'}:
             raise ValueError('Unrecognized DNS state')
         pages_for_company=corpus.get(ident,[])
+        if identity and any('pdf_base64' in page for page in pages_for_company):
+            from .reconcile_v2 import decode_pages
+            pages_for_company=decode_pages(pages_for_company,item['company_name'],item['company_domain'])
         if not method:
-            prediction=recover(item,pages_for_company,results,status,adapter_records=agreed.get(ident,()),enhanced=enhanced)
+            prediction=recover(item,pages_for_company,results,status,adapter_records=agreed.get(ident,()),enhanced=enhanced,identity=identity)
         elif item['company_domain']=='linktr.ee':
             prediction=dict(id=ident,rows=[],pages=len(pages_for_company),search={'failure':'shared_domain'})
         else:
@@ -649,11 +724,11 @@ def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=Fal
             if managed_method:
                 prediction=managed(company,domain,pages_for_company,providers=['parallel'],
                     fetch=None,index=None,method=method,enhanced=enhanced,research=True,
-                    routing=routing,budget=5,frozen=batches)
+                    routing=routing,budget=5,frozen=batches,identity=identity)
             else:
                 validate(company,domain,pages_for_company)
                 selected=[r for i in METHODS[method] for r in batches.get(i,())]
-                prediction=project(company,domain,pages_for_company,selected,routing,research=True,enhanced=enhanced)
+                prediction=project(company,domain,pages_for_company,selected,routing,research=True,enhanced=enhanced,identity=identity)
                 prediction['search']=dict(failure=None if set(METHODS[method])<=batches.keys() else 'missing_batch')
             prediction['id']=ident
         predictions.append(prediction)
@@ -661,7 +736,8 @@ def run(inputs,pages,discovery,mx_file,out,revision,adapters=None,*,enhanced=Fal
         reference_sha256=cohort['reference_sha256'],corpus_sha256=sha(pages),routing_sha256=sha(mx_file),
         results_sha256=ledger,adapter_sha256=adapter_hashes,predictions=predictions,
         **({'review_version':'review-v2'} if enhanced else {}),
-        **({'method':method,'managed':bool(managed_method)} if method else {})))
+        **({'method':method,'managed':bool(managed_method)} if method else {}),
+        **({'identity_v2':identity.describe()} if identity is not None else {})))
     freeze(out,out.with_suffix('.freeze.json'))
 
 
@@ -676,7 +752,12 @@ def main():
     comparison.add_argument('--control-method',choices=METHODS,help='Replay the original finder with the same five batches')
     parser.add_argument('--adapters',type=Path)
     parser.add_argument('--revision',required=True)
-    run(**vars(parser.parse_args()))
+    from .identity_v2 import add_arguments, from_arguments
+    add_arguments(parser)
+    args=vars(parser.parse_args())
+    args['identity']=from_arguments(parser,args.pop('identity_v2'),args.pop('title'),args.pop('title_match'),
+                                    args.pop('title_taxonomy'),'finance')
+    run(**args)
 
 
 if __name__=='__main__':

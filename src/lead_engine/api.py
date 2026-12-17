@@ -15,7 +15,7 @@ from .store import Store, entities, claims
 from .production_store import source_policies,jobs,audit_event
 from .intelligence import accounts,dossier,search,signals,ACCOUNT_KINDS,PUBLIC_FIELDS
 from .graph import company_neighbors
-from . import demand,contact_queue,watchlists,publisher_discovery
+from . import title_research,demand,contact_queue,watchlists,publisher_discovery
 from .titles import CONCEPTS
 
 class SearchRequest(BaseModel):
@@ -172,6 +172,9 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             research={**research,'state':'blocked_no_companies',
                 'blocker':result['selection_outcome'],
                 'selection_retry_available':result['selection_retry_available']}
+        if result.get('identity_v2'):
+            # Put small research receipts before potentially large company lists in MCP.
+            result={'id':ident,'state':result['state'],'research':research,**result}
         result['research']=research
         # The selector itself is always graph-based; the overall request can
         # subsequently execute live approved-source discovery. Report receipts,
@@ -183,9 +186,15 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         if live_collection:result['mode']='existing_graph_with_live_collection'
         elif live_search:result['mode']='existing_graph_with_live_publisher_search'
         return result
-    def start_research(ident,actor):
+    def start_research(ident,u):
+        actor=u['sub']
         try:selection=research_state(ident,actor)
         except KeyError:raise HTTPException(404,'Request unavailable') from None
+        if selection.get('identity_v2'):
+            if 'owner' not in u['roles']:
+                raise HTTPException(403,'Private research requires owner access')
+            if not title_research.approval() or contact_reader is None:
+                raise HTTPException(503,'Private title research is not enabled')
         if selection['state']!='completed':raise HTTPException(409,'Finish company selection first')
         if not selection['selected_companies']:
             if selection['research']['state']!='blocked_no_companies':
@@ -200,7 +209,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         return contact_queue.state(store,ident)
     @app.post('/v1/lead-requests/{ident}/research',status_code=202)
     def research(ident:str,u=Depends(lead_access)):
-        return start_research(ident,u['sub'])
+        return start_research(ident,u)
     @app.get('/v1/lead-requests/{ident}/research')
     def research_status(ident:str,u=Depends(lead_access)):
         try:return research_state(ident,u['sub'])['research']
@@ -291,15 +300,44 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         return demand.recent_requests(store,u['sub'],limit)
     @app.post('/v1/lead-requests',status_code=202)
     def create_request(body:demand.LeadRequest,u=Depends(demand_role)):
+        if body.identity_v2:
+            if 'owner' not in u['roles']:
+                raise HTTPException(403,'Private research requires owner access')
+            if not title_research.approval() or contact_reader is None or not configured():
+                raise HTTPException(503,'Private title research is not enabled')
         if body.person_id:
             # Individual watch requests are created through the existing
             # reviewed watch workflow; arbitrary scoped IDs are not accepted.
             raise HTTPException(403,'Professional scope requires an approved watch')
         try:return {'id':demand.submit(store,u['sub'],body)}
         except ValueError:raise HTTPException(409,'Request conflict or capacity limit')
+    def title_rows(ident,u,state):
+        if (not state.get('identity_v2') or 'owner' not in u['roles'] or contact_reader is None
+                or state['research']['state']=='cancelled' or not title_research.approval()):
+            return None
+        ids={r['id'] for r in state['qualified']+state['provisional']}
+        return title_research.projected(contact_reader,ident,ids)
+
+    def title_counts(ident,u,state):
+        progress=state['research'].get('title_research')
+        if not progress:
+            return state
+        if state['research']['state']=='cancelled':
+            progress['state']='cancelled'
+            return state
+        rows=title_rows(ident,u,state)
+        if rows is None:
+            progress['state']='unavailable'
+        else:
+            for section in ('main','executive_fallback','operations_fallback'):
+                progress['matches' if section=='main' else section]=sum(r['section']==section for r in rows)
+            progress['predicted_emails']=sum(bool(r['predicted']) for r in rows)
+            progress['published_emails']=sum(bool(r['published']) for r in rows)
+        return state
+
     @app.get('/v1/lead-requests/{ident}')
     def request_status(ident:str,u=Depends(demand_role)):
-        try:return research_state(ident,u['sub'])
+        try:return title_counts(ident,u,research_state(ident,u['sub']))
         except KeyError:raise HTTPException(404,'Request unavailable')
     @app.post('/v1/lead-requests/{ident}/advance')
     def request_advance(ident:str,u=Depends(demand_role)):
@@ -309,10 +347,10 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             research_state_now=r['research']['state']
             should_wake=research_state_now=='not_requested' or (advanced and research_state_now=='blocked_no_approved_sources')
             if r['state']=='completed' and r['selected_companies'] and set(u['roles'])&{'owner','lead_user'} and configured() and should_wake:
-                try:r['research']=start_research(ident,u['sub'])
+                try:r['research']=start_research(ident,u)
                 except HTTPException as exc:
                     r['research']={**contact_queue.state(store,ident),'wake_error':'worker_dispatch_unavailable' if exc.status_code==503 else 'worker_request_rejected'}
-            return r
+            return title_counts(ident,u,r)
         except KeyError:raise HTTPException(404,'Request unavailable')
     def request_change(ident:str,action:Literal['cancel','resume'],u):
         try:
@@ -377,12 +415,14 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         from .spreadsheet_export import render_xlsx,MIME
         from .store import now
         from fastapi.responses import Response
-        state=request_status(ident,u)
+        try:state=research_state(ident,u['sub'])
+        except KeyError:raise HTTPException(404,'Request unavailable') from None
         data=contacts(ident,u,decision_makers_only)
+        research_rows=None if decision_makers_only else title_rows(ident,u,state)
         try:
             body=render_xlsx(data['items'],{'request_id':ident,'state':state['state'],
                 'research_state':state.get('research',{}).get('state','unknown'),
-                'target':state['target'],'generated_at':now()})
+                'target':state['target'],'generated_at':now()},research_rows=research_rows)
         except ValueError:raise HTTPException(422,'Reviewed spreadsheet exceeds format limits') from None
         return Response(body,media_type=MIME,headers={'Content-Disposition':'attachment; filename="komodoworks-leads.xlsx"'})
     @app.get('/v1/lead-requests/{ident}/spreadsheet')
@@ -398,7 +438,8 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         def mcp_spreadsheet(ident:str,u=Depends(mcp_auth)):
             return spreadsheet_response(ident,u)
         attach(app,mcp_auth,create=create_request,advance=request_advance,status=request_status,list_requests=list_requests,
-               contacts=contacts,research=research,cancel=research_cancel,titles=title_options)
+               contacts=contacts,research=research,cancel=research_cancel,titles=title_options,
+               title_enabled=lambda: bool(contact_reader is not None and configured() and title_research.approval()))
     static=Path(__file__).parent/'static';app.mount('/assets',StaticFiles(directory=static),name='assets')
     @app.get('/')
     def index():return FileResponse(static/'index.html')

@@ -33,7 +33,7 @@ KW_DATABASE_URL="$KW_MIGRATION_DATABASE_URL" alembic upgrade head
 KW_DATABASE_URL="$KW_MIGRATION_DATABASE_URL" alembic current
 python deploy/provision_roles.py
 ```
-Expected revision: 0012_role_index. Provision requires KW_API_DB_PASSWORD and KW_WORKER_DB_PASSWORD. For the contact stage, inject KW_CONTACT_READER_DB_PASSWORD, KW_CONTACT_WORKER_DB_PASSWORD, KW_CONTACT_REVIEWER_DB_PASSWORD and KW_CONTACT_VERIFIER_DB_PASSWORD as appropriate; missing optional credentials do not silently create logins. Existing runtime logins cause the bootstrap to fail rather than rotate secrets; apply a separately reviewed roles.sql/grant reconciliation and credential rotation procedure. Confirm restricted memberships, RLS, no table ownership/administrator privileges. Never put migration credentials in runtime services.
+Expected revision: 0013_title_research. Provision requires KW_API_DB_PASSWORD and KW_WORKER_DB_PASSWORD. For the contact stage, inject KW_CONTACT_READER_DB_PASSWORD, KW_CONTACT_WORKER_DB_PASSWORD, KW_CONTACT_REVIEWER_DB_PASSWORD and KW_CONTACT_VERIFIER_DB_PASSWORD as appropriate; missing optional credentials do not silently create logins. Existing runtime logins cause the bootstrap to fail rather than rotate secrets; apply a separately reviewed roles.sql/grant reconciliation and credential rotation procedure. Confirm restricted memberships, RLS, no table ownership/administrator privileges. Never put migration credentials in runtime services.
 
 ## 3a. Populate the company graph (separate finite owner task)
 
@@ -124,3 +124,18 @@ python -m lead_engine.suppression_ledger replay "$LATEST_LEDGER" --sha256 "$TRUS
 ```
 
 Verify the returned count and denied intake, and test all downstream projections before activation. Stop if the ledger or trusted hash is missing, if replay fails, or if any suppressed identity is visible. This does not replace actual erasure, retention enforcement, deletion of exported copies or tested off-service backup procedures. Never run replay against the active database.
+
+## Optional Komova title research
+
+Keep this stage disabled until the existing release, access and source approvals are in place. Apply migration `0013_title_research` and reconcile `deploy/roles.sql` before updating the contact worker and API. Verify the API principal can select progress columns but cannot select `payload`. Only the restricted contact worker writes these rows. The restricted reader serves live projections.
+
+1. Configure the existing contact reader, private worker and signed wake secret as above. Delegation needs `KW_MCP_ENABLED=1` and `KW_KOMOVA_CHAT_MCP_ENABLED=1` on KLI and `KOMOVA_LEAD_MCP_ENABLED=1` on Komova. Use a mapped owner account. Leave existing access controls enabled.
+2. On the worker, set `KW_KLI_QUOTA_PATH` to a persistent private SQLite file on a writable volume (mode 0600) if enabling search. Use one worker and retain the volume across releases. Keyless providers are limited to `mwmbl`, `parallel`, `you` and local `searxng`. Only list providers approved for company and job-title queries. No paid fallback exists.
+3. Set the same `KW_KLI_RESEARCH_APPROVAL` JSON on the API and worker using a real approver, scope reference and future UTC expiry. The following expired example keeps external search and MX off.
+
+```json
+{"approved_by":"example owner","permission_ref":"example scope","expires_at":"2000-01-01T00:00:00Z","providers":[],"per_company":3,"max_queries":50,"mx":false}
+```
+
+4. Verify `tools/list` advertises `identity_v2` only for an enabled owner. Start with one synthetic request and a reviewed domain and first-party page. Check separate workbook tabs and cancellation. An empty provider list permits only local analysis of eligible collected pages with reviewed graph context. With approved providers the limits are 1–5 batches per company, 1–100 per request and a 180 second dispatch window, subject to provider quotas. Optional `mx` allows domain routing checks during managed search.
+5. To disable, remove the approval from both services and restart them. Cancel active requests first. Live rows expire at approval expiry or seven days, whichever comes first. The next enabled title wake scrubs expired payloads and retains retry receipts. Saved copies in Komova follow chat-file retention. A blocked or interrupted request may need operator review. Repeated wakes never retry reserved title lookups.

@@ -20,7 +20,7 @@ from .find_contacts import validate
 from .profile_recovery import ROLES
 from .research_evidence import employer_key, family, person_key
 from .store import Store, claims, digest, entities, key, m, snapshots, sources, suppressions
-from .titles import CONCEPTS, linkedin_reference
+from .titles import CONCEPTS, linkedin_reference, normalized
 
 APP_ID = 0x4B4C4931
 ACTIVE = ('pending', 'observed', 'accepted', 'inferred')
@@ -124,7 +124,7 @@ class ResearchGraph:
                          object_id=self.root if person else None, status=status)
 
     def _person(self, c, name, concept, url, profile=None):
-        if not plausible_name(name) or concept not in CONCEPTS:
+        if not plausible_name(name) or not (concept in CONCEPTS or concept.startswith('custom:')):
             raise ValueError('Unrecognized professional identity')
         # A profile with a contradictory name stays separate. Without a profile
         # a mention is scoped to one employer, source URL and role.
@@ -132,20 +132,30 @@ class ResearchGraph:
         native = digest([self.root, _name(name), anchor])
         return self.store.entity(c, 'research_person', native, name)
 
-    def _page(self, c, page):
+    def _page(self, c, page, resolve=None):
         url = clean_url(page['url'])
         sha = digest(page)
         self._record(c, 'employer_page', dict(domain=self.domain), url, sha=sha)
-        for mention in mentions(page, self.company):
+        for mention in mentions(page, self.company, resolve=resolve):
             profile = reference(mention['profile']) if mention['profile'] else None
             pid = self._person(c, mention['name'], mention['concept'], url, profile)
             self._record(c, 'employer_mention', dict(mention, profile=profile), url, pid, sha=sha)
 
-    def _candidate(self, c, row):
+    def _candidate(self, c, row, matcher=None):
         name = row['contact_first_name']+' '+row['contact_last_name']
         role, title = row['role_concept'], row['contact_job_title']
+        expected = ROLES.get(title.casefold())
+        if matcher is not None:
+            if not isinstance(title, str) or not 1 <= len(title) <= 120:
+                raise ValueError('Invalid job title')
+            match = matcher.classify(title)
+            if (row['identity_confidence'] not in ('high','medium')
+                    or not normalized(title) or row['title_match'] not in
+                    ('exact','equivalent','related','executive_fallback','operations_fallback')):
+                raise ValueError('Invalid identity candidate')
+            expected = match.get('concept') or 'custom:'+normalized(title)
         if (row['company_domain'] != self.domain or row['review'] != 'pending'
-                or ROLES.get(title.casefold()) != role):
+                or expected != role or not expected):
             raise ValueError('Invalid scoped candidate')
         profile = linkedin_reference(row['contact_linkedin_profile_url'])
         profile = profile.casefold() if profile else None
@@ -177,13 +187,16 @@ class ResearchGraph:
                 self._record(c, 'email_prediction', dict(channel=address), profile or min(refs),
                              pid, status='inferred')
 
-    def collect(self, pages=(), reports=()):
+    def collect(self, pages=(), reports=(), *, identity=None):
         validate(self.company, self.domain, list(pages))
         with self.store.engine.begin() as c:
             c.exec_driver_sql('BEGIN IMMEDIATE')
             self.guard(c)
+            def resolve(title):
+                from .reconcile_v2 import concept
+                return ROLES.get(title.casefold()) or concept(identity.matcher, title)
             for page in pages:
-                self._page(c, page)
+                self._page(c, page, resolve if identity else None)
             for report in reports:
                 if (report.get('domain') != self.domain or report.get('company') != self.company
                         or report.get('id') != digest_id(self.domain)
@@ -191,8 +204,18 @@ class ResearchGraph:
                         or (report.get('search') or {}).get('replay')
                         or len(report['rows']) > 3):
                     raise ValueError('Expected a finder report for this exact employer')
+                matcher = None
+                if report.get('identity_v2'):
+                    from .identity_v2 import Options, for_graph
+                    config = report['identity_v2']
+                    matcher = (identity or Options(config['requested_titles'], mode=config['match_mode'])).matcher
+                    report = for_graph(report)
                 for row in report['rows']:
-                    self._candidate(c, row)
+                    self._candidate(c, row, matcher)
+                if matcher:
+                    for section in ('executive_fallback', 'operations_fallback'):
+                        for row in report['sections'][section]:
+                            self._candidate(c, row, matcher)
                 for link in report.get('locators', [])[:100]:
                     url = reference(link['url'])
                     if url and urlsplit(url).hostname.removeprefix('www.') == self.domain:
@@ -235,6 +258,26 @@ class ResearchGraph:
         review.extend(dict(ids=[p['id']], reason='multiple_roles') for p in members if len(p['roles'])>1)
         return dict(company=self.company, domain=self.domain, company_id=self.root, people=members,
                     review=review, claims=records)
+
+    def observations(self):
+        """Only recent first-party cards and past departures. Never feed predictions back."""
+        now = datetime.now(timezone.utc)
+        observations = []
+        with self.store.engine.connect() as c:
+            for r in self.records(c):
+                v = r['value']
+                age = now - datetime.fromisoformat(r['recorded'])
+                if r['status']=='inferred' or age < timedelta(0):
+                    continue
+                if r['predicate'] == 'departure_report':
+                    if date.fromisoformat(v['departure']) > now.date():
+                        continue
+                elif not (r['predicate'] == 'employer_mention' and v['kind']=='card'
+                          and not v['published'] and age <= timedelta(days=30)):
+                    continue
+                observations.append(dict(domain=self.domain, predicate=r['predicate'],
+                                         value=v, source=r['source']))
+        return observations
 
     def hint(self, function):
         """Only recent employer cards can prioritize a taxonomy term. No person data leaves."""

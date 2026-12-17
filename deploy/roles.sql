@@ -253,3 +253,17 @@ GRANT SELECT,INSERT,DELETE ON worker_command_receipts TO kw_contact_worker;
 GRANT SELECT,INSERT,UPDATE,DELETE ON research_stage_failures TO kw_contact_worker;
 GRANT SELECT ON research_stage_failures TO kw_api;
 GRANT EXECUTE ON FUNCTION public.kw_company_channel_allowed(text) TO kw_api,kw_contact_reader,kw_contact_worker,kw_contact_reviewer,kw_contact_verifier;
+
+-- No API or general worker access to unreviewed identities or predicted addresses.
+GRANT SELECT(request_id,company_id,state,dispatched,live,started_at,expires_at) ON title_research_runs TO kw_api;
+GRANT SELECT,INSERT ON title_research_runs TO kw_contact_worker;
+GRANT UPDATE(state,dispatched,live,payload) ON title_research_runs TO kw_contact_worker;
+GRANT SELECT ON title_research_runs TO kw_contact_reader;
+ALTER TABLE title_research_runs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_title_worker ON title_research_runs;
+CREATE POLICY kw_title_worker ON title_research_runs FOR ALL TO kw_contact_worker
+ USING (true) WITH CHECK (EXISTS (SELECT 1 FROM lead_request_results r
+ WHERE r.request_id=title_research_runs.request_id AND r.entity_id=title_research_runs.company_id));
+DROP POLICY IF EXISTS kw_title_read ON title_research_runs;
+CREATE POLICY kw_title_read ON title_research_runs FOR SELECT TO kw_api,kw_contact_reader
+ USING (expires_at>CURRENT_TIMESTAMP AND EXISTS (SELECT 1 FROM entities e WHERE e.id=company_id));
