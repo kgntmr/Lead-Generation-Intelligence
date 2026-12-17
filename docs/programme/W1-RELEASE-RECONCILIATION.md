@@ -12,7 +12,7 @@ Recorded 17 December 2026. Engineering record only: every action marked
 | #7 `feature/native-mailbox-evidence` | **Retire whole PR** (owner closes) | File-level review below. Merge base `dc3e135`; 14 files. |
 | #8 | **Retire** (owner closes) | Head is an ancestor of main: nothing left to merge. |
 | #9 `claude/relaxed-sagan-hng6wn` | **Integrated** | Head `bef6f42` is in main by merge commit `e1f01ac`. |
-| Komova #632 | **Resolved by owner** | Another repository. The owner reported its issues resolved on 17 December 2026.
+| Komova #632 | **Resolved by owner** | Another repository. The owner reported its issues resolved on 17 December 2026. |
 
 ### PR #7 file-level review
 
