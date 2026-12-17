@@ -103,6 +103,26 @@ def approval():
     return None
 
 
+def approval_digest(config):
+    return fingerprint(config.model_dump(mode='json')) if config else None
+
+
+def require_wake_approval(wake, config):
+    if not config or not wake or wake.title_approval_digest != approval_digest(config):
+        raise PermissionError('Missing or mismatched title research approval')
+
+
+def check_wake_approval(store, request_id):
+    """Refuse an identity v2 wake before any worker acquisition begins."""
+    from .contact_queue import wakes
+    with store.engine.connect() as c:
+        row = c.execute(select(requests.c.request_json, wakes.c.title_approval_digest)
+            .outerjoin(wakes, wakes.c.request_id == requests.c.id)
+            .where(requests.c.id == request_id)).first()
+    if row and LeadRequest.model_validate_json(row.request_json).identity_v2:
+        require_wake_approval(row, approval())
+
+
 class Quotas(ResearchIndex):
     # Only use the shared SQLite quota ledger. Do not copy private candidate
     # reports into a cross-user cache. Replays use the request-owned DB record.
@@ -137,9 +157,10 @@ def prepare(store, request_id):
         if not body.identity_v2:
             return None
         config = approval()
-        if not config:
-            raise PermissionError('Missing title research approval')
-        if c.execute(select(wakes.c.state).where(wakes.c.request_id==request_id)).scalar_one()=='cancelled':
+        wake = c.execute(select(wakes.c.state, wakes.c.title_approval_digest)
+                         .where(wakes.c.request_id == request_id)).first()
+        require_wake_approval(wake, config)
+        if wake.state == 'cancelled':
             return None
         # Expire the personal payload, retain an idempotency receipt. An interrupted
         # invocation cannot safely be retried after an unknown provider outcome.
@@ -399,7 +420,7 @@ def run(store,request_id,capture,fetch,*,fixture=False):
                 if not active(c) or employer(store,c,cid)!=scope or not policies_valid(c,cid,domain,policies):
                     raise PermissionError('Research scope changed')
                 people = [r for r in project_rows(report,body) if allowed(store,c,cid,r)]
-            payload = dict(scope=scope,policies=policies,proofs=list(proofs),approval=fingerprint(config.model_dump(mode='json')),
+            payload = dict(scope=scope,policies=policies,proofs=list(proofs),approval=approval_digest(config),
                 people=people,runs=[{k:v for k,v in event.items() if k in
                     ('source','batch','reason','count','state','sha256','queries')}
                     for event in report['methodology']['runs']])
@@ -434,7 +455,7 @@ def projected(store,request_id,ids):
                 runs.c.state.in_(['completed','partial'])).order_by(runs.c.company_id)).mappings():
             data = json.loads(record['payload'])
             cid = record['company_id']
-            if data['approval']!=fingerprint(config.model_dump(mode='json')):
+            if data['approval'] != approval_digest(config):
                 continue
             scope = employer(store,c,cid)
             if scope!=data['scope'] or not policies_valid(c,cid,scope['domain'],data['policies']):

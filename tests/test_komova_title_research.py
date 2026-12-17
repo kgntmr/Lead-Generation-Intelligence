@@ -186,3 +186,48 @@ def test_no_reviewed_domain_never_queries_search(prod_store,seeded,tmp_path,monk
         identity_fetch=lambda *_:pytest.fail('Unapproved lookup'))
     assert state['title_research']['state']=='blocked'
     assert state['title_research']['searches']==0
+
+
+@pytest.mark.parametrize('condition', ['missing', 'expired', 'mismatched'])
+def test_private_research_rejects_unavailable_or_mismatched_authority(
+        condition, prod_store, seeded, tmp_path, monkeypatch):
+    from lead_engine import contact_worker_api
+
+    configure(monkeypatch, tmp_path)
+    cid = company(prod_store, seeded)
+    rid = seed_request(prod_store, cid)
+    config = title_research.approval()
+    if condition == 'missing':
+        monkeypatch.delenv('KW_KLI_RESEARCH_APPROVAL')
+    else:
+        changes = (dict(expires_at=utcnow() - timedelta(seconds=1)) if condition == 'expired'
+                   else dict(permission_ref='different synthetic permission'))
+        monkeypatch.setenv('KW_KLI_RESEARCH_APPROVAL', config.model_copy(update=changes).model_dump_json())
+    assert bool(title_research.approval()) == (condition == 'mismatched')
+
+    monkeypatch.setattr('lead_engine.api.jwt.decode', lambda *args, **kwargs: dict(sub='owner', roles=['owner']))
+    monkeypatch.setattr(wake, 'dispatch', lambda *_: pytest.fail('API dispatched an invalid wake'))
+    api = create_app(prod_store, issuer='synthetic', audience='synthetic', public_key='synthetic',
+                     contact_reader=prod_store)
+    with TestClient(api) as client:
+        response = client.post(f'/v1/lead-requests/{rid}/research',
+                               headers={'Authorization': 'Bearer synthetic'})
+    assert response.status_code == (409 if condition == 'mismatched' else 503)
+
+    def acquisition(*args, **kwargs):
+        pytest.fail('Worker attempted acquisition with invalid authority')
+
+    monkeypatch.setattr(contact_worker_api, 'enqueue', acquisition)
+    monkeypatch.setattr(contact_worker_api, 'run_request', acquisition)
+    secret = 'a' * 40
+    stamp = str(int(utcnow().timestamp()))
+    signature = wake.signature(secret, 'run', rid, stamp)
+    with TestClient(contact_worker_api.create_app(prod_store, secret, acquisition)) as client:
+        response = client.post('/internal/run', json={'request_id': rid},
+                               headers={'X-KW-Wake-Timestamp': stamp, 'X-KW-Wake-Signature': signature})
+    assert response.status_code == 409
+    with pytest.raises(PermissionError):
+        contact_queue.run_request(prod_store, rid, fetcher=acquisition, identity_fetch=acquisition)
+
+    with prod_store.engine.connect() as c:
+        assert c.execute(select(title_research.runs)).first() is None
