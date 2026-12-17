@@ -17,6 +17,8 @@ GRANT UPDATE(status,reviewed_at) ON claims TO kw_api;
 GRANT INSERT ON audit_events TO kw_api;
 GRANT SELECT(id,source_id,enabled,expires_at,last_success,next_due) ON source_policies TO kw_api;
 GRANT SELECT(id,state,attempts,error_code,created_at) ON research_jobs TO kw_api;
+-- lead_status corpus state: import count and last import time only.
+GRANT SELECT(finished_at) ON runs TO kw_api;
 GRANT SELECT,INSERT ON entities,sources,snapshots,claims,runs TO kw_worker;
 GRANT UPDATE(record_count) ON snapshots TO kw_worker;
 GRANT SELECT,INSERT,UPDATE ON source_policies,research_jobs,fetch_reservations,daily_quotas TO kw_worker;

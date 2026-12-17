@@ -96,6 +96,19 @@ def test_actual_contact_runtime_roles(monkeypatch,tmp_path):
         assert title_research.progress(c,rid)['state']=='completed'
         with pytest.raises(DBAPIError),c.begin_nested():
             c.execute(select(title_research.runs.c.payload))
+    # lead_status reads, under the actual API role, including the corpus
+    # import receipt (runs.finished_at only).
+    from lead_engine.store import runs
+    from lead_engine import demand,contact_queue
+    with admin.engine.begin() as c:
+        c.execute(runs.insert().values(id='pg-cro-run',source_id='contact-pg-domain',snapshot_id=snap,
+            started_at=utcnow().isoformat(),finished_at=utcnow().isoformat(),result_json='{}'))
+    status=demand.status(api,'pg-contact-owner',rid)
+    assert status['state']=='completed' and status['corpus']['import_runs']==1
+    assert status['corpus']['state']=='seeded' and status['corpus']['last_import_at']
+    assert contact_queue.state(api,rid)['title_research']['state']=='completed'
+    with api.engine.connect() as c,pytest.raises(DBAPIError):
+        c.execute(select(runs.c.result_json))
     assert title_research.projected(reader,rid,[company])[0]['name']=='Ann Smith'
     with admin.engine.begin() as c:admin.suppress(c,row['canonical_person_id'],'synthetic objection')
     assert not title_research.projected(reader,rid,[company])
