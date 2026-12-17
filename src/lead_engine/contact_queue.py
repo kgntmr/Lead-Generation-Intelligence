@@ -14,7 +14,7 @@ from .demand import requests,results,LeadRequest
 from .acquisition import checked_url
 from .professional import fresh
 from .discovery_scope import scopes,validate_fields as validate_scope,read_scope,family,reviewed_websites
-from . import publisher_discovery,email_intelligence,reverse_publisher_discovery,document_evidence,research_controls
+from . import title_research,publisher_discovery,email_intelligence,reverse_publisher_discovery,document_evidence,research_controls
 
 bindings=Table('professional_source_bindings',m,
     Column('policy_id',ForeignKey('source_policies.id'),primary_key=True),
@@ -37,7 +37,7 @@ stage_failures=Table('research_stage_failures',m,
     Column('observed_at',DateTime(timezone=True),nullable=False))
 
 def record_stage_failure(store,request_id,stage,exc):
-    if stage not in {'worker','publisher_search','reverse_search','email_enrichment'}:raise ValueError('Unknown stage')
+    if stage not in {'worker','publisher_search','reverse_search','email_enrichment','title_research'}:raise ValueError('Unknown stage')
     code=type(exc).__name__[:80]
     with store.engine.begin() as c:
         if c.dialect.name=='postgresql':
@@ -223,10 +223,10 @@ def lease_batch(store,request_id,limit):
             batch.append(job);used.add(hosts[job['id']])
         return batch
 
-def collect_job(store,job,fetcher):
+def collect_job(store,job,fetcher,capture=None):
     from .contact_pages import collect
     try:
-        collect(store,job,fetcher=fetcher)
+        collect(store,job,fetcher=fetcher, capture=capture)
         return 'completed'
     except Exception as exc:
         outcome='blocked' if isinstance(exc,PermissionError) else 'queued' if isinstance(exc,(OSError,TimeoutError)) and job['attempts']<3 else 'failed'
@@ -235,7 +235,7 @@ def collect_job(store,job,fetcher):
             except PermissionError:return 'lease_lost'
         return outcome
 
-def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=None,searcher=None,reverse_approval=None,reverse_searcher=None,dns_resolver=None):
+def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=None,searcher=None,reverse_approval=None,reverse_searcher=None,dns_resolver=None,identity_fetch=None):
     from .contact_pages import collect
     from .acquisition import fetch
     if not 1<=max_jobs<=200:raise ValueError('Invalid finite execution budget')
@@ -251,6 +251,11 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=Non
             # An expired or unavailable search approval must not stop already
             # permitted publisher collection.
     enqueue(store,request_id)
+    try:
+        capture=title_research.prepare(store,request_id)
+    except PermissionError as exc:
+        record_stage_failure(store,request_id,'title_research',exc)
+        capture=None
     remaining=max_jobs
     width=collection_parallelism(store)
     started=time.monotonic()
@@ -263,11 +268,17 @@ def run_request(store,request_id,*,fetcher=None,max_jobs=200,search_approval=Non
         batch=lease_batch(store,request_id,min(width,remaining))
         if not batch:break
         remaining-=len(batch)
-        if len(batch)==1:collect_job(store,batch[0],fetcher or fetch)
+        if len(batch)==1:collect_job(store,batch[0],fetcher or fetch,capture)
         else:
             with ThreadPoolExecutor(max_workers=len(batch)) as pool:
-                futures=[research_controls.submit_context(pool,collect_job,store,job,fetcher or fetch) for job in batch]
+                futures=[research_controls.submit_context(pool,collect_job,store,job,fetcher or fetch,capture) for job in batch]
                 for future in futures:future.result()
+    if capture is not None:
+        try:
+            title_research.run(store,request_id,capture,identity_fetch,fixture=fetcher is not None)
+            clear_stage_failure(store,request_id,'title_research')
+        except Exception as exc:
+            record_stage_failure(store,request_id,'title_research',exc)
     # Retryable jobs remain queued with a persisted next-due timestamp.
     # A finite wake never sleeps through a provider outage.
     if reverse_approval is None and fetcher is None:
@@ -307,12 +318,17 @@ def state(store,request_id):
         discovery=publisher_discovery.summary(c,request_id)
         if state=='blocked_no_approved_sources' and discovery['publisher_candidates']:state='source_review_required'
         elif state=='blocked_no_approved_sources' and discovery['states']:state='source_search_incomplete'
+        progress=title_research.progress(c,request_id)
+        if progress and progress['state']=='running' and state!='cancelled' and 'worker' not in stage_errors:
+            state='running'
+        elif progress and state not in ('cancelled','pending','running','failed','partial'):
+            state=progress['state']
         diagnostics={'documents_retrieved':sum(r.get('retrieved',r.get('documents',0)) for r in receipts),'duplicate_documents':sum(r.get('duplicates',0) for r in receipts),'published_email_observations':sum(r.get('published_emails',0) for r in receipts),'company_observations':sum(r.get('company_observations',0) for r in receipts),'source_errors':errors,'source_failures':counts.get('blocked',0)+counts.get('failed',0),'distinct_sources':len({d['url'] for r in receipts for d in r.get('document_receipts',[])})}
         shadow=[r['contact_shadow'] for r in receipts if 'contact_shadow' in r]
         if shadow:
             diagnostics['contact_shadow']={k:sum(r.get(k,0) for r in shadow)
                                            for k in ('pages','observed','shortlisted','overlap','additional','failures')}
-        return {'state':state,'jobs':counts,'stage_errors':stage_errors,'collection_diagnostics':diagnostics,'publisher_discovery':discovery,'reverse_discovery':reverse_publisher_discovery.summary(c,request_id),'live_discovery':any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts),'email_enrichment':email_intelligence.summary(c,request_id) if email_intelligence.enabled() else {'state':'disabled'}}
+        return {'state':state,'jobs':counts,**({'title_research':progress} if progress else {}),'stage_errors':stage_errors,'collection_diagnostics':diagnostics,'publisher_discovery':discovery,'reverse_discovery':reverse_publisher_discovery.summary(c,request_id),'live_discovery':bool(progress and progress['live']) or any(r.get('mode')=='live' for r in receipts),'candidate_observations':sum(r.get('candidates',0) for r in receipts),'receipts':len(receipts),'documents_researched':sum(r.get('documents',0) for r in receipts),'document_failures':sum(r.get('document_failures',0) for r in receipts),'email_enrichment':email_intelligence.summary(c,request_id) if email_intelligence.enabled() else {'state':'disabled'}}
 
 def cancel(store,request_id):
     with store.engine.begin() as c:

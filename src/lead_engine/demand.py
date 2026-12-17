@@ -44,6 +44,7 @@ class LeadRequest(BaseModel):
     location:Literal['IE']='IE'
     company_size:tuple[int,int]=(20,249)
     target_fields:list[Literal['role','profile','email','phone','company_channel','company_profile']]=Field(default_factory=lambda:['role','profile','email','phone','company_channel','company_profile'],min_length=1,max_length=6)
+    identity_v2:bool=Field(default=False, strict=True, description='Request approved title-first research and separate unreviewed workbook sheets')
     free_only:bool=True
     account_ids:list[str]=Field(default_factory=list,max_length=100)
     only_new:bool=True
@@ -60,7 +61,18 @@ class LeadRequest(BaseModel):
         if not self.free_only:raise ValueError('Paid acquisition not enabled')
         if 'role' not in self.target_fields:raise ValueError('Role evidence is required')
         self.department=sorted(set(self.department));self.seniority=sorted(set(self.seniority));self.target_fields=sorted(set(self.target_fields))
-        self.sectors=sorted(set(self.sectors)); self.title_ids=sorted(set(self.title_ids));self.custom_titles=sorted(set(t.strip() for t in self.custom_titles))
+        self.sectors=sorted(set(self.sectors))
+        if self.identity_v2:
+            if self.person_id or len(self.title_ids)+len(self.custom_titles)>10:
+                raise ValueError('Title research requires a company request and up to ten titles')
+            if any(not re.fullmatch(r"[\w &,+/'’()-]{2,100}",t.strip()) or not any(c.isalpha() for c in t)
+                   for t in self.custom_titles):
+                raise ValueError('Plain job titles required')
+            self.title_ids=list(dict.fromkeys(self.title_ids))
+            self.custom_titles=list(dict.fromkeys(t.strip() for t in self.custom_titles))
+        else:
+            self.title_ids=sorted(set(self.title_ids))
+            self.custom_titles=sorted(set(t.strip() for t in self.custom_titles))
         return self
 
 def lock(c,actor):
@@ -301,8 +313,8 @@ def status(store,actor,ident):
             item=candidate(store,c,e,body,superseded=superseded)
             if not item:continue
             item['contacts']=fallback(store,c,item['id']) if 'company_channel' in body.target_fields else []
-            item['people_status']='named_contact_processing_disabled'
-            item['linkedin_status']='unavailable'
+            item['people_status']='see_title_research' if body.identity_v2 else 'named_contact_processing_disabled'
+            item['linkedin_status']='see_title_research' if body.identity_v2 and 'profile' in body.target_fields else 'unavailable'
             item['requested_titles']=body.title_ids
             out['qualified' if item['qualification']['status']=='qualified' else 'provisional'].append(item)
         selected=len(out['qualified'])+len(out['provisional'])
@@ -317,4 +329,4 @@ def status(store,actor,ident):
                     retry_available=c.execute(scan_query(c,actor,ident,body,'').limit(1)).first() is not None
             else:
                 outcome='target_met' if len(out['qualified'])>=body.count else 'qualification_shortfall'
-        return {'id':ident,'state':r['state'],'scanned':r['scanned'],'target':body.count,'qualified':out['qualified'][:body.count],'provisional':out['provisional'][:body.count],'mode':'existing_graph_only','live_discovery':False,'paid_requests':0,'requested_title_ids':body.title_ids,'custom_titles':body.custom_titles,'match_mode':body.match_mode,'selection_outcome':outcome,'selected_companies':selected,'selection_retry_available':retry_available,'corpus':corpus_state(c)}
+        return {'id':ident,'state':r['state'],**({'identity_v2':True} if body.identity_v2 else {}),'scanned':r['scanned'],'target':body.count,'qualified':out['qualified'][:body.count],'provisional':out['provisional'][:body.count],'mode':'existing_graph_only','live_discovery':False,'paid_requests':0,'requested_title_ids':body.title_ids,'custom_titles':body.custom_titles,'match_mode':body.match_mode,'selection_outcome':outcome,'selected_companies':selected,'selection_retry_available':retry_available,'corpus':corpus_state(c)}

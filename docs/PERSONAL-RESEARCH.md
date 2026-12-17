@@ -1,6 +1,6 @@
 # Personal research pilot
 
-Install the research extra and apply Alembic revision 0012_role_index before starting updated services. Keep inputs, exports, credentials and evidence files in a private location outside version control. The default five-search plan remains the comparison method.
+Install the research extra and apply Alembic revision 0013_title_research before starting updated services. Keep inputs, exports, credentials and evidence files in a private location outside version control. The default five-search plan remains the comparison method.
 
 ~~~sh
 python -m pip install -e '.[research,postgres]'
@@ -19,6 +19,17 @@ Supply an array of up to eight authorized employer snapshots with URL and HTML f
 * Review relevant links before registering sources with the existing scoped collector. The offline report compares role coverage of employer news pages using Trafilatura and the regular parser. Domain grouping uses tldextract with its bundled suffix list and no network refresh. Discovery requires manual ownership, scope and effective-date review before a domain can be used.
 * Set KW_ROLE_INDEX=1 on the contact worker for repeat scoped first-party collections. Expiring receipts hold bounded taxonomy tokens. PostgreSQL uses a GIN search and SQLite uses the same ranking weights locally. Only the latest page per owner, policy, company and mode can affect ordering. Only newly encountered links are considered. Robots, path restrictions, suppression and budget checks remain in force. Existing receipts gain tokens when re-collected.
 * Set KW_LINKED_BIOS=1 on the contact worker for pending observations from single-profile leadership biographies. No profile site is fetched. Unset both variables to revert to ordinary traversal and parsing.
+
+## Run title research from Komova Chat
+
+An owner can ask “Find Financial Controllers at ten Irish manufacturing companies. Include close title matches, LinkedIn, email and direct business phones where available.” Komova discovers the optional `identity_v2` field on `generate_leads`. It can advance selection, trigger the signed worker and check `lead_status` on the same request. The original CLI and requests that omit the option keep their existing behavior.
+
+* The existing graph selects companies. The worker considers up to 100 selected companies, prioritising qualified companies. A company needs one current, reviewed company-wide mail domain. A missing or ambiguous domain blocks this stage. No company website is inferred.
+* Set up to ten titles. Custom titles come first in the order supplied, followed by curated titles in the order supplied. Use `title_ids: []` for custom titles alone. The mode can be exact, equivalent or related. The per-company limit applies separately to requested matches and to each fallback group.
+* The worker reuses up to eight eligible HTML pages per company from this wake, subject to the existing permission checks for role, profile, email and phone. Fresh, conflict-free reviewed first-party roles can help rank candidates. Optional search uses company, reviewed aliases, domain and titles. It never uses the benchmark export. LinkedIn links refer to public evidence. KLI does not sign in to a profile site.
+* Check `research.title_research` for the stage outcome, dispatched searches and pending counts. One dispatch is a provider batch, which can include several search terms. The worker records query choices, provider outcomes and evidence hashes for diagnosis. No raw search excerpts are retained in the title research table. A replay of the same request does not reissue the title searches. Interrupted attempts stay reserved because the provider may already have received them.
+* Open **Pending research** in the workbook. Confirmed and probable identities appear under **Pending matches**. Executives and operations have separate fallback sheets. Published and predicted emails are labelled separately. Optional MX checks only assess domain routing. No SMTP check is made on new guesses. The reviewed Leads sheet, CSV and reviewed contact endpoint retain their existing rules.
+* KLI checks permissions, suppressions, evidence and expiration again on a live export. A pending result never accepts a graph claim. Saved or downloaded files are snapshots with their own retention. For activation and rollback see the [release runbook](DEPLOYMENT-RUNBOOK.md).
 
 ## Compare contact methods
 

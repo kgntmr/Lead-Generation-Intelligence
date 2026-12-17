@@ -18,6 +18,10 @@ def create_app(store=None,secret=None,fetcher=None):
         from .document_sandbox import protect_worker_memory
         protect_worker_memory()
         if os.environ.get('KW_CONTACT_PROCESSING_APPROVED')!='1':raise RuntimeError('Professional data processing approval required')
+        from .title_research import approval
+        title_config=approval()
+        if title_config and title_config.providers and not os.getenv('KW_KLI_QUOTA_PATH'):
+            raise RuntimeError('Title research requires a private persistent quota path')
         from .publisher_discovery import Approval
         search_approval=Approval.from_env()  # Fail closed for invalid live search policy.
         store=Store(create_schema=False)

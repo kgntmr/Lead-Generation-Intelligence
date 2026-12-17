@@ -15,7 +15,7 @@ from lead_engine.contact_review import accept
 from test_contact_v05 import source_html
 
 @pytest.mark.postgres
-def test_actual_contact_runtime_roles(monkeypatch):
+def test_actual_contact_runtime_roles(monkeypatch,tmp_path):
     url=os.environ.get('KW_TEST_POSTGRES_URL')
     if not url:
         if os.environ.get('KW_REQUIRE_POSTGRES')=='1':pytest.fail('PostgreSQL required')
@@ -77,6 +77,27 @@ def test_actual_contact_runtime_roles(monkeypatch):
         assert row['contact_phone_number']=='+35312345678'
         with pytest.raises(DBAPIError),c.begin_nested():c.execute(text('SELECT * FROM verification_requests'))
     with api.engine.connect() as c:assert not c.execute(select(claims).where(claims.c.object_id==company,claims.c.predicate=='works_at')).first()
+    # Run the opt-in workflow under actual worker/reader grants. The API can
+    # read progress, but cannot select private research candidates.
+    from test_komova_title_research import configure,profiles
+    from lead_engine import title_research
+    configure(monkeypatch,tmp_path)
+    v2=LeadRequest(count=1,request_key='synthetic-pg-v2',only_new=False,account_ids=[company],
+                   identity_v2=True,title_ids=['finance.controller'])
+    rid=submit(api,'pg-contact-owner',v2)
+    step(api,'pg-contact-owner',rid)
+    request_wake(api,'pg-contact-owner',rid)
+    def title_page(policy,_):
+        if policy['url'].endswith('/robots.txt'):
+            return b'User-agent: *\nDisallow:\n',{}
+        return b'<h3>Ann Smith</h3><p>Financial Controller</p>',{}
+    run_request(worker,rid,fetcher=title_page,identity_fetch=lambda *_:profiles())
+    with api.engine.connect() as c:
+        assert title_research.progress(c,rid)['state']=='completed'
+        with pytest.raises(DBAPIError),c.begin_nested():
+            c.execute(select(title_research.runs.c.payload))
+    assert title_research.projected(reader,rid,[company])[0]['name']=='Ann Smith'
     with admin.engine.begin() as c:admin.suppress(c,row['canonical_person_id'],'synthetic objection')
+    assert not title_research.projected(reader,rid,[company])
     with reader.engine.connect() as c:assert project_company(reader,c,company,body,ident)[0]['contact_display_name']==''
     for s in (api,worker,reviewer,reader,admin):s.engine.dispose()

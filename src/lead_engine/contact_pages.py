@@ -172,7 +172,7 @@ def extract_domain_observations(raw,company_name,aliases=()):
     out.extend(migration_observations(text_blocks,company_name,aliases))
     return list({(p,json.dumps(v,sort_keys=True),loc):(p,v,loc) for p,v,loc in out}.values())[:10]
 
-def collect(store,job,*,fetcher=fetch):
+def collect(store,job,*,fetcher=fetch,capture=None):
     """Research one approved publisher scope; persist exact document provenance."""
     from .contact_queue import manifest_for,reserve_host
     from .production_store import reserve_fetch,fenced,finish
@@ -239,6 +239,7 @@ def collect(store,job,*,fetcher=fetch):
                     {'role','profile','email','phone'}<=allowed and not manifest['person_id']
                     and not manifest['department'] and not manifest['seniority'])
     shadow_pages=[]
+    research_pages=[]
     shadow_people=[]
     for url,raw in docs:
         sha=hashlib.sha256(raw).hexdigest()
@@ -309,6 +310,11 @@ def collect(store,job,*,fetcher=fetch):
             compare_page=(shadow_enabled and len(shadow_pages)<8 and not obfuscated
                           and len(raw)<=2_000_000 and document_kind(raw)=='html'
                           and urlsplit(url).hostname.removeprefix('www.')==domain)
+            if (capture is not None and first_party and not obfuscated and not published
+                    and {'role','profile','email','phone'} <= allowed and len(research_pages)<8
+                    and len(raw)<=2_000_000 and document_kind(raw)=='html'
+                    and urlsplit(url).hostname.removeprefix('www.')==domain):
+                research_pages.append((url,raw))
             if compare_page:
                 shadow_pages.append((url,raw))
             for item in obs[:40]:
@@ -366,4 +372,6 @@ def collect(store,job,*,fetcher=fetch):
         if manifest_for(c,job,lock_policy=True)!=manifest:raise PermissionError('Source changed')
         prune(c)
         finish(c,job,'completed',result=json.dumps(result))
+    if research_pages:
+        capture.add(company_id,domain,job['policy_id'],research_pages)
     return result
