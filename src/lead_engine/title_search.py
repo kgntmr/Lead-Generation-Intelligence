@@ -22,12 +22,13 @@ def title_plan(plan, company, domain, options, reviewed):
                     and options.matcher.classify(label)['match'] == 'equivalent'):
                 alternatives.append(label)
     alias = reviewed[0] if reviewed else company
+    batches = {job['batch'] for job in plan}
     for job in plan:
         batch = job['batch']
         if batch in (0, 5):
             prefix = 'site:linkedin.com ' if batch == 5 else ''
             queries = [f'{prefix}{company} {t}' for t in alternatives[:3]]
-            if reviewed and batch == (5 if any(j['batch']==5 for j in plan) else 0):
+            if reviewed and batch == (5 if 5 in batches else 0):
                 queries = queries[:2]+[f'site:linkedin.com {alias} {primary}']
         elif batch == 1:
             queries = [f'{alias} {t} team' for t in (alternatives[1:3] or [primary])]
@@ -43,7 +44,7 @@ def title_plan(plan, company, domain, options, reviewed):
         job.update(search_queries=queries, objective=(
             f'Find current {", ".join(titles[:3])} at {company} ({domain}). '
             'Use public employer pages, professional profiles and trade directories.'))
-    return sorted(plan, key=lambda j: j['batch'] != (0 if any(x['batch']==0 for x in plan) else 5))
+    return sorted(plan, key=lambda j: j['batch'] != (0 if 0 in batches else 5))
 
 
 def choose(remaining, report, *, prior_card=False):

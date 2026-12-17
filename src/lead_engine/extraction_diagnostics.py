@@ -19,7 +19,7 @@ from .titles import normalized
 
 def company(item, results, options):
     stats = Counter()
-    original = {p['url'] for p in profiles(results, item['company_name'], Counter())}
+    original = {p['url'].casefold() for p in profiles(results, item['company_name'], Counter())}
     _, records, funnel = v2_profiles(results, item['company_name'], options, stats)
     for record in records:
         record['original_accepted'] = record['url'] in original

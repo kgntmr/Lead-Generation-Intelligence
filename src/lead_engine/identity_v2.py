@@ -23,7 +23,7 @@ from .research_evidence import person_key
 from .title_match import FALLBACKS, TIERS, Matcher, default_titles
 from .titles import linkedin_reference, normalized
 
-VERSION = 'identity-v2.2'
+VERSION = 'identity-v2.3'
 CONFIDENCE = ('high', 'medium', 'low')
 LABEL = {'high': 'confirmed', 'medium': 'probable', 'low': 'review'}
 CAPS = {'main': 3, 'executive_fallback': 3, 'operations_fallback': 3, 'review': 5}
@@ -198,7 +198,7 @@ def claims(row, company, matcher, *, reviewed=()):
         if not line or line.startswith(('Position: ', 'Experience:')):
             continue
         for sentence in re.split(r'(?<=[.!?])\s+', line):
-            for m in re.finditer(r'\s+(?:at|@)\s+(?P<emp>[^·|,;.\n()]{2,90})', sentence):
+            for m in re.finditer(r'\s+(?:at|@)\s+(?P<emp>[^·|,;.\n()]{2,90}(?:\.{3})?)', sentence):
                 words = re.split(r'[·|]', sentence[:m.start()])[-1].split()[-8:]
                 role = pre = None
                 for k in range(len(words), 0, -1):
@@ -253,6 +253,12 @@ def reconcile(url, rows, company, matcher, *, reviewed=()):
         found, recognised = claims(row, company, matcher, reviewed=reviewed)
         all_claims.extend(found)
         prefix = prefix or recognised
+    # Duplicated snippets must not push contradictory evidence off the audit trail.
+    distinct = {}
+    for c in all_claims:
+        signature = tuple(c.get(k) for k in ('format','employer','role','status','start','modifier'))
+        distinct.setdefault(signature, c)
+    all_claims = list(distinct.values())
     record = dict(url=url, employer_prefix_recognised=prefix, results=len(rows),
                   formats=sorted({c['format'] for c in all_claims}), claims=all_claims[:12])
     def decide(decision, reason, **extra):
@@ -281,7 +287,16 @@ def reconcile(url, rows, company, matcher, *, reviewed=()):
     # A current role elsewhere in the headline, position or statement contradicts the target.
     contradiction = [c for c in others if c['status'] in {'stated', 'current'}
                      and c['format'] in {'headline', 'position', 'role_statement', 'dated_experience'}]
-    if contradiction:
+    # A joint headline alone cannot confer employment at either company. A
+    # separate full position for the same role can disambiguate a joint listing.
+    aliases = aliases_for(company, reviewed)
+    def joint_listing(claim):
+        parts = re.split(r'\s+&\s+', claim['employer'])
+        return (len(parts) == 2 and any(employer_match(x, aliases)=='exact' for x in parts)
+                and any(c['format']=='position' and c['employer_match']=='exact'
+                        and normalized(c['role'])==normalized(claim['role']) for c in current))
+    joint = [c for c in contradiction if joint_listing(c)]
+    if len(contradiction) != len(joint):
         return decide('rejected', 'contradictory_employer')
     modified = [c for c in current if c['modifier']]
     roles = [c for c in current if c['role'] and not c['modifier']]
@@ -314,6 +329,8 @@ def reconcile(url, rows, company, matcher, *, reviewed=()):
         explanation.append('explicit_current_employer:'+'+'.join(sorted(formats)))
     if any(c['employer_match'] == 'truncated' for c in roles):
         explanation.append('truncated_employer')
+    if joint:
+        explanation.append('joint_headline_with_separate_position')
     if best.get('pairing'):
         explanation.append(best['pairing'])
     if len(concepts) > 1:

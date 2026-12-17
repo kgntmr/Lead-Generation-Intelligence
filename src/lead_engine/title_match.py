@@ -328,7 +328,11 @@ class Matcher:
             return none('no_role_noun')
         if not d['departments'] and not d['specialisation']:
             return none('department_unstated')
+        if (r['level'] or 0) >= 3 and d['head'] in {'clerk','administrator','coordinator','analyst'}:
+            return none('support_role')
         if r['departments'] and d['departments'] and not (r['departments'] & d['departments']):
+            if len(d['departments']) != 1:
+                return none('specialisation_conflict')
             if not any(frozenset((a, b)) in AFFINITY for a in r['departments'] for b in d['departments']):
                 return none('department_mismatch')
             if self.mode != 'related':

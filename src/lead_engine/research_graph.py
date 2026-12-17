@@ -146,8 +146,10 @@ class ResearchGraph:
         role, title = row['role_concept'], row['contact_job_title']
         expected = ROLES.get(title.casefold())
         if matcher is not None:
+            if not isinstance(title, str) or not 1 <= len(title) <= 120:
+                raise ValueError('Invalid job title')
             match = matcher.classify(title)
-            if (not 1 <= len(title) <= 120 or row['identity_confidence'] not in ('high','medium')
+            if (row['identity_confidence'] not in ('high','medium')
                     or not normalized(title) or row['title_match'] not in
                     ('exact','equivalent','related','executive_fallback','operations_fallback')):
                 raise ValueError('Invalid identity candidate')
@@ -265,7 +267,7 @@ class ResearchGraph:
             for r in self.records(c):
                 v = r['value']
                 age = now - datetime.fromisoformat(r['recorded'])
-                if age < timedelta(0):
+                if r['status']=='inferred' or age < timedelta(0):
                     continue
                 if r['predicate'] == 'departure_report':
                     if date.fromisoformat(v['departure']) > now.date():
@@ -273,7 +275,8 @@ class ResearchGraph:
                 elif not (r['predicate'] == 'employer_mention' and v['kind']=='card'
                           and not v['published'] and age <= timedelta(days=30)):
                     continue
-                observations.append({k:r[k] for k in ('predicate','value','source')})
+                observations.append(dict(domain=self.domain, predicate=r['predicate'],
+                                         value=v, source=r['source']))
         return observations
 
     def hint(self, function):

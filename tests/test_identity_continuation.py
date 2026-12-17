@@ -168,3 +168,45 @@ def test_channel_less_card_survives_managed_search(tmp_path):
                 identity=OPTIONS,method='targeted',budget=1)
     assert r['methodology']['runs'][0]['reason']=='missing_profile'
     assert r['rows'][0]['selection_basis']=='employer_mention'
+
+
+def test_repeated_truncated_headline_keeps_ellipsis_and_never_votes_twice():
+    hit = profile(employer='Example...', excerpt=(
+        f'Position: {COMPANY} {TITLE}\nAnn Smith - {TITLE} at Example...'))
+    result = score(*([hit]*10))
+    assert result['rows'][0]['identity_label'] == 'probable'
+    assert len(result['diagnostics']['profiles'][0]['claims']) == 3
+
+
+def test_joint_headline_requires_matching_separate_role_at_target():
+    hit = profile(employer='Example Foods & Another Company')
+    assert not score(hit)['rows']
+    assert not score(dict(hit,excerpt=f'Position: {COMPANY} Finance Manager'))['rows']
+    r = score(dict(hit,excerpt=f'Position: {COMPANY} {TITLE}'))
+    assert 'joint_headline_with_separate_position' in r['rows'][0]['identity_explanation']
+
+
+@pytest.mark.parametrize('title',['Credit Controller & Accounts','Accounts Payable Administrator',
+                                  'Financial Administrator'])
+def test_decision_maker_search_excludes_unrelated_support_roles(title):
+    assert not Options(['Financial Controller']).matcher.classify(title)['match']
+    assert Options([title]).matcher.classify(title)['match'] == 'exact'
+
+
+def test_rejected_graph_observation_cannot_influence_ranking_or_cross_companies(tmp_path):
+    g = ResearchGraph(tmp_path/'g', COMPANY, DOMAIN)
+    g.collect([CARD],identity=OPTIONS)
+    obs = g.observations()
+    with pytest.raises(ValueError,match='scope mismatch'):
+        score(profile(),observations=[dict(obs[0],domain='other.org')])
+    with g.store.engine.begin() as c:
+        c.execute(claims.update().where(claims.c.predicate=='employer_mention')
+                  .values(status='rejected'))
+    assert not g.observations()
+    assert score(profile(),observations=g.observations())['rows'][0]['identity_label']=='probable'
+
+
+def test_plain_title_only_in_live_queries(tmp_path):
+    with pytest.raises(ValueError,match='plain job titles'):
+        managed(COMPANY,DOMAIN,[], providers=['parallel'],index=ResearchIndex(tmp_path/'i'),
+                fetch=lambda *a:pytest.fail('must not dispatch'), identity=Options(['Finance @foo.com']))

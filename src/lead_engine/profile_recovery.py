@@ -454,6 +454,9 @@ def combine(people, staff):
                 conflict.add(key)
         if key not in conflict:
             for field in ('url','site_email','site_source','site_phone','phone_source','adapters'):
+                if (field=='site_source' and entry.get('title_match') and existing.get('site_email')
+                        and existing.get('site_source') and not entry.get('site_email')):
+                    continue
                 if entry.get(field):
                     existing[field]=entry[field]
     return sorted((p for key,p in rows.items() if key not in conflict),key=lambda p:(
@@ -534,7 +537,7 @@ def recover(item,pages,results,mx,*,adapter_records=(),shortlist=False,function=
     if identity is None:
         people.sort(key=rank)
     else:
-        people=apply_graph(people,observations,review['manual_review'])
+        people=apply_graph(people,observations,review['manual_review'],domain)
         people=identity_v2.order([identity_v2.finalize(person) for person in people])
     caps=identity_v2.CAPS if identity is not None else {'main':3}
     placed=Counter()

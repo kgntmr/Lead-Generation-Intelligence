@@ -348,9 +348,22 @@ benchmark graph or runs research against the truth labels.
 See the [personal research pilot](docs/PERSONAL-RESEARCH.md) for role-based page ranking, public source discovery, employer biographies and optional local Reacher checks.
 
 
-### Identity matching v2 (opt-in, steps 1–3)
+### Identity matching v2 (opt-in)
 
-`--identity-v2` on `kw-find-contacts`, `kw-collect` and `kw-contact-recovery` enables flexible profile extraction (Position lines, headlines, role-at-employer statements, dated experience lists, directory records, the Experience field), requested-title matching (`--title`, repeatable in priority order; `--title-match exact|equivalent|related`; optional pinned ESCO index via `--title-taxonomy`) and independent identity confidence. Main results hold exact, equivalent and related matches at high (confirmed) or medium (probable) confidence. `sections` holds executive and operations fallbacks and a low-confidence review list. Namesakes stay separate and receive no channels. `diagnostics` records a decision and reason for every profile reference, plus a stage funnel. Without the flag, output is unchanged. Rows with titles outside the curated taxonomy are not projected into the research graph until graph reconciliation is implemented.
+Use `--identity-v2` with `kw-find-contacts`, `kw-collect` or `kw-contact-recovery`. Repeat `--title` in priority order, or omit it to use the selected function’s default titles. The widest allowed match is controlled by `--title-match exact|equivalent|related`. A pinned ESCO label index is optional via `--title-taxonomy`.
+
+```sh
+kw-find-contacts 'Example Foods Ltd' example.org contacts.json --identity-v2 \
+  --title 'Financial Controller' --method targeted --provider parallel --budget 3 \
+  --pages employer.json --knowledge private-graph.sqlite
+```
+
+The example sends public company and job-title queries. For a local run, omit the provider and budget. Supply up to eight same-domain HTTPS snapshots in a JSON array, each with a `url` and one of `html`, `excerpt` or `pdf_base64`. KLI runs supplied PDF bytes through its document sandbox. Document URLs alone do not trigger downloads.
+
+* **Ranking.** Exact titles precede equivalents and related titles. The main list holds up to three confirmed or probable people. Executives and operations are separate fallbacks unless requested. Weak or conflicting identities go to review or are withheld. The confidence label describes evidence agreement. Every result is pending. A name and role without a direct channel has `selection_basis=employer_mention`.
+* **Identity.** A shared profile can reconcile compatible spelling, accents and middle initials. Namesakes, conflicting profiles and role disagreements cannot transfer contact details. KLI records dated mentions separately. It checks departures against later appointments and counts independent publishers once. The finder removes raw evidence excerpts from its report and cache. Keep offline diagnostic files private.
+* **Graph.** A configured company graph stores pending main and fallback candidates, including custom titles. Only active undated employer cards observed in the last 30 days and past departures inform v2 reconciliation. Predictions cannot corroborate themselves. A graph change or expiry changes the cache key.
+* **Search.** Managed v2 picks unused batches within the selected method and budget. It prioritizes missing titles, profile references, corroboration or contact channels. Inspect `methodology.runs` for the dispatched queries, reasons and response hashes. No discovered person or address is added to a query. Provider comparisons use the same fixed order for all engines. Frozen replays preserve the historical batches and exclude graph feedback. A replay measures extraction and ranking, while live retrieval needs its own evaluation.
 
 Replay the frozen batches with the same evidence and budget, then freeze before evaluation:
 
@@ -360,4 +373,4 @@ kw-contact-recovery INPUTS PAGES DISCOVERY MX OUT_V2 --revision SHA --identity-v
 kw-extraction-diagnostics INPUTS DISCOVERY OUT_DIAG --revision SHA --title 'Financial Controller'
 ```
 
-The diagnostics report counts the original parser's unparsed references, those with a recognised employer prefix, what v2 recovered or lost, and the role phrases still blocking extraction. Semantic (Sentence Transformers) title similarity is not used; it cannot establish equivalence and needs a separately reviewed local model.
+The diagnostics report counts the original parser's unparsed references, those with a recognised employer prefix, what v2 recovered or lost, and the role phrases still blocking extraction. A local 20-title check of quantized `sentence-transformers/all-MiniLM-L6-v2` (mean pooling and cosine similarity) ranked Assistant Financial Controller (0.808) above Financial Comptroller (0.800) for Financial Controller. KLI keeps explicit title and seniority rules. No embedding model is required.

@@ -55,9 +55,11 @@ def resolve_records(profiles, staff, review):
     return [p for p in staff if not p.get('ambiguous')]
 
 
-def apply_graph(people, observations, review):
+def apply_graph(people, observations, review, domain):
     """Use employer evidence only. No channel transfer, inferred or self-reinforcing votes."""
     from .profile_recovery import source_host
+    if any(row.get('domain') != domain for row in observations):
+        raise ValueError('Research graph scope mismatch')
     survivors=[]
     for person in people:
         origins={family(source_host(u)) for u in person['identity_sources']}
@@ -70,7 +72,9 @@ def apply_graph(people, observations, review):
             v=row['value']
             same_profile=(v.get('profile') and person['url'] and
                           v['profile'].casefold()==person['url'].casefold())
-            same_name=person_key(v['name'])==person_key(person['name'])
+            name_key=person_key(person['name'])
+            same_name=(person_key(v['name'])==name_key if all(name_key)
+                       else normalized(v['name'])==normalized(person['name']))
             if not same_name and not (same_profile and compatible(v['name'],person['name'])):
                 if same_profile:
                     conflicts.add('profile_name_conflict')
@@ -78,6 +82,9 @@ def apply_graph(people, observations, review):
             if row['predicate']=='departure_report':
                 if not person['start'] or person['start']<=v['departure']:
                     departed=True
+                continue
+            if (v.get('kind') != 'card' or v.get('published')
+                    or source_host(row['source']) != domain):
                 continue
             if v.get('profile') and person['url'] and not same_profile:
                 conflicts.add('different_profiles')
