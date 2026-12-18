@@ -121,7 +121,7 @@ Evidence:
 | Acceptance | Evidence |
 |---|---|
 | Successful authorised refresh receipt | Manual run, 17 Dec 2026 15:30 UTC. Dataset `companies`, CC-BY-4.0. Snapshot SHA-256 `1d5d9575…666df4`, 47,801,426 bytes. 831,948 rows; 136,192 unique candidates; `refresh: completed`. |
-| Successful subsequent scheduled invocation | Pending: first scheduled run 18 Dec 2026 03:00 UTC. |
+| Successful subsequent scheduled invocation | First scheduled run, 18 Dec 2026. Started 03:03:45 UTC, logged `{"refresh":"skipped_recent_import"}` at 03:03:54 (the 15:30 import was within 20 hours), exited successfully (deployment `60314291` SUCCESS). |
 | No duplicates on unchanged data | `tests/test_registry_refresh_p14.py` |
 | Invalid input preserves previous snapshot | `tests/test_registry_refresh_p14.py` |
 | Failed execution alerts | `tests/test_registry_refresh_p14.py`; alert line plus non-zero exit, visible as a failed cron run in Railway |
@@ -129,13 +129,15 @@ Evidence:
 ## 5. Wave 1 status
 
 Production runs `e899fc6` on the API (`029ad23b`), the worker (`a8b8093b`)
-and the bootstrap (`b65dfcc8`). The database is at `0014_title_attempts`.
+and the bootstrap (`b65dfcc8`). On 17 December the bootstrap was redeployed
+on `dbd8a23` (`1c85cbc6`) to apply the PR #14 grant: `kw_api` may read
+`runs.finished_at` only, for `lead_status`. The database is at `0014_title_attempts`.
 The bootstrap command was updated as described in section 2.
 
 | Criterion | Status | Remaining |
 |---|---|---|
 | P4.7 Release reconciliation | Done | — |
-| P1.4 Registry refresh | Live; receipt recorded | Scheduled-run evidence (18 Dec 03:00 UTC) |
+| P1.4 Registry refresh | Done (receipt and scheduled run recorded) | — |
 | P4.4 Interrupted-search recovery | Done (tests, deployed) | — |
 | P4.1 Engineering evaluation | Tool built and tested | Identity v2 default decision, after P4.2 |
 | P4.2 Unseen company evaluation | Tool ready | Owner: independent adjudicator, label file of ≥30 companies, live check |
