@@ -310,7 +310,11 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             # reviewed watch workflow; arbitrary scoped IDs are not accepted.
             raise HTTPException(403,'Professional scope requires an approved watch')
         try:return {'id':demand.submit(store,u['sub'],body)}
-        except ValueError:raise HTTPException(409,'Request conflict or capacity limit')
+        except ValueError as exc:
+            # Only the fixed admission reasons are shown; they describe the
+            # caller's own requests or the shared total, never another account.
+            reason=str(exc) if str(exc) in demand.SUBMIT_REFUSALS else 'Request conflict or capacity limit'
+            raise HTTPException(409,reason) from None
     def title_rows(ident,u,state):
         if (not state.get('identity_v2') or 'owner' not in u['roles'] or contact_reader is None
                 or state['research']['state']=='cancelled' or not title_research.approval()):

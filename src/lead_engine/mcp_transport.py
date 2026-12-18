@@ -75,7 +75,13 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
                 result={'content':[{'type':'text','text':json.dumps(data,ensure_ascii=False,default=str)}],'isError':False}
             except ValidationError:return rpc_error(ident,-32602,'Invalid lead request')
             except HTTPException as exc:
-                result={'content':[{'type':'text','text':f'Operation unavailable ({exc.status_code}). Check request ownership, permissions and worker configuration.'}],'isError':True}
+                # A refusal (4xx) carries KLI's own fixed, account-scoped reason
+                # so the caller can act on it. Server errors stay generic.
+                if 400<=exc.status_code<500 and isinstance(exc.detail,str) and exc.detail:
+                    text_=f'Request refused ({exc.status_code}): {exc.detail}'
+                else:
+                    text_=f'Operation unavailable ({exc.status_code}). Check request ownership, permissions and worker configuration.'
+                result={'content':[{'type':'text','text':text_}],'isError':True}
             except (ValueError,PermissionError,KeyError):
                 result={'content':[{'type':'text','text':'Operation unavailable; request or approval could not be established.'}],'isError':True}
         else:return rpc_error(ident,-32601,'Method not found')

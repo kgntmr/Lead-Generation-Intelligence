@@ -16,6 +16,7 @@ from .titles import CONCEPTS
 from .corpus import corpus_state
 
 SECTORS={'manufacturing','wholesale','distribution'}
+SCOPE_WORDS={'company','companies','business','businesses','in','ireland','irish','republic','of','the'}
 DEFAULT_TITLES=['finance.cfo','finance.director','finance.controller','exec.md']
 MAX_SCANNED=25000
 BATCH=200
@@ -102,6 +103,9 @@ def recent_requests(store,actor,limit=5):
                 'custom_titles':body.custom_titles,'scanned':r['scanned']})
         return {'items':items,'has_more':len(rows)>limit,'order':'newest_created_first'}
 
+SUBMIT_REFUSALS={'Request key already used with different parameters',
+    'Finish or cancel an existing request','Shared request capacity reached'}
+
 def submit(store,actor,body):
     ident=key('lead_request',[actor,body.request_key])
     value=body.model_dump_json()
@@ -128,8 +132,7 @@ def selection_query(body):
     broaden a query which names a sector outside its structured selection.
     """
     q=tokens(body.query)
-    scope={'company','companies','business','businesses','in','ireland','irish','republic','of','the'}
-    if q <= (scope | set(body.sectors)):
+    if q <= (SCOPE_WORDS | set(body.sectors)):
         return set()
     return q
 
@@ -229,10 +232,47 @@ def awaiting_sector_evidence():
     return select(u.c.subject_id).where(u.c.predicate=='registry_observation',u.c.value_json.like(UNKNOWN_ACTIVITY),
         ~u.c.subject_id.in_(coded),~u.c.subject_id.in_(reviewed))
 
+TERM_PREDICATES=['registry_observation','qualification_evidence','description','technology','business_event']
+# candidate() takes words only from accepted claims (current() is False for
+# any other status), so the pre-filter reads accepted claims only.
+TERM_STATUSES=['accepted']
+# Characters whose casefold() yields ASCII letters that lower() does not, so
+# tokens() can find a word that a lower-case substring test would miss
+# (tests/test_name_search_p15.py recomputes this from the running Python).
+CASEFOLD_ONLY='\u00df\u0130\u0149\u017f\u01f0\u1e96\u1e97\u1e98\u1e99\u1e9a\u1e9e\u212a\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06'
+
+def name_words(body):
+    """Specific words of a search (company names etc.), without scope words
+    or sector names. Empty for generic market briefs."""
+    return sorted(selection_query(body)-SCOPE_WORDS-SECTORS)
+
+def name_filter(c,words):
+    """A pre-filter for the scan which is never stricter than candidate()'s
+    word check: every word must occur (case-insensitive substring) in the label
+    or in an accepted term claim (validity is not checked, so expired claims
+    still pass). Labels or claims with casefold-only characters always pass.
+    candidate() still decides."""
+    from sqlalchemy import or_,and_
+    # Raw characters, or their JSON escapes for rows written with ensure_ascii.
+    escaped=['\\u%04x'%ord(ch) for ch in CASEFOLD_ONLY]
+    def has_casefold_only(col):
+        if c.dialect.name=='postgresql':
+            return col.op('~')('['+CASEFOLD_ONLY+']|\\\\u('+'|'.join('%04x'%ord(ch) for ch in CASEFOLD_ONLY)+')')
+        return or_(*[col.contains(x,autoescape=True) for x in [*CASEFOLD_ONLY,*escaped]])
+    terms=lambda cond:select(claims.c.subject_id).where(claims.c.predicate.in_(TERM_PREDICATES),claims.c.status.in_(TERM_STATUSES),cond)
+    per_word=[or_(func.lower(entities.c.label).like('%'+w+'%'),entities.c.id.in_(terms(func.lower(claims.c.value_json).like('%'+w+'%')))) for w in words]
+    return or_(and_(*per_word),has_casefold_only(entities.c.label),entities.c.id.in_(terms(has_casefold_only(claims.c.value_json))))
+
 def scan_query(c,actor,ident,body,cursor):
     q=select(entities).where(entities.c.kind.in_(ACCOUNT_KINDS),entities.c.id>cursor,
         ~entities.c.id.in_(select(suppressions.c.entity_id)))
     if body.account_ids:q=q.where(entities.c.id.in_(body.account_ids))
+    words=name_words(body)
+    if words:
+        # Company-name and keyword searches: read only companies that contain
+        # every specific word, so a named company is reached in one batch
+        # instead of after (or beyond) MAX_SCANNED rows in id order.
+        q=q.where(name_filter(c,words))
     if not body.include_provisional:
         # Without accepted financial evidence an account cannot qualify.
         # Apply this before the scan cap. candidate() still checks freshness,

@@ -109,6 +109,13 @@ def test_actual_contact_runtime_roles(monkeypatch,tmp_path):
     assert contact_queue.state(api,rid)['title_research']['state']=='completed'
     with api.engine.connect() as c,pytest.raises(DBAPIError):
         c.execute(select(runs.c.result_json))
+    # Company-name search narrows the scan under the API role (PostgreSQL
+    # regex and LIKE pre-filter); candidate() still decides.
+    for query,expected in (('Industrial Foods',[company]),('Nonexistent Widgets',[])):
+        named=LeadRequest(count=1,request_key='synthetic-pg-named-'+query.split()[0].lower(),query=query,only_new=False)
+        nid=submit(api,'pg-named-owner',named);step(api,'pg-named-owner',nid)
+        out=demand.status(api,'pg-named-owner',nid)
+        assert out['state']=='completed' and [x['id'] for x in out['qualified']+out['provisional']]==expected
     assert title_research.projected(reader,rid,[company])[0]['name']=='Ann Smith'
     with admin.engine.begin() as c:admin.suppress(c,row['canonical_person_id'],'synthetic objection')
     assert not title_research.projected(reader,rid,[company])
