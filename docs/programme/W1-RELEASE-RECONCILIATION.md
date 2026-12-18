@@ -128,11 +128,19 @@ Evidence:
 
 ## 5. Wave 1 status
 
-Production runs `e899fc6` on the API (`029ad23b`), the worker (`a8b8093b`)
-and the bootstrap (`b65dfcc8`). On 17 December the bootstrap was redeployed
-on `dbd8a23` (`1c85cbc6`) to apply the PR #14 grant: `kw_api` may read
-`runs.finished_at` only, for `lead_status`. The database is at `0014_title_attempts`.
-The bootstrap command was updated as described in section 2.
+Production runs `e899fc6` on the API (`029ad23b`) and the worker (`a8b8093b`).
+The database is at `0014_title_attempts`. The bootstrap command was updated
+as described in section 2.
+
+The PR #14 grant lets `kw_api` read `runs.finished_at` only, for `lead_status`.
+The 17 December bootstrap redeploy on `dbd8a23` (`1c85cbc6`) did not apply it:
+the bootstrap applies only the part of `deploy/roles.sql` after its
+"No API or general worker access" marker, and the grant sits above it. The
+grant was applied on 18 December at 06:03 UTC by the bootstrap redeploy on
+`5a70641` (`b2670ea5`), whose start command grants it explicitly and checks
+that `kw_api_login` can read `runs.finished_at` but not `runs.result_json`.
+Its log reads "KLI migration 0014, contact grants and runs.finished_at grant
+committed". The API logs show no `runs` permission errors after that time.
 
 | Criterion | Status | Remaining |
 |---|---|---|
