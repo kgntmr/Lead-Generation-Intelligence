@@ -67,7 +67,7 @@ def test_sales_end_to_end_and_foreign_isolation(app,auth,prod_store):
     account=client.get('/v1/sales/accounts/'+A,headers=one).json()
     assert account['contacts'][0]['id']==C and account['version']==3
     assert client.post('/v1/sales/accounts/'+A+'/assign',headers=one,json={'subject':'rep-two','expected_version':3}).status_code==403
-    payload={'request_key':'synthetic-activity-01','expected_version':3,'outcome':'callback','contact_id':C,'note':'Synthetic callback','due_at':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()}
+    payload={'request_key':'synthetic-activity-01','expected_version':3,'method':'email','outcome':'callback','contact_id':C,'note':'Synthetic callback','due_at':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()}
     assert client.post('/v1/sales/accounts/'+B+'/activity',headers=one,json=payload).status_code==404
     assert client.post('/v1/sales/accounts/'+A+'/activity',headers=one,json={**payload,'contact_id':D}).status_code==409
     good=client.post('/v1/sales/accounts/'+A+'/activity',headers=one,json=payload);assert good.status_code==200,good.text
@@ -75,10 +75,13 @@ def test_sales_end_to_end_and_foreign_isolation(app,auth,prod_store):
     assert client.post('/v1/sales/accounts/'+A+'/activity',headers=one,json={**payload,'note':'different'}).status_code==409
     due=client.get('/v1/sales/tasks',headers=one).json()['items'];assert len(due)==1
     assert client.get('/v1/sales/tasks',headers=two).json()['items']==[]
-    assert client.post('/v1/sales/tasks/'+due[0]['id']+'/complete',headers=two,json={'expected_version':1}).status_code==404
-    assert client.post('/v1/sales/tasks/'+due[0]['id']+'/complete',headers=one,json={'expected_version':1}).status_code==200
+    task_payload={'request_key':'synthetic-complete-1','expected_version':4,'expected_task_version':1,'method':'email','outcome':'email_sent','contact_id':C,'note':'Sent the requested follow-up'}
+    assert client.post('/v1/sales/tasks/'+due[0]['id']+'/complete',headers=two,json=task_payload).status_code==404
+    assert client.post('/v1/sales/tasks/'+due[0]['id']+'/complete',headers=one,json={'expected_version':1}).status_code==422
+    assert client.post('/v1/sales/tasks/'+due[0]['id']+'/complete',headers=one,json=task_payload).status_code==200
+    assert client.post('/v1/sales/tasks/'+due[0]['id']+'/complete',headers=one,json=task_payload).json()['replayed']
     assert client.get('/v1/sales/overview',headers=h).json()['outcomes']['callback']==1
-    assert client.post('/v1/sales/accounts/'+A+'/corrections',headers=one,json={'request_key':'synthetic-correction-1','expected_version':4,'contact_id':C,'note':'Role might need review'}).status_code==200
+    assert client.post('/v1/sales/accounts/'+A+'/corrections',headers=one,json={'request_key':'synthetic-correction-1','expected_version':5,'contact_id':C,'note':'Role might need review'}).status_code==200
     corr=client.get('/v1/sales/corrections',headers=h).json()['items'];assert len(corr)==1
     assert client.post('/v1/sales/corrections/'+corr[0]['id']+'/review',headers=h,json={'decision':'block_contact','reason':'Synthetic block'}).status_code==200
     assert client.get('/v1/sales/accounts/'+A,headers=one).json()['contacts']==[]
@@ -187,6 +190,46 @@ def test_sales_browser_owner_and_employee(browser_server,auth,prod_store):
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
         if os.environ.get('CI'):page.screenshot(path=str(visuals/'sales-employee-mobile.png'),full_page=True)
+        # No completion button until a meaningful note is supplied.
+        page.get_by_role('button',name='Log email',exact=True).click()
+        complete=page.get_by_role('button',name='Mark outreach as done',exact=True)
+        expect(complete).to_be_disabled()
+        page.get_by_label('Outcome',exact=True).select_option('callback')
+        page.get_by_label('Follow-up / meeting date').fill((datetime.now()+timedelta(days=1)).strftime('%Y-%m-%dT%H:%M'))
+        page.get_by_label('Business notes (required)',exact=True).fill('   ')
+        expect(complete).to_be_disabled()
+        page.get_by_label('Business notes (required)',exact=True).fill('Sent introduction and agreed a follow-up.')
+        expect(complete).to_be_enabled()
+        complete.click()
+        expect(page.get_by_text('Outreach completed',exact=True)).to_be_visible()
+        page.get_by_role('button',name='Complete',exact=True).last.click()
+        finish=page.get_by_role('button',name='Complete follow-up',exact=True)
+        expect(finish).to_be_disabled()
+        page.get_by_label('Business notes (required)',exact=True).fill('Sent the requested follow-up email.')
+        expect(finish).to_be_enabled()
+        finish.click()
+        expect(page.get_by_text('Follow-up completed',exact=True)).to_be_visible()
+        page.get_by_role('button',name='Sign out').click()
+        page.set_viewport_size({'width':1440,'height':1000})
+        page.get_by_label('OIDC access token (memory only)').fill(auth['token']('owner'))
+        page.get_by_role('button',name='Connect',exact=True).click()
+        page.get_by_role('button',name='Team activity',exact=False).first.click()
+        expect(page.get_by_role('heading',name='Team activity',exact=True)).to_be_visible()
+        expect(page.get_by_text('Sent the requested follow-up email.',exact=True)).to_be_visible()
+        if os.environ.get('CI'):page.screenshot(path=str(visuals/'sales-team-activity.png'),full_page=True)
+        card=page.locator('.activity-card').filter(has_text='Sent the requested follow-up email.')
+        card.get_by_text('Leave feedback',exact=True).click()
+        card.get_by_label('Feedback (required)').fill('Good work. Review for a reply tomorrow.')
+        card.get_by_role('button',name='Send feedback').click()
+        expect(page.get_by_text('Good work. Review for a reply tomorrow.',exact=True)).to_be_visible()
+        page.get_by_role('button',name='Sign out').click()
+        page.get_by_label('OIDC access token (memory only)').fill(auth['token']('sales',sub='sales-browser-rep'))
+        page.get_by_role('button',name='Connect',exact=True).click()
+        page.get_by_role('button',name='My activity',exact=False).first.click()
+        expect(page.get_by_text('Good work. Review for a reply tomorrow.',exact=True)).to_be_visible()
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+        if os.environ.get('CI'):page.screenshot(path=str(visuals/'sales-my-activity-mobile.png'),full_page=True)
         browser.close()
 
 @pytest.mark.postgres
@@ -212,6 +255,12 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         c.execute(update(s.accounts).where(s.accounts.c.id==A).values(approved=True,assignee='pg-rep-one'))
         c.execute(update(s.accounts).where(s.accounts.c.id==B).values(approved=True,assignee='pg-rep-two'))
         c.execute(update(s.contacts).values(approved=True))
+        for ident,account,actor,contact in [('pg-event-one',A,'pg-rep-one',C),('pg-event-two',B,'pg-rep-two',D)]:
+            c.execute(s.activities.insert().values(id=ident,account_id=account,actor=actor,kind='contact',outcome='email_sent',
+                contact_id=contact,note='Synthetic completion note',at=now(),payload_hash=ident))
+            c.execute(s.outreach.insert().values(activity_id=ident,method='email'))
+            c.execute(s.feedback.insert().values(id='feedback-'+ident,activity_id=ident,author='pg-owner',note='Synthetic feedback',at=now()))
+            c.execute(s.reads.insert().values(activity_id=ident,reviewer='pg-owner',at=now()))
     with store.engine.begin() as c:
         c.execute(text('SET LOCAL ROLE kw_sales_api'))
         # No context, no records.
@@ -219,6 +268,12 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         c.execute(text("SELECT set_config('kw.sales_subject','pg-rep-one',true),set_config('kw.sales_owner','0',true)"))
         assert c.execute(select(s.accounts.c.id)).scalars().all()==[A]
         assert c.execute(select(s.contacts.c.id)).scalars().all()==[C]
+        assert c.execute(select(s.outreach.c.activity_id)).scalars().all()==['pg-event-one']
+        assert c.execute(select(s.feedback.c.activity_id)).scalars().all()==['pg-event-one']
+        assert c.execute(select(s.reads)).all()==[]
+        with pytest.raises(DBAPIError),c.begin_nested():
+            c.execute(s.feedback.insert().values(id='forged',activity_id='pg-event-one',author='pg-rep-one',note='Forged owner feedback',at=now()))
+        with pytest.raises(DBAPIError),c.begin_nested():c.execute(update(s.outreach).values(method='call'))
         assert c.execute(update(s.accounts).where(s.accounts.c.id==B).values(stage='won')).rowcount==0
         with pytest.raises(DBAPIError),c.begin_nested():c.execute(text('SELECT * FROM claims'))
         with pytest.raises(DBAPIError),c.begin_nested():c.execute(update(s.contacts).where(s.contacts.c.id==C).values(value='tampered@example.org'))
@@ -226,10 +281,14 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         c.execute(text('SET LOCAL ROLE kw_sales_api'))
         c.execute(text("SELECT set_config('kw.sales_subject','pg-owner',true),set_config('kw.sales_owner','1',true)"))
         assert set(c.execute(select(s.contacts.c.id)).scalars())=={C,D}
+        assert set(c.execute(select(s.outreach.c.activity_id)).scalars())=={'pg-event-one','pg-event-two'}
+        assert set(c.execute(select(s.reads.c.activity_id)).scalars())=={'pg-event-one','pg-event-two'}
     with store.engine.begin() as c:
         c.execute(text('SET LOCAL ROLE kw_api'))
         assert c.execute(select(s.members.c.active).where(s.members.c.subject=='pg-rep-one')).scalar_one()
         with pytest.raises(DBAPIError),c.begin_nested():c.execute(select(s.contacts))
+        for table_ in s.ACTIVITY_TABLES:
+            with pytest.raises(DBAPIError),c.begin_nested():c.execute(select(table_))
     store.engine.dispose()
 
 def test_sales_only_preserves_login_but_blocks_legacy_integration(prod_store,monkeypatch):
@@ -276,3 +335,75 @@ def test_sales_only_preserves_login_but_blocks_legacy_integration(prod_store,mon
         assert rep.post('/auth/logout',headers=r,json={}).status_code==200
         assert rep.get('/v1/sales/session').status_code==401
         assert UPSTREAM+'/auth/lead-mcp/me' not in calls
+
+def test_outreach_completion_owner_feed_and_feedback(app,auth,prod_store):
+    rows,pts=snapshot(prod_store)
+    phone='sales_contact:'+'7'*32
+    mobile=dict(pts[C],id=phone,channel='mobile',value='+12025550143')
+    mobile['fingerprint']=digest({k:v for k,v in mobile.items() if k!='fingerprint'})
+    pts[phone]=mobile
+    apply(prod_store,2,digest(['synthetic',2]),rows,pts,set())
+    c=TestClient(app);h=headers(auth);one=headers(auth,'sales','rep-one');two=headers(auth,'sales','rep-two')
+    enroll(c,h,'rep-one');enroll(c,h,'rep-two')
+    before=c.get('/v1/sales/accounts/'+A,headers=h).json()['version']
+    assert c.post('/v1/sales/accounts/'+A+'/review',headers=h,json={
+        'approved':True,'contact_ids':[C,phone],'confirmed_fit_and_business_use':True,
+        'reason':'Synthetic review','expected_version':before}).status_code==200
+    # Read the current version after review.
+    version=c.get('/v1/sales/accounts/'+A,headers=h).json()['version']
+    assert assign(c,h,A,'rep-one',version).status_code==200
+    version=c.get('/v1/sales/accounts/'+A,headers=h).json()['version']
+    base={'request_key':'mandatory-call-001','expected_version':version,'method':'call','outcome':'not_reached','contact_id':phone}
+    path='/v1/sales/accounts/'+A+'/activity'
+    for invalid in ({}, {'note':'   '},{'note':'done'},{'note':'---'}):
+        assert c.post(path,headers=one,json={**base,**invalid}).status_code==422
+    assert c.post(path,headers=one,json={**base,'note':'No answer','contact_id':C}).status_code==409
+    assert c.post(path,headers=one,json={**base,'note':'No answer','outcome':'email_sent'}).status_code==409
+    assert c.get('/v1/sales/activity',headers=h).json()['items']==[]
+    event=c.post(path,headers=one,json={**base,'note':'No answer at reception'});assert event.status_code==200,event.text
+    result=event.json();assert result['state']=='done'
+    eid=result['id'];version=result['version']
+    replay=c.post(path,headers=one,json={**base,'note':'No answer at reception'})
+    assert replay.json()['replayed']
+    email={**base,'request_key':'mandatory-email-001','expected_version':version,'method':'email','outcome':'email_sent','contact_id':C,'note':'Sent the requested service introduction'}
+    r=c.post(path,headers=one,json=email);assert r.status_code==200,r.text
+    emailid=r.json()['id'];version=r.json()['version']
+    feed=c.get('/v1/sales/activity?period=24h',headers=h).json()
+    assert feed['unread']==2 and feed['metrics']['calls']==feed['metrics']['emails']==1
+    assert {x['id'] for x in feed['items']}=={eid,emailid}
+    item=next(x for x in feed['items'] if x['id']==eid)
+    assert item['employee']=='rep-one' and item['contact_name']=='Synthetic Contact One'
+    assert item['method']=='call' and item['status']=='done' and item['note']=='No answer at reception'
+    assert len(c.get('/v1/sales/activity?method=email&employee=rep-one',headers=h).json()['items'])==1
+    assert c.get('/v1/sales/activity',headers=two).json()['items']==[]
+    assert c.get('/v1/sales/activity?employee=rep-one',headers=two).status_code==403
+    assert c.post('/v1/sales/activity/'+eid+'/read',headers=one,json={}).status_code==403
+    feedback={'request_key':'feedback-on-call-001','note':'Please try again tomorrow morning.'}
+    assert c.post('/v1/sales/activity/'+eid+'/feedback',headers=two,json=feedback).status_code==403
+    assert c.post('/v1/sales/activity/'+eid+'/feedback',headers=h,json=feedback).status_code==200
+    assert c.post('/v1/sales/activity/'+eid+'/feedback',headers=h,json=feedback).json()['replayed']
+    assert c.post('/v1/sales/activity/'+eid+'/feedback',headers=h,json={**feedback,'note':'Different feedback'}).status_code==409
+    assert c.get('/v1/sales/activity?unread=true',headers=h).json()['unread']==1
+    my=c.get('/v1/sales/activity',headers=one).json()
+    assert my['metrics']['calls']==my['metrics']['emails']==1
+    assert next(x for x in my['items'] if x['id']==eid)['feedback'][0]['note']==feedback['note']
+    assert c.post('/v1/sales/activity/'+emailid+'/read',headers=h,json={}).status_code==200
+    assert c.get('/v1/sales/activity?unread=true',headers=h).json()['items']==[]
+    # A legitimate do-not-contact completion remains visible to management
+    # after the account is suppressed, without allowing additional outreach.
+    blocked=c.post(path,headers=one,json={**base,'request_key':'mandatory-call-002','expected_version':version,
+        'outcome':'do_not_contact','note':'Requested no further contact'})
+    assert blocked.status_code==200,blocked.text
+    assert c.get('/v1/sales/accounts/'+A,headers=one).status_code==404
+    assert c.get('/v1/sales/activity',headers=h).json()['metrics']['calls']==2
+    assert c.get('/v1/sales/activity?method=call',headers=h).json()['items'][0]['status']=='done'
+    assert c.get('/v1/sales/activity',headers=two).json()['items']==[]
+
+def test_historical_activity_not_misclassified_as_completed_outreach(app,auth,prod_store):
+    snapshot(prod_store);c=TestClient(app);h=headers(auth)
+    with prod_store.engine.begin() as conn:
+        conn.execute(s.activities.insert().values(id='historic',account_id=A,actor='prior-user',kind='contact',outcome='connected',
+            contact_id=C,note='',at=now(),payload_hash='historic'))
+    result=c.get('/v1/sales/activity',headers=h).json()
+    assert result['metrics']['calls']==result['metrics']['emails']==0
+    assert result['items'][0]['status']=='recorded' and result['items'][0]['method']=='legacy'

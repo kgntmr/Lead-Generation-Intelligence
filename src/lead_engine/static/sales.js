@@ -7,10 +7,20 @@ const link=(label,href,cls)=>{let a=el('a',label,cls);a.href=href;return a};
 const label=(s)=>String(s||'').replaceAll('_',' ').replace(/\b[a-z]/g,c=>c.toUpperCase());
 const formatDate=v=>{if(!v)return 'Unknown';let d=new Date(v);return Number.isNaN(d.getTime())?String(v):d.toLocaleString('en-IE',{dateStyle:'medium',timeStyle:v.includes('T')?'short':undefined})};
 const stages=['new','attempted','conversation','meeting_booked','qualified_meeting','proposal','won','lost'];
-const outcomes=['not_reached','connected','callback','wrong_number','wrong_person','not_interested','do_not_contact','meeting_booked','note'];
-const routesOwner=[['overview','Overview','◫'],['market','Market','▤'],['people','Decision-makers','◎'],['review','Review & assign','✓'],['pipeline','Pipeline','▥'],['tasks','Follow-ups','◷'],['team','Team','◉'],['corrections','Corrections','◇']];
-const routesRep=[['overview','Today','◫'],['market','My accounts','▤'],['tasks','Follow-ups','◷'],['pipeline','My pipeline','▥'],['performance','My performance','▥']];
-let mode='',token='',csrf='',session=null,epoch=0,pageEpoch=0,detailEpoch=0,route='overview',filter={q:'',stage:'',offset:0},toastTimer,working=false;
+const activityOutcomes={
+  call:['not_reached','connected','callback','wrong_number','wrong_person','not_interested','do_not_contact','meeting_booked'],
+  email:['email_sent','email_replied','email_bounced','wrong_person','not_interested','do_not_contact','callback','meeting_booked'],
+  meeting:['meeting_held','meeting_no_show','callback','not_interested','do_not_contact','meeting_booked'],
+  other:['task_completed'],note:['note']
+};
+const outcomes=[...new Set(Object.values(activityOutcomes).flat())];
+const activityLabels={call:'Phone call',email:'Email',meeting:'Meeting',other:'Other task',note:'Note',legacy:'Historical activity'};
+const reportLabel=v=>activityLabels[v]||label(v);
+const validNote=v=>{let t=v.trim();return t.length>=3&&/[\p{L}\p{N}]/u.test(t)&&!['done','n/a','none','called','sent','test','nil','na'].includes(t.toLowerCase().replace(/[.!]+$/,''))};
+
+const routesOwner=[['overview','Overview','◫'],['market','Market','▤'],['people','Decision-makers','◎'],['review','Review & assign','✓'],['pipeline','Pipeline','▥'],['tasks','Follow-ups','◷'],['activity','Team activity','◷'],['team','Team','◉'],['corrections','Corrections','◇']];
+const routesRep=[['overview','Today','◫'],['market','My accounts','▤'],['tasks','Follow-ups','◷'],['pipeline','My pipeline','▥'],['activity','My activity','◷']];
+let mode='',token='',csrf='',session=null,epoch=0,pageEpoch=0,detailEpoch=0,route='overview',filter={q:'',stage:'',offset:0},activityFilter={period:'7d',employee:'',method:'',unread:false,offset:0},toastTimer,working=false;
 function status(message,error=false){$('login-status').textContent=message;$('login-status').className='notice'+(error?' error':'')}
 function toast(message,error=false){$('toast').hidden=false;$('toast').textContent=message;$('toast').className='toast'+(error?' error':'');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,5000)}
 async function run(fn){try{await fn()}catch(err){if(err.message==='Session changed')return;if($('workspace').hidden)status(err.message,true);else toast(err.message,true)}}
@@ -30,7 +40,7 @@ function reset(){epoch++;pageEpoch++;token='';csrf='';session=null;$('workspace'
 async function enter(){
   if(mode!=='legacy_bearer'){const r=await request('/auth/session',undefined,true);csrf=r.csrf}
   session=await api('session');$('login').hidden=true;$('workspace').hidden=false;$('identity-role').textContent=session.role==='owner'?'Owner':session.role==='sales_rep'?'Sales representative':'Access not assigned';$('identity-detail').textContent=session.subject.replace(/^komova:/,'');
-  filter={q:'',stage:'',offset:0};route='overview';renderNavigation();await navigate('overview')
+  filter={q:'',stage:'',offset:0};activityFilter={period:'7d',employee:'',method:'',unread:false,offset:0};route='overview';renderNavigation();await navigate('overview')
 }
 async function boot(){
   try{const r=await fetch('/auth/mode',{cache:'no-store'});if(!r.ok)throw Error('Sign-in unavailable');mode=(await r.json()).mode;
@@ -82,7 +92,9 @@ async function navigate(next,keep=false){
   }
   if(!session.enabled){$('screen').replaceChildren(head('Sales workspace','Your private sales data has not been enabled.'),empty('Awaiting configuration','An approved sales projection and private graph import must be configured before accounts are available.'));return}
   let nodes=[];
-  if(next==='overview'||next==='performance'||next==='pipeline'){
+  if(next==='activity'){
+    nodes=await activityView(current);
+  }else if(next==='overview'||next==='performance'||next==='pipeline'){
     const data=await api('overview');if(current!==pageEpoch)return;
     const title=next==='pipeline'?'Sales pipeline':next==='performance'?'My performance':isOwner()?'Sales overview':'Today';
     const desc=next==='pipeline'?'Track commercial progress from initial outreach to customer.':next==='performance'?'Actual recorded activity and outcomes.':isOwner()?'Review your market, assignments and sales progress.':'Your assigned accounts and due follow-ups.';
@@ -92,8 +104,8 @@ async function navigate(next,keep=false){
     else add(grid,metric('Accounts',data.accounts),metric(isOwner()?'Awaiting review':'Assigned',isOwner()?data.pending_review:data.assigned),metric('Follow-ups due',data.due_tasks),metric('Meetings booked',data.outcomes.meeting_booked||0));
     nodes.push(grid);
     let aside=add(el('section',null,'panel'),el('h2',isOwner()?'Contact activity':'Next actions'));
-    if(isOwner()){for(const o of outcomes){aside.append(add(el('div',null,'split'),el('p',label(o),'small muted'),el('strong',data.outcomes[o]||0)))}aside.append(el('hr'));aside.append(el('p',data.import?'Graph version '+data.import.version+' · '+formatDate(data.import.imported_at):'No approved market snapshot imported.','small muted'))}
-    else{aside.append(el('p',data.due_tasks+' follow-ups due'));aside.append(btn('View follow-ups',()=>navigate('tasks'),'primary'))}
+    if(isOwner()){aside.append(btn('Team activity · '+(data.unread_activity||0)+' unread',()=>navigate('activity'),'primary'));for(const o of outcomes.filter(o=>data.outcomes[o])){aside.append(add(el('div',null,'split'),el('p',label(o),'small muted'),el('strong',data.outcomes[o]||0)))}aside.append(el('hr'));aside.append(el('p',data.import?'Graph version '+data.import.version+' · '+formatDate(data.import.imported_at):'No approved market snapshot imported.','small muted'))}
+    else{aside.append(el('p',data.due_tasks+' follow-ups due'));aside.append(add(el('div',null,'row'),btn('View follow-ups',()=>navigate('tasks'),'primary'),btn('My activity',()=>navigate('activity'))))}
     nodes.push(add(el('div',null,'two-col'),pipeline(data.stages),aside));
     if(next==='overview'&&!isOwner()){const due=await api('tasks');if(current!==pageEpoch)return;nodes.push(el('h2','Follow-ups'),taskTable(due.items.slice(0,8)));let list=await api('accounts?limit=8');if(current!==pageEpoch)return;nodes.push(el('h2','Assigned accounts'),accountTable(list.items))}
     if(next==='pipeline'){let list=await api('accounts?limit=50');if(current!==pageEpoch)return;nodes.push(el('h2','Account stages'),accountTable(list.items))}
@@ -130,23 +142,24 @@ async function downloadApproved(){
 function accountTable(items){if(!items.length)return empty('No accounts here yet',isOwner()?'Import a private market snapshot or change your filters.':'Your manager will assign approved accounts.');
   return table(['Company','Sector','State','Contacts','Stage',''],items.map(r=>[r.label,r.sector||'Unknown',tag(r.blocked?'Blocked':r.approved?'Approved':'Review',r.blocked?'bad':r.approved?'good':'warn'),r.contact_count,label(r.stage),btn('Open',()=>openAccount(r.id))]))}
 function taskTable(items){if(!items.length)return empty('No open follow-ups','New follow-ups will appear when you record a callback or meeting.');
-  return table(['Account','Task','Due',''],items.map(r=>[r.company,r.label,formatDate(r.due_at),add(el('div',null,'row'),btn('Open',()=>openAccount(r.account_id)),btn('Complete',async()=>{await api('tasks/'+encodeURIComponent(r.id)+'/complete',{expected_version:r.version});toast('Task completed');await navigate(route,true)},'primary'))]))}
+  return table(['Account','Task','Due',''],items.map(r=>[r.company,r.label,formatDate(r.due_at),add(el('div',null,'row'),btn('Open',()=>openAccount(r.account_id)),btn('Complete',()=>openAccount(r.account_id,r.id),'primary'))]))}
 function valueString(v){if(typeof v==='string'||typeof v==='number')return String(v);if(Array.isArray(v))return v.join(' – ');if(v&&typeof v==='object'){if(v.summary)return String(v.summary);if(v.lower!==undefined)return v.lower+' – '+(v.upper??'Unknown');return Object.entries(v).map(([k,x])=>label(k)+': '+String(x)).join(' · ')}return 'Unknown'}
 function formatRange(v){return Array.isArray(v)?String(v[0])+' – '+(v[1]??'Unknown'):'Unknown'}
-async function openAccount(id){
+async function openAccount(id,taskId=null){
   const current=pageEpoch,revision=++detailEpoch,account=await api('accounts/'+encodeURIComponent(id));if(current!==pageEpoch||revision!==detailEpoch)return;
   const detail=$('detail');detail.hidden=false;detail.replaceChildren();
   add(detail,add(el('div',null,'detail-head'),add(el('div'),el('h2',account.label),el('p',account.sector||'Industry not established','muted'),tag(account.blocked?'Blocked':account.approved?'Approved for sales':'Pending review',account.blocked?'bad':account.approved?'good':'warn')),btn('Close',closeDetail)));
   let left=el('section',null,'detail-section'),right=el('section',null,'detail-section');add(detail,add(el('div',null,'detail-grid'),left,right));
   left.append(el('h3','Business contacts'));
-  let checks=[];
+  let checks=[],draft=null;
   for(const c of account.contacts){let box=el('article',null,'contact-card');
     add(box,add(el('div',null,'name'),el('strong',c.name),tag(label(c.channel),c.channel==='mobile'?'good':' ')),el('p',c.title,'muted small'));
     let val=el('p',c.value,'channel');
-    if(c.approved&&!account.blocked){let contactLink=link(c.value,(c.channel==='email'?'mailto:':'tel:')+c.value);val.replaceChildren(contactLink)}
+    if(c.approved&&!account.blocked){let contactLink=link(c.value,(c.channel==='email'?'mailto:':'tel:')+c.value);contactLink.addEventListener('click',()=>{if(draft)draft.prepare(c,false)});val.replaceChildren(contactLink)}
     box.append(val);box.append(el('p',c.approved?'Approved business contact · reachability unverified':'Pending review · not outreach-ready','small muted'));
     box.append(add(el('div',null,'evidence'),source(c.evidence.contact.source,'Contact evidence'),source(c.evidence.role.source,'Role evidence'),el('span','Review by '+c.expires_on,'muted')));
     if(c.evidence.contact.caveat)box.append(el('p',c.evidence.contact.caveat,'small muted'));
+    if(c.approved&&account.approved&&!account.blocked)box.append(btn(c.channel==='email'?'Log email':'Log call',()=>{if(draft)draft.prepare(c,true);else toast('Loading activity form…')},'outline'));
     if(isOwner()&&!account.blocked){let check=input('checkbox');check.checked=c.approved;checks.push([c.id,check]);box.append(add(el('label',null,'check'),check,document.createTextNode('Approve this named contact')))}
     left.append(box)
   }
@@ -164,15 +177,97 @@ async function openAccount(id){
   }
   if(account.approved&&!account.blocked){
     const approved=account.contacts.filter(c=>c.approved);
-    let person=choose([['','Choose a contact'],...approved.map(c=>[c.id,c.name+' · '+label(c.channel)])]);let outcome=choose(outcomes,'not_reached');let note=el('textarea');note.maxLength=1500;let due=input('datetime-local');const req=issue();
-    left.append(formCard('Record contact activity',[field('Contact',person),field('Outcome',outcome),field('Follow-up / meeting date',due),field('Business notes',note)],'Save activity',async()=>{await api('accounts/'+encodeURIComponent(id)+'/activity',{request_key:req,expected_version:account.version,outcome:outcome.value,contact_id:person.value||null,note:note.value,due_at:due.value?new Date(due.value).toISOString():null});toast('Activity recorded');if(outcome.value==='do_not_contact')await navigate(route,true);else await openAccount(id)}));
+    const selectedTask=taskId?account.tasks.find(t=>t.id===taskId):null;
+    if(taskId&&!selectedTask)toast('Follow-up is no longer open',true);
+    draft=outreachForm(account,selectedTask,async outcome=>{if(outcome==='do_not_contact')await navigate(route,true);else await openAccount(id)});
+    if(selectedTask)left.prepend(draft.root);else left.append(draft.root);
     let stageSelect=choose(isOwner()?stages:stages.filter(s=>s!=='won'&&s!=='lost'),account.stage),sr=input('text','Reason for stage change');sr.required=true;
     right.append(formCard('Pipeline stage',[field('Stage',stageSelect),field('Reason',sr)],'Update stage',async()=>{await api('accounts/'+encodeURIComponent(id)+'/stage',{stage:stageSelect.value,expected_version:account.version,reason:sr.value});toast('Pipeline updated');await openAccount(id)}));
     if(approved.length){let cp=choose(approved.map(c=>[c.id,c.name+' · '+label(c.channel)])),cn=el('textarea');cn.required=true;cn.maxLength=1000;let req=issue();right.append(formCard('Report contact correction',[field('Contact',cp),field('What needs review?',cn)],'Send to review',async()=>{await api('accounts/'+encodeURIComponent(id)+'/corrections',{request_key:req,expected_version:account.version,contact_id:cp.value,note:cn.value});toast('Correction recorded for review');await openAccount(id)}))}
   }
   right.append(el('h3','Activity timeline'));const timeline=el('div',null,'history');
-  for(let event of account.activity){let time=el('time',formatDate(event.at));time.dateTime=event.at;timeline.append(add(el('div',null,'event'),el('strong',label(event.outcome)),el('p',event.note||'No note'),time))}if(!account.activity.length)timeline.append(el('p','No activity recorded.','muted'));right.append(timeline);
-  if(account.tasks.length){right.append(el('h3','Open follow-ups'));for(let t of account.tasks)right.append(add(el('div',null,'split'),el('p',t.label+' · '+formatDate(t.due_at)),btn('Complete',async()=>{await api('tasks/'+encodeURIComponent(t.id)+'/complete',{expected_version:t.version});toast('Task completed');await openAccount(id)})))}
-  if(current===pageEpoch&&revision===detailEpoch){detail.scrollIntoView({block:'start',behavior:'auto'});detail.querySelector('button').focus({preventScroll:true})}
+  for(let event of account.activity){let time=el('time',formatDate(event.at));time.dateTime=event.at;let item=add(el('div',null,'event'),el('strong',(event.method?reportLabel(event.method)+' · ':'')+label(event.outcome)),el('p',event.note||'Historical record · no note'),el('p',(isOwner()?event.employee+' · ':'')+(event.contact_name||''),'small muted'),time);for(const fb of event.feedback||[])item.append(feedbackLine(fb));timeline.append(item)}if(!account.activity.length)timeline.append(el('p','No activity recorded.','muted'));right.append(timeline);
+  if(account.tasks.length){right.append(el('h3','Open follow-ups'));for(let t of account.tasks)right.append(add(el('div',null,'split'),el('p',t.label+' · '+formatDate(t.due_at)),btn('Complete',()=>openAccount(id,t.id))))}
+  if(current===pageEpoch&&revision===detailEpoch){detail.scrollIntoView({block:'start',behavior:'auto'});if(taskId&&draft){draft.root.scrollIntoView({block:'start',behavior:'auto'});draft.focus()}else detail.querySelector('button').focus({preventScroll:true})}
+}
+function outreachForm(account,task,onSaved){
+  const approved=account.contacts.filter(c=>c.approved);
+  let choices=['call','email','meeting',...(task?['other']:['note'])];
+  let defaultMethod=approved.some(c=>c.channel==='mobile'||c.channel==='office')?'call':approved.some(c=>c.channel==='email')?'email':task?'other':'note';
+  let method=choose(choices.map(k=>[k,activityLabels[k]]),defaultMethod),person=choose([]),outcome=choose([]),
+      note=el('textarea'),due=input('datetime-local'),submit=el('button',task?'Complete follow-up':'Mark outreach as done','primary'),req=issue();
+  note.required=true;note.minLength=3;note.maxLength=1500;note.placeholder='Example: Spoke with finance; asked for a callback on Tuesday.';
+  submit.type='submit';method.required=outcome.required=true;
+  const form=el('form'),title=task?'Complete '+task.label.toLowerCase():'Record outreach';
+  const root=add(el('div',null,'form-card outreach-form'),el('h3',title),
+    el('p',task?'Record what happened and complete this follow-up in one step.':'Log calls and emails after you have actually made or sent them. No message is sent from this form.','small muted'),form);
+  if(task)root.insertBefore(el('p','Due '+formatDate(task.due_at),'small muted'),form);
+  const contactField=field('Contact',person),dueField=field('Follow-up / meeting date',due);
+  add(form,field('Activity type',method),contactField,field('Outcome',outcome),dueField,field('Business notes (required)',note),submit);
+  function options(select,values,current){
+    select.replaceChildren();for(const [v,t] of values){let o=el('option',t);o.value=v;select.append(o)}
+    if(values.some(([v])=>v===current))select.value=current;
+  }
+  function sync(){
+    const requiresPerson=['call','email'].includes(method.value);
+    person.required=requiresPerson;due.required=['callback','meeting_booked'].includes(outcome.value);
+    const suppress=['do_not_contact','not_interested','email_bounced','wrong_number','wrong_person'].includes(outcome.value);
+    dueField.hidden=suppress;if(suppress)due.value='';
+    submit.textContent=task?'Complete follow-up':method.value==='note'?'Save note':'Mark outreach as done';
+    submit.disabled=working||!validNote(note.value)||(requiresPerson&&!person.value)||!outcome.value||(due.required&&!due.value);
+  }
+  function configure(selected=''){
+    let eligible=approved.filter(c=>method.value==='email'?c.channel==='email':method.value==='call'?c.channel!=='email':true);
+    let initial=selected||((eligible.length===1&&['call','email'].includes(method.value))?eligible[0].id:'');
+    options(person,[['', ['call','email'].includes(method.value)?'Choose a contact':'No named contact'],...eligible.map(c=>[c.id,c.name+' · '+label(c.channel)])],initial);
+    options(outcome,activityOutcomes[method.value].map(k=>[k,label(k)]),'');
+    sync();
+  }
+  method.addEventListener('change',()=>configure());for(const control of [person,outcome,note,due]){control.addEventListener('input',sync);control.addEventListener('change',sync)}
+  form.addEventListener('submit',e=>{e.preventDefault();sync();if(submit.disabled)return;working=true;sync();run(async()=>{
+      const payload={request_key:req,expected_version:account.version,method:method.value,outcome:outcome.value,contact_id:person.value||null,note:note.value,due_at:due.value?new Date(due.value).toISOString():null};
+      if(task){payload.expected_task_version=task.version;await api('tasks/'+encodeURIComponent(task.id)+'/complete',payload)}
+      else await api('accounts/'+encodeURIComponent(account.id)+'/activity',payload);
+      toast(task?'Follow-up completed':method.value==='note'?'Note saved':'Outreach completed');await onSaved(outcome.value)
+    }).finally(()=>{working=false;sync()})});
+  configure();
+  return {root,focus:()=>method.focus({preventScroll:true}),prepare:(c,focus)=>{method.value=c.channel==='email'?'email':'call';configure(c.id);if(focus){root.scrollIntoView({block:'start',behavior:'auto'});outcome.focus({preventScroll:true})}}};
+}
+function feedbackLine(fb){return add(el('div',null,'feedback-line'),el('strong','Owner feedback'),el('p',fb.note),el('time',formatDate(fb.at),'small muted'))}
+async function activityView(current){
+  let own=isOwner(),team=own?(await api('team')).items:[];if(current!==pageEpoch)return [];
+  let query=new URLSearchParams({period:activityFilter.period,method:activityFilter.method,offset:String(activityFilter.offset)});
+  if(own){query.set('employee',activityFilter.employee);query.set('unread',String(activityFilter.unread))}
+  let data=await api('activity?'+query);if(current!==pageEpoch)return [];
+  let nodes=[head(own?'Team activity':'My activity',own?'Review completed outreach, follow-ups and employee feedback. Activities are manually reported.':'Review your completed outreach, follow-ups and owner feedback.',btn('Refresh activity',()=>navigate('activity',true)))];
+  let period=choose([['24h','Last 24 hours'],['7d','Last 7 days'],['30d','Last 30 days']],activityFilter.period);
+  let employee=choose([['','All employees'],...team.map(r=>[r.subject,r.label+(r.active?'':' (revoked)')])],activityFilter.employee);
+  let method=choose([['','All activity types'],...Object.entries(activityLabels)],activityFilter.method);
+  let unread=input('checkbox');unread.checked=activityFilter.unread;
+  let toolbar=el('form',null,'toolbar'),apply=el('button','Apply filters','primary');apply.type='submit';
+  add(toolbar,field('Period',period));if(own)toolbar.append(field('Employee',employee));add(toolbar,field('Activity type',method));if(own)toolbar.append(add(el('label',null,'check filter-check'),unread,document.createTextNode('Unread only')));toolbar.append(apply);
+  toolbar.addEventListener('submit',e=>{e.preventDefault();activityFilter={period:period.value,employee:own?employee.value:'',method:method.value,unread:own&&unread.checked,offset:0};run(()=>navigate('activity',true))});nodes.push(toolbar);
+  let m=data.metrics,g=el('div',null,'metric-grid');
+  add(g,metric('Calls logged',m.calls),metric('Emails logged',m.emails),metric('Meetings booked',m.meetings_booked),metric(own?'Unread activity':'Overdue follow-ups',own?data.unread:m.overdue));
+  nodes.push(g);
+  if(own)nodes.push(el('h2','Employee performance'),data.employees.length?table(['Employee','Calls','Emails','Booked','Qualified','Overdue','Untouched'],data.employees.map(r=>[r.name,r.calls,r.emails,r.meetings_booked,r.qualified_meetings,r.overdue,r.untouched])):empty('No employees yet','Enable a representative in Team to start tracking outreach.'));
+  else nodes.push(add(el('div',null,'metric-grid'),metric('Meetings held',m.meetings),metric('Qualified meetings',m.qualified_meetings),metric('Untouched accounts',m.untouched)));
+  nodes.push(el('h2','Activity history'),el('p','Counts reflect logged activity, not independently verified delivery or call records.','small muted'));
+  if(!data.items.length)nodes.push(empty('No activity in this view','Completed outreach will appear here. Change the filters to see other records.'));
+  for(const event of data.items){
+    let card=el('article',null,'activity-card'),heading=add(el('div',null,'activity-card-head'),add(el('div'),el('h3',event.company),el('p',(own?event.employee+' · ':'')+reportLabel(event.method)+' · '+formatDate(event.at),'small muted')),add(el('div',null,'row'),tag(event.status==='done'?'Done':'Recorded',event.status==='done'?'good':''),...(own&&event.unread?[tag('Unread','warn')]:[])));
+    card.append(heading);if(event.contact_name)card.append(el('p',event.contact_name,'small muted'));
+    card.append(add(el('div',null,'activity-outcome'),el('strong',label(event.outcome)),el('p',event.note||'Historical record · no note')));
+    if(event.task_id)card.append(el('p','Follow-up completed with this activity.','small muted'));
+    for(const fb of event.feedback)card.append(feedbackLine(fb));
+    let actions=el('div',null,'row');if(event.can_open)actions.append(btn('Open account',()=>openAccount(event.account_id)));
+    if(own&&event.unread)actions.append(btn('Mark read',async()=>{await api('activity/'+encodeURIComponent(event.id)+'/read',{});toast('Marked read');await navigate('activity',true)}));
+    card.append(actions);
+    if(own){let details=el('details',null,'feedback-details');details.append(el('summary','Leave feedback'));let note=el('textarea');note.required=true;note.minLength=3;note.maxLength=1500;note.placeholder='Add feedback or a next-action suggestion for the employee.';
+      let req=issue();details.append(formCard('Owner feedback',[field('Feedback (required)',note)],'Send feedback',async()=>{if(!validNote(note.value))throw Error('Enter a meaningful feedback note');await api('activity/'+encodeURIComponent(event.id)+'/feedback',{request_key:req,note:note.value});toast('Feedback saved');await navigate('activity',true)}));card.append(details)}
+    nodes.push(card);
+  }
+  let pager=el('div',null,'pagination');if(activityFilter.offset)pager.append(btn('Previous',()=>{activityFilter.offset=Math.max(0,activityFilter.offset-30);return navigate('activity',true)}));pager.append(el('span',data.items.length?'Showing '+(activityFilter.offset+1)+'–'+(activityFilter.offset+data.items.length):'No results'));if(data.next!==null)pager.append(btn('Next',()=>{activityFilter.offset=data.next;return navigate('activity',true)}));nodes.push(pager);
+  return nodes;
 }
 boot();

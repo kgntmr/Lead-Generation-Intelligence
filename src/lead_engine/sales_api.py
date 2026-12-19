@@ -9,13 +9,26 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select, update, func, or_, and_
 from . import sales_store as s
+from . import sales_activity as activity_feed
 from .store import key, digest, now
 
 STAGES=('new','attempted','conversation','meeting_booked','qualified_meeting','proposal','won','lost')
-OUTCOMES=('not_reached','connected','callback','wrong_number','wrong_person','not_interested','do_not_contact','meeting_booked','note')
+METHOD_OUTCOMES={
+    'call':('not_reached','connected','callback','wrong_number','wrong_person','not_interested','do_not_contact','meeting_booked'),
+    'email':('email_sent','email_replied','email_bounced','wrong_person','not_interested','do_not_contact','callback','meeting_booked'),
+    'meeting':('meeting_held','meeting_no_show','callback','not_interested','do_not_contact','meeting_booked'),
+    'other':('task_completed',),
+    'note':('note',),
+}
+OUTCOMES=tuple(dict.fromkeys(o for choices in METHOD_OUTCOMES.values() for o in choices))
+def genuine_note(value):
+    clean=value.strip()
+    if len(clean)<3 or not any(ch.isalnum() for ch in clean) or clean.casefold().rstrip('.!') in {'done','n/a','none','called','sent','test','nil','na'}:
+        raise ValueError('Enter a brief, meaningful note about the outcome')
+    return clean
 ORDER={'mobile':0,'email':1,'office':2}
 
 class Body(BaseModel):
@@ -38,16 +51,26 @@ class Assignment(Body):
 class Activity(Body):
     request_key:str=Field(min_length=8,max_length=80)
     expected_version:int=Field(ge=1)
-    outcome:Literal['not_reached','connected','callback','wrong_number','wrong_person','not_interested','do_not_contact','meeting_booked','note']
+    method:Literal['call','email','meeting','other','note']
+    outcome:Literal['not_reached','connected','callback','wrong_number','wrong_person','not_interested','do_not_contact','meeting_booked','email_sent','email_replied','email_bounced','meeting_held','meeting_no_show','task_completed','note']
     contact_id:str|None=Field(default=None,max_length=80)
-    note:str=Field(default='',max_length=1500)
+    note:str=Field(min_length=3,max_length=1500)
     due_at:str|None=Field(default=None,max_length=40)
+    @field_validator('note')
+    @classmethod
+    def note_required(cls,value):return genuine_note(value)
 class Stage(Body):
     stage:Literal['new','attempted','conversation','meeting_booked','qualified_meeting','proposal','won','lost']
     expected_version:int=Field(ge=1)
     reason:str=Field(min_length=1,max_length=500)
-class TaskComplete(Body):
-    expected_version:int=Field(ge=1)
+class TaskComplete(Activity):
+    expected_task_version:int=Field(ge=1)
+class Feedback(Body):
+    request_key:str=Field(min_length=8,max_length=80)
+    note:str=Field(min_length=3,max_length=1500)
+    @field_validator('note')
+    @classmethod
+    def note_required(cls,value):return genuine_note(value)
 class CorrectionReview(Body):
     decision:Literal['block_contact','keep_for_research','dismiss']
     reason:str=Field(min_length=1,max_length=500)
@@ -114,6 +137,7 @@ def attach(app,store,user,*,sales_only=False):
     def admin(u=Depends(access)):
         if not owner(u):raise HTTPException(403,'Owner access required')
         return u
+    activity_feed.attach(app,store,access,admin,log)
     @app.get('/v1/sales/overview')
     def overview(u=Depends(access)):
         with s.transaction(store,u) as c:
@@ -130,6 +154,7 @@ def attach(app,store,user,*,sales_only=False):
             if owner(u):
                 version=c.execute(select(s.imports).order_by(s.imports.c.version.desc()).limit(1)).mappings().first()
                 result['import']=({k:version[k] for k in ('version','imported_at','reconciled_at')}|{'counts':json.loads(version['counts_json'])}) if version else None
+                result['unread_activity']=activity_feed.unread_count(c,u)
             return result
     @app.get('/v1/sales/accounts')
     def browse(q:str=Query('',max_length=120),stage:str=Query('',max_length=32),
@@ -151,10 +176,10 @@ def attach(app,store,user,*,sales_only=False):
             row=get_account(c,u,ident,allow_blocked=owner(u))
             blocked=bool(c.execute(select(s.blocks.c.id).where(s.blocks.c.id==ident)).first())
             people=contact_rows(c,ident,approved=not owner(u)) if not blocked else []
-            history=c.execute(select(s.activities).where(s.activities.c.account_id==ident,activity_scope(u)).order_by(s.activities.c.at.desc(),s.activities.c.id.desc()).limit(100)).mappings()
+            history=activity_feed.history(c,u,ident)
             due=c.execute(select(s.tasks).where(s.tasks.c.account_id==ident,task_scope(u),s.tasks.c.state=='open').order_by(s.tasks.c.due_at).limit(100)).mappings()
             return {**summary(row,len(people),blocked),'profile':safe_profile(row),'contacts':[channel(r) for r in people],
-                'activity':[{k:r[k] for k in ('id','actor','kind','outcome','note','at')} for r in history],
+                'activity':history,
                 'tasks':[dict(r) for r in due]}
     @app.get('/v1/sales/corrections')
     def pending_corrections(u=Depends(admin)):
@@ -257,56 +282,72 @@ def attach(app,store,user,*,sales_only=False):
     @app.post('/v1/sales/tasks/{ident}/complete')
     def complete_task(ident:str,body:TaskComplete,u=Depends(access)):
         with s.transaction(store,u,write=True) as c:
-            row=c.execute(select(s.tasks).where(s.tasks.c.id==ident,task_scope(u))).mappings().first()
-            if not row:raise HTTPException(404,'Task unavailable')
-            get_account(c,u,row['account_id'])
-            if row['version']!=body.expected_version or row['state']!='open':conflict()
-            c.execute(update(s.tasks).where(s.tasks.c.id==ident,s.tasks.c.version==body.expected_version).values(state='done',version=row['version']+1))
-            log(c,u,'task_completed',ident)
-            return {'state':'done'}
+            task=c.execute(select(s.tasks).where(s.tasks.c.id==ident,task_scope(u))).mappings().first()
+            if not task:raise HTTPException(404,'Task unavailable')
+            return commit_activity(c,u,task['account_id'],body,task=task)
     def insert_event(c,u,row,ident,kind,outcome,contact,note,hash_):
         c.execute(s.activities.insert().values(id=ident,account_id=row['id'],actor=u['sub'],kind=kind,outcome=outcome,contact_id=contact,note=note,at=now(),payload_hash=hash_))
         log(c,u,kind,row['id'])
-    def replay(c,u,account_id,request_key,body,kind):
-        ident=key('sales_event',[u['sub'],request_key]);payload=digest([account_id,kind,body.model_dump()])
+    def replay(c,u,account_id,request_key,body,kind,task_id=None):
+        ident=key('sales_event',[u['sub'],request_key]);payload=digest([account_id,kind,body.model_dump()]+([task_id] if task_id else []))
         old=c.execute(select(s.activities).where(s.activities.c.id==ident,activity_scope(u))).mappings().first()
         if old:
             if old['payload_hash']!=payload or old['account_id']!=account_id:conflict('Request key conflict')
             return ident,payload,True
         return ident,payload,False
+    def commit_activity(c,u,ident,body,*,task=None):
+        row=get_account(c,u,ident,allow_blocked=True)
+        event_id,payload,exists=replay(c,u,ident,body.request_key,body,'contact',task['id'] if task else None)
+        if exists:return {'id':event_id,'replayed':True}
+        row=get_account(c,u,ident,version=body.expected_version)
+        if not row['approved']:conflict('Account approval required')
+        if body.outcome not in METHOD_OUTCOMES[body.method]:conflict('Choose an outcome for the selected activity type')
+        if (body.method=='other' and task is None) or (body.method=='note' and task is not None):
+            conflict('Choose a completed outreach or task activity type')
+        if task is not None:
+            if task['version']!=body.expected_task_version or task['state']!='open':conflict('Follow-up already changed')
+            if task['assignee']!=row['assignee']:conflict('Follow-up assignment changed')
+        contacts_by_id={r['id']:r for r in contact_rows(c,ident)}
+        if body.method in ('call','email') and body.contact_id not in contacts_by_id:
+            conflict('Choose an approved current business contact')
+        if body.contact_id and body.contact_id not in contacts_by_id:conflict('Contact no longer eligible')
+        if body.method in ('call','email'):
+            actual=contacts_by_id[body.contact_id]['channel']
+            if (body.method=='email')!=(actual=='email'):conflict('Contact channel does not match the selected activity')
+        if body.outcome in ('callback','meeting_booked') and not body.due_at:conflict('Follow-up or meeting due date required')
+        if body.due_at and body.outcome in ('do_not_contact','not_interested','email_bounced','wrong_number','wrong_person'):
+            conflict('Do not schedule follow-up for a suppressed or declined contact')
+        due=None
+        if body.due_at:
+            try:due=s.timestamp(body.due_at)
+            except (TypeError,ValueError):raise HTTPException(422,'Invalid follow-up date') from None
+            if not row['assignee']:conflict('Assign an employee before scheduling')
+        # Completing an existing task is an atomic part of the same event, not
+        # an unaudited state toggle. Complete it before cancelling other tasks.
+        if task is not None:
+            result=c.execute(update(s.tasks).where(s.tasks.c.id==task['id'],s.tasks.c.version==task['version'],s.tasks.c.state=='open')
+                .values(state='done',version=task['version']+1))
+            if result.rowcount!=1:conflict('Follow-up already changed')
+        if body.outcome in ('wrong_number','wrong_person','email_bounced'):
+            channel_row=contacts_by_id[body.contact_id]
+            block(c,channel_row['person_id'] if body.outcome=='wrong_person' else channel_row['id'],body.outcome)
+        if body.outcome=='do_not_contact':
+            block(c,ident,'do_not_contact')
+            c.execute(update(s.tasks).where(s.tasks.c.account_id==ident,s.tasks.c.state=='open').values(state='cancelled',version=s.tasks.c.version+1))
+        insert_event(c,u,row,event_id,'contact',body.outcome,body.contact_id,body.note,payload)
+        c.execute(s.outreach.insert().values(activity_id=event_id,method=body.method,task_id=task['id'] if task else None))
+        if task is not None:log(c,u,'task_completed',task['id'])
+        if due:
+            c.execute(s.tasks.insert().values(id=key('sales_task',event_id),account_id=ident,assignee=row['assignee'],due_at=due,
+                label='Meeting' if body.outcome=='meeting_booked' else 'Follow up',state='open',version=1,created_at=now()))
+        stage=row['stage']
+        candidate={'not_reached':'attempted','email_sent':'attempted','email_bounced':'attempted','connected':'conversation','email_replied':'conversation','callback':'conversation','meeting_booked':'meeting_booked','meeting_held':'meeting_booked','not_interested':'lost','do_not_contact':'lost'}.get(body.outcome)
+        if candidate and stage not in ('won','lost') and STAGES.index(candidate)>STAGES.index(stage):stage=candidate
+        version=changed(c,row,stage=stage)
+        return {'id':event_id,'version':version,'state':'done' if body.method!='note' else 'recorded','replayed':False}
     @app.post('/v1/sales/accounts/{ident}/activity')
     def activity(ident:str,body:Activity,u=Depends(access)):
-        with s.transaction(store,u,write=True) as c:
-            row=get_account(c,u,ident,allow_blocked=True)
-            event_id,payload,exists=replay(c,u,ident,body.request_key,body,'contact')
-            if exists:return {'id':event_id,'replayed':True}
-            row=get_account(c,u,ident,version=body.expected_version)
-            if not row['approved']:conflict('Account approval required')
-            contacts_by_id={r['id']:r for r in contact_rows(c,ident)}
-            if body.outcome!='note' and body.contact_id not in contacts_by_id:
-                conflict('Choose an approved current business contact')
-            if body.contact_id and body.contact_id not in contacts_by_id:conflict('Contact no longer eligible')
-            if body.outcome in ('callback','meeting_booked') and not body.due_at:conflict('Follow-up or meeting due date required')
-            due=None
-            if body.due_at:
-                try:due=s.timestamp(body.due_at)
-                except (TypeError,ValueError):raise HTTPException(422,'Invalid follow-up date') from None
-                if not row['assignee']:conflict('Assign an employee before scheduling')
-            if body.outcome in ('wrong_number','wrong_person'):
-                channel_row=contacts_by_id[body.contact_id]
-                block(c,channel_row['person_id'] if body.outcome=='wrong_person' else channel_row['id'],body.outcome)
-            if body.outcome=='do_not_contact':
-                block(c,ident,'do_not_contact')
-                c.execute(update(s.tasks).where(s.tasks.c.account_id==ident,s.tasks.c.state=='open').values(state='cancelled',version=s.tasks.c.version+1))
-            insert_event(c,u,row,event_id,'contact',body.outcome,body.contact_id,body.note,payload)
-            if due and body.outcome not in ('do_not_contact','not_interested'):
-                c.execute(s.tasks.insert().values(id=key('sales_task',event_id),account_id=ident,assignee=row['assignee'],due_at=due,
-                    label='Meeting' if body.outcome=='meeting_booked' else 'Follow up',state='open',version=1,created_at=now()))
-            stage=row['stage']
-            candidate={'not_reached':'attempted','connected':'conversation','callback':'conversation','meeting_booked':'meeting_booked','not_interested':'lost','do_not_contact':'lost'}.get(body.outcome)
-            if candidate and stage not in ('won','lost') and STAGES.index(candidate)>STAGES.index(stage):stage=candidate
-            version=changed(c,row,stage=stage)
-            return {'id':event_id,'version':version,'replayed':False}
+        with s.transaction(store,u,write=True) as c:return commit_activity(c,u,ident,body)
     @app.post('/v1/sales/accounts/{ident}/stage')
     def stage(ident:str,body:Stage,u=Depends(access)):
         with s.transaction(store,u,write=True) as c:

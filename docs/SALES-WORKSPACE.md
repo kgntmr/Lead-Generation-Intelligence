@@ -65,6 +65,38 @@ remain owner-controlled; a Git merge alone does not authorise an import. The
 existing frozen KLI programme is unmodified. Keep owner-only research/export
 and employee-only sales data separate. Never import live data into GitHub CI.
 
+## Sales activity and accountability (0016)
+
+The owner sees **Team activity** and each representative sees **My activity**.
+Every call/email/meeting or follow-up completion uses an explicit activity type,
+outcome and meaningful nonblank business note. The selected approved contact
+must match the channel for calls and emails. Clicking a phone number or address
+can prefill the log but never marks it done; no automated calling or sending.
+A follow-up is closed only in the same transaction as its completion event.
+A callback or booked meeting requires a due date. Wrong contacts, bounces and
+do-not-contact outcomes preserve existing suppression controls. Existing legacy
+records remain recorded with unknown method, not counted as completed calls or
+emails. Completion of one activity is not a terminal sales outcome.
+
+The feed shows immutable recorded time, employee, company, named contact when
+available, method, outcome, note, linked follow-up status and owner feedback.
+The owner can filter by employee, method, rolling 24-hour/7-day/30-day period
+and unread status; read receipts are per owner identity. Feedback is append-only,
+replay protected and visible to its activity's employee only while that account
+is in their authorised scope. Owner history remains visible after suppression,
+reassignment or retirement of an account. Counts represent manually reported
+actions, not phone or mail-provider telemetry. Untouched and overdue counts
+describe current assignments, separate from historical period metrics. Refresh
+the feed to retrieve newly recorded actions. A representative cannot directly
+change/delete activity history or write owner feedback.
+
+Deploy migration `0016_sales_activity` from the existing migration principal,
+after `0015_sales_workspace`. This adds three tables and scoped grants only;
+do not re-run the one-time sales-user provisioning against the existing role.
+Pre-deploy must pass the core and sales-principal checks, including append-only
+grants for the new activity tables. No private market snapshot, contact details
+or employee records are seeded by the migration.
+
 ## Design and verification
 Brand files are reused from the owned KomodoWorks website: ink #0F1B1C, ivory
 #FAF6EC, amber #FFB627, readable teal #117A68; Fraunces/Sora fonts with their OFL.

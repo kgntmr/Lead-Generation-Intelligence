@@ -15,6 +15,27 @@ CONTACT=f"({OWNER} OR (active AND approved AND expires_on >= CURRENT_DATE::text 
 ACTIVITY=f"({OWNER} OR (actor={ACTOR} AND {linked('sales_activities')}))"
 TASK=f"({OWNER} OR (assignee={ACTOR} AND {linked('sales_tasks')}))"
 
+def activity_statements():
+    # The activity lookup inherits its RLS, so employees see only their own
+    # events for still-authorised accounts; owners can review historical events.
+    for table in ('sales_outreach_completions','sales_activity_reads','sales_activity_feedback'):
+        yield f'REVOKE ALL ON {table} FROM PUBLIC,kw_sales_api'
+        yield f'GRANT SELECT,INSERT ON {table} TO kw_sales_api'
+        yield f'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY'
+        for name in ('kw_sales_read','kw_sales_insert'):
+            yield f'DROP POLICY IF EXISTS {name} ON {table}'
+        event=f"EXISTS (SELECT 1 FROM sales_activities a WHERE a.id={table}.activity_id AND a.actor={ACTOR})"
+        if table=='sales_activity_reads':
+            read=write=f"({OWNER} AND reviewer={ACTOR})"
+        elif table=='sales_activity_feedback':
+            read=f"({OWNER} OR {event})"
+            write=f"({OWNER} AND author={ACTOR})"
+        else:
+            read=write=f"({OWNER} OR {event})"
+        yield f'CREATE POLICY kw_sales_read ON {table} FOR SELECT TO kw_sales_api USING ({read})'
+        yield f'CREATE POLICY kw_sales_insert ON {table} FOR INSERT TO kw_sales_api WITH CHECK ({write})'
+
+
 def sql_statements():
     yield """DO $$ BEGIN
       IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_sales_api') THEN
@@ -53,6 +74,8 @@ def sql_statements():
     yield """DO $$ BEGIN IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_api') THEN
         CREATE POLICY kw_sales_membership_lookup ON sales_members FOR SELECT TO kw_api USING (true);
         END IF; END $$"""
+
+    yield from activity_statements()
 
 def apply(c):
     for sql in sql_statements():

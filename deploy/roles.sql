@@ -338,3 +338,26 @@ DROP POLICY IF EXISTS kw_sales_membership_lookup ON sales_members;
 DO $$ BEGIN IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_api') THEN
         CREATE POLICY kw_sales_membership_lookup ON sales_members FOR SELECT TO kw_api USING (true);
         END IF; END $$;
+
+-- Append-only sales accountability projection.
+REVOKE ALL ON sales_outreach_completions FROM PUBLIC,kw_sales_api;
+GRANT SELECT,INSERT ON sales_outreach_completions TO kw_sales_api;
+ALTER TABLE sales_outreach_completions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_read ON sales_outreach_completions;
+DROP POLICY IF EXISTS kw_sales_insert ON sales_outreach_completions;
+CREATE POLICY kw_sales_read ON sales_outreach_completions FOR SELECT TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR EXISTS (SELECT 1 FROM sales_activities a WHERE a.id=sales_outreach_completions.activity_id AND a.actor=current_setting('kw.sales_subject', true))));
+CREATE POLICY kw_sales_insert ON sales_outreach_completions FOR INSERT TO kw_sales_api WITH CHECK ((current_setting('kw.sales_owner', true) = '1' OR EXISTS (SELECT 1 FROM sales_activities a WHERE a.id=sales_outreach_completions.activity_id AND a.actor=current_setting('kw.sales_subject', true))));
+REVOKE ALL ON sales_activity_reads FROM PUBLIC,kw_sales_api;
+GRANT SELECT,INSERT ON sales_activity_reads TO kw_sales_api;
+ALTER TABLE sales_activity_reads ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_read ON sales_activity_reads;
+DROP POLICY IF EXISTS kw_sales_insert ON sales_activity_reads;
+CREATE POLICY kw_sales_read ON sales_activity_reads FOR SELECT TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' AND reviewer=current_setting('kw.sales_subject', true)));
+CREATE POLICY kw_sales_insert ON sales_activity_reads FOR INSERT TO kw_sales_api WITH CHECK ((current_setting('kw.sales_owner', true) = '1' AND reviewer=current_setting('kw.sales_subject', true)));
+REVOKE ALL ON sales_activity_feedback FROM PUBLIC,kw_sales_api;
+GRANT SELECT,INSERT ON sales_activity_feedback TO kw_sales_api;
+ALTER TABLE sales_activity_feedback ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_read ON sales_activity_feedback;
+DROP POLICY IF EXISTS kw_sales_insert ON sales_activity_feedback;
+CREATE POLICY kw_sales_read ON sales_activity_feedback FOR SELECT TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR EXISTS (SELECT 1 FROM sales_activities a WHERE a.id=sales_activity_feedback.activity_id AND a.actor=current_setting('kw.sales_subject', true))));
+CREATE POLICY kw_sales_insert ON sales_activity_feedback FOR INSERT TO kw_sales_api WITH CHECK ((current_setting('kw.sales_owner', true) = '1' AND author=current_setting('kw.sales_subject', true)));

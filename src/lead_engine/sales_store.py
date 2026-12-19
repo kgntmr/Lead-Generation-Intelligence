@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import (Table, Column, String, Text, Integer, Boolean, ForeignKey,
-                        Index, select, update, text)
+                        Index, CheckConstraint, select, update, text)
 from .store import m, Store, now
 
 members = Table('sales_members', m,
@@ -84,7 +84,25 @@ corrections = Table('sales_correction_reviews', m,
     Column('decision', String(24), nullable=False),
     Column('reason', Text, nullable=False),
     Column('at', String(40), nullable=False))
+# Migration 0015 uses TABLES; keep its historical table set unchanged.
 TABLES = (members, imports, accounts, contacts, blocks, activities, tasks, audit, corrections)
+outreach = Table('sales_outreach_completions', m,
+    Column('activity_id', ForeignKey('sales_activities.id'), primary_key=True),
+    Column('method', String(16), nullable=False),
+    Column('task_id', ForeignKey('sales_tasks.id'), unique=True),
+    CheckConstraint("method IN ('call','email','meeting','other','note')", name='ck_sales_outreach_method'))
+reads = Table('sales_activity_reads', m,
+    Column('activity_id', ForeignKey('sales_activities.id'), primary_key=True),
+    Column('reviewer', String(200), primary_key=True),
+    Column('at', String(40), nullable=False))
+feedback = Table('sales_activity_feedback', m,
+    Column('id', String(80), primary_key=True),
+    Column('activity_id', ForeignKey('sales_activities.id'), nullable=False),
+    Column('author', String(200), nullable=False),
+    Column('note', Text, nullable=False),
+    Column('at', String(40), nullable=False))
+Index('ix_sales_feedback_activity', feedback.c.activity_id, feedback.c.at)
+ACTIVITY_TABLES = (outreach, reads, feedback)
 
 def today():
     return date.today().isoformat()
@@ -137,8 +155,14 @@ def check_sales_principal(store, core):
             FROM pg_roles WHERE rolname=current_user""")).scalar_one():
             raise RuntimeError('Unsafe sales runtime role')
         names={r[0] for r in c.execute(text("SELECT relname FROM pg_class JOIN pg_namespace n ON n.oid=relnamespace WHERE n.nspname='public' AND relrowsecurity AND relname LIKE 'sales_%'"))}
-        if names != {t.name for t in TABLES}:
+        if names != {t.name for t in TABLES + ACTIVITY_TABLES}:
             raise RuntimeError('Sales row-level security missing')
+        for table in ACTIVITY_TABLES:
+            if not c.execute(text("""SELECT has_table_privilege(current_user,:name,'SELECT')
+                AND has_table_privilege(current_user,:name,'INSERT')
+                AND NOT has_table_privilege(current_user,:name,'UPDATE')
+                AND NOT has_table_privilege(current_user,:name,'DELETE')"""),{'name':'public.'+table.name}).scalar_one():
+                raise RuntimeError('Unsafe sales accountability grant')
 
 @contextmanager
 def transaction(store, identity, *, write=False):
