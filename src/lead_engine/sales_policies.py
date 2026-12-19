@@ -36,6 +36,22 @@ def activity_statements():
         yield f'CREATE POLICY kw_sales_insert ON {table} FOR INSERT TO kw_sales_api WITH CHECK ({write})'
 
 
+def auth_statements():
+    t='sales_employee_credentials'
+    # Authentication transactions set exactly one server-derived lookup value.
+    # The unauthenticated caller never controls RLS settings or member roles.
+    subject="subject=current_setting('kw.sales_auth_subject',true)"
+    lookup=f"({OWNER} OR {subject} OR email=nullif(current_setting('kw.sales_auth_email',true),'') OR invite_digest=nullif(current_setting('kw.sales_auth_invite',true),''))"
+    yield f'REVOKE ALL ON {t} FROM PUBLIC,kw_sales_api'
+    yield f'GRANT SELECT,INSERT,UPDATE ON {t} TO kw_sales_api'
+    yield f'ALTER TABLE {t} ENABLE ROW LEVEL SECURITY'
+    for name in ('kw_auth_read','kw_auth_insert','kw_auth_update'):
+        yield f'DROP POLICY IF EXISTS {name} ON {t}'
+    yield f'CREATE POLICY kw_auth_read ON {t} FOR SELECT TO kw_sales_api USING ({lookup})'
+    yield f'CREATE POLICY kw_auth_insert ON {t} FOR INSERT TO kw_sales_api WITH CHECK ({OWNER})'
+    yield f'CREATE POLICY kw_auth_update ON {t} FOR UPDATE TO kw_sales_api USING ({OWNER} OR {subject}) WITH CHECK ({OWNER} OR {subject})'
+
+
 def sql_statements():
     yield """DO $$ BEGIN
       IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_sales_api') THEN
@@ -76,6 +92,7 @@ def sql_statements():
         END IF; END $$"""
 
     yield from activity_statements()
+    yield from auth_statements()
 
 def apply(c):
     for sql in sql_statements():

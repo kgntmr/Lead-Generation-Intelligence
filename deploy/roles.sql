@@ -361,3 +361,14 @@ DROP POLICY IF EXISTS kw_sales_read ON sales_activity_feedback;
 DROP POLICY IF EXISTS kw_sales_insert ON sales_activity_feedback;
 CREATE POLICY kw_sales_read ON sales_activity_feedback FOR SELECT TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR EXISTS (SELECT 1 FROM sales_activities a WHERE a.id=sales_activity_feedback.activity_id AND a.actor=current_setting('kw.sales_subject', true))));
 CREATE POLICY kw_sales_insert ON sales_activity_feedback FOR INSERT TO kw_sales_api WITH CHECK ((current_setting('kw.sales_owner', true) = '1' AND author=current_setting('kw.sales_subject', true)));
+
+-- Sales employee identity isolation.
+REVOKE ALL ON sales_employee_credentials FROM PUBLIC,kw_sales_api;
+GRANT SELECT,INSERT,UPDATE ON sales_employee_credentials TO kw_sales_api;
+ALTER TABLE sales_employee_credentials ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_auth_read ON sales_employee_credentials;
+DROP POLICY IF EXISTS kw_auth_insert ON sales_employee_credentials;
+DROP POLICY IF EXISTS kw_auth_update ON sales_employee_credentials;
+CREATE POLICY kw_auth_read ON sales_employee_credentials FOR SELECT TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR subject=current_setting('kw.sales_auth_subject',true) OR email=nullif(current_setting('kw.sales_auth_email',true),'') OR invite_digest=nullif(current_setting('kw.sales_auth_invite',true),'')));
+CREATE POLICY kw_auth_insert ON sales_employee_credentials FOR INSERT TO kw_sales_api WITH CHECK (current_setting('kw.sales_owner', true) = '1');
+CREATE POLICY kw_auth_update ON sales_employee_credentials FOR UPDATE TO kw_sales_api USING (current_setting('kw.sales_owner', true) = '1' OR subject=current_setting('kw.sales_auth_subject',true)) WITH CHECK (current_setting('kw.sales_owner', true) = '1' OR subject=current_setting('kw.sales_auth_subject',true));

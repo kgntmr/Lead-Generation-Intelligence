@@ -25,6 +25,28 @@
       <h2>Welcome back.</h2>
       <p class="muted">Sign in to your KomodoWorks workspace.</p>
       <div id="auth-oidc" hidden><a class="button primary wide" href="/auth/login">Sign in</a></div>
+      <div id="auth-choice" class="auth-choice" hidden>
+        <button id="choose-owner" type="button" class="outline" aria-pressed="true">Owner / existing account</button>
+        <button id="choose-employee" type="button" class="outline" aria-pressed="false">Employee</button>
+      </div>
+      <form id="auth-employee" hidden>
+        <label for="employee-email">Work email</label>
+        <input id="employee-email" type="email" autocomplete="username" required maxlength="254">
+        <label for="employee-password">Password</label>
+        <input id="employee-password" type="password" autocomplete="current-password" required maxlength="256">
+        <button class="primary wide" type="submit">Sign in</button>
+        <p class="muted small">Need a password reset? Ask your workspace owner for a new setup link.</p>
+      </form>
+      <form id="auth-setup" hidden>
+        <h3>Set your employee password</h3>
+        <p class="muted small">Choose a unique password with at least 15 characters. Your invitation can be used once.</p>
+        <label for="setup-password">New password</label>
+        <input id="setup-password" type="password" autocomplete="new-password" minlength="15" maxlength="256" required>
+        <label for="setup-confirm">Confirm password</label>
+        <input id="setup-confirm" type="password" autocomplete="new-password" minlength="15" maxlength="256" required>
+        <button class="primary wide" type="submit">Set password</button>
+        <button id="cancel-setup" class="outline wide" type="button">Back to sign in</button>
+      </form>
       <form id="auth-komova" hidden>
         <label for="login-email">Work email</label>
         <input id="login-email" type="email" autocomplete="username" required>

@@ -78,10 +78,19 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             sales_projection=store  # local/disposable fixtures, never production
     app=FastAPI(title='KomodoWorks Lead Intelligence',docs_url=None,redoc_url=None,openapi_url=None)
     bearer=HTTPBearer(auto_error=False)
-    if sessions:sessions.routes(app)
+    employee_auth=None
+    if sales_only and komova_config and sales_projection is not None:
+        from .sales_employee_auth import EmployeeSessions, COOKIE as EMPLOYEE_COOKIE
+        employee_auth=EmployeeSessions(sales_projection,sessions)
+        employee_auth.routes(app)
+        sessions.routes(app,employee_auth=employee_auth)
+    elif sessions:sessions.routes(app)
     @app.get('/auth/mode')
-    def auth_mode():return {'mode':'komova_session' if komova_config else 'oidc_session' if sessions else 'legacy_bearer'}
+    def auth_mode():return {'mode':'komova_session' if komova_config else 'oidc_session' if sessions else 'legacy_bearer','employee_accounts':employee_auth is not None}
     def user(request:Request,auth:HTTPAuthorizationCredentials|None=Depends(bearer)):
+        if employee_auth and EMPLOYEE_COOKIE in request.cookies:
+            if not request.url.path.startswith('/v1/sales/'):raise HTTPException(403,'Sales workspace access required')
+            return employee_auth.user(request)
         if sessions:return sales_store.scope_identity(store,sessions.user(request))
         if not all((issuer,audience,public_key)) or auth is None or len(auth.credentials)>8192:raise HTTPException(401,'Authentication required')
         try:
@@ -101,7 +110,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     @app.middleware('http')
     async def security_headers(request,call_next):
         path=request.url.path
-        public_paths={'/','/health','/ready','/auth/mode','/auth/login','/auth/callback','/auth/komova/login','/auth/session','/auth/logout',
+        public_paths={'/','/health','/ready','/auth/mode','/auth/login','/auth/callback','/auth/komova/login','/auth/session','/auth/logout','/auth/employee/login','/auth/employee/setup',
                       '/assets/sales.css','/assets/sales.js','/assets/kw-mark.png','/assets/kw-sora.woff2','/assets/kw-fraunces.woff2','/assets/kw-font-OFL.txt'}
         if sales_only and path not in public_paths and not path.startswith('/v1/sales/'):
             response=JSONResponse({'detail':'Not found'},status_code=404)
@@ -460,7 +469,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
                contacts=contacts,research=research,cancel=research_cancel,titles=title_options,
                title_enabled=lambda: bool(contact_reader is not None and configured() and title_research.approval()))
     from .sales_api import attach as attach_sales
-    attach_sales(app,sales_projection,user,sales_only=sales_only)
+    attach_sales(app,sales_projection,user,sales_only=sales_only,employee_accounts=employee_auth is not None)
     static=Path(__file__).parent/'static';app.mount('/assets',StaticFiles(directory=static),name='assets')
     @app.get('/')
     def index():return FileResponse(static/'sales.html')

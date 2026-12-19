@@ -20,7 +20,7 @@ const validNote=v=>{let t=v.trim();return t.length>=3&&/[\p{L}\p{N}]/u.test(t)&&
 
 const routesOwner=[['overview','Overview','◫'],['market','Market','▤'],['people','Decision-makers','◎'],['review','Review & assign','✓'],['pipeline','Pipeline','▥'],['tasks','Follow-ups','◷'],['activity','Team activity','◷'],['team','Team','◉'],['corrections','Corrections','◇']];
 const routesRep=[['overview','Today','◫'],['market','My accounts','▤'],['tasks','Follow-ups','◷'],['pipeline','My pipeline','▥'],['activity','My activity','◷']];
-let mode='',token='',csrf='',session=null,epoch=0,pageEpoch=0,detailEpoch=0,route='overview',filter={q:'',stage:'',offset:0},activityFilter={period:'7d',employee:'',method:'',unread:false,offset:0},toastTimer,working=false;
+let mode='',employeeAccounts=false,loginChoice='owner',setupToken='',token='',csrf='',session=null,epoch=0,pageEpoch=0,detailEpoch=0,route='overview',filter={q:'',stage:'',offset:0},activityFilter={period:'7d',employee:'',method:'',unread:false,offset:0},toastTimer,working=false;
 function status(message,error=false){$('login-status').textContent=message;$('login-status').className='notice'+(error?' error':'')}
 function toast(message,error=false){$('toast').hidden=false;$('toast').textContent=message;$('toast').className='toast'+(error?' error':'');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,5000)}
 async function run(fn){try{await fn()}catch(err){if(err.message==='Session changed')return;if($('workspace').hidden)status(err.message,true);else toast(err.message,true)}}
@@ -36,21 +36,42 @@ async function request(path,body,raw=false){
 }
 const api=(path,body)=>request('/v1/sales/'+path,body);
 const isOwner=()=>session?.role==='owner';
-function reset(){epoch++;pageEpoch++;token='';csrf='';session=null;$('workspace').hidden=true;$('login').hidden=false;$('screen').replaceChildren();$('detail').replaceChildren();$('detail').hidden=true;$('navigation').replaceChildren();$('identity-detail').textContent='';$('login-password').value='';$('access-token').value='';$('toast').hidden=true;status('Not connected')}
+function reset(){epoch++;pageEpoch++;token='';csrf='';session=null;$('workspace').hidden=true;$('login').hidden=false;$('screen').replaceChildren();$('detail').replaceChildren();$('detail').hidden=true;$('navigation').replaceChildren();$('identity-detail').textContent='';$('login-password').value='';$('employee-password').value='';$('setup-password').value='';$('setup-confirm').value='';$('access-token').value='';$('toast').hidden=true;if(employeeAccounts&&!setupToken)authenticationChoice(loginChoice==='setup'?'employee':loginChoice);status('Not connected')}
 async function enter(){
   if(mode!=='legacy_bearer'){const r=await request('/auth/session',undefined,true);csrf=r.csrf}
-  session=await api('session');$('login').hidden=true;$('workspace').hidden=false;$('identity-role').textContent=session.role==='owner'?'Owner':session.role==='sales_rep'?'Sales representative':'Access not assigned';$('identity-detail').textContent=session.subject.replace(/^komova:/,'');
+  session=await api('session');if(session.subject.startsWith('employee:'))loginChoice='employee';$('login').hidden=true;$('workspace').hidden=false;$('identity-role').textContent=session.role==='owner'?'Owner':session.role==='sales_rep'?'Sales representative':'Access not assigned';$('identity-detail').textContent=session.subject.startsWith('employee:')?'Employee account':session.subject.replace(/^komova:/,'');
   filter={q:'',stage:'',offset:0};activityFilter={period:'7d',employee:'',method:'',unread:false,offset:0};route='overview';renderNavigation();await navigate('overview')
 }
+function authenticationChoice(choice){
+  loginChoice=choice;$('auth-choice').hidden=!employeeAccounts||choice==='setup';
+  $('auth-komova').hidden=mode!=='komova_session'||choice!=='owner';
+  $('auth-employee').hidden=!employeeAccounts||choice!=='employee';
+  $('auth-setup').hidden=!employeeAccounts||choice!=='setup';
+  $('choose-owner').setAttribute('aria-pressed',String(choice==='owner'));
+  $('choose-employee').setAttribute('aria-pressed',String(choice==='employee'));
+  $('login-password').value='';$('employee-password').value='';$('setup-password').value='';$('setup-confirm').value='';
+}
 async function boot(){
-  try{const r=await fetch('/auth/mode',{cache:'no-store'});if(!r.ok)throw Error('Sign-in unavailable');mode=(await r.json()).mode;
-    $('auth-oidc').hidden=mode!=='oidc_session';$('auth-komova').hidden=mode!=='komova_session';$('auth-bearer').hidden=mode!=='legacy_bearer';
-    status('Not connected');if(mode!=='legacy_bearer'){try{await enter()}catch{reset()}}
+  // Invitation secret is fragment-only; remove it from browser history before any request.
+  const f=new URLSearchParams(location.hash.slice(1));setupToken=f.get('employee-setup')||'';
+  if(setupToken)history.replaceState(null,'',location.pathname+location.search);
+  try{const r=await fetch('/auth/mode',{cache:'no-store'});if(!r.ok)throw Error('Sign-in unavailable');const info=await r.json();mode=info.mode;employeeAccounts=Boolean(info.employee_accounts);
+    // Do not expose editable sign-in forms until the initial session check is
+    // finished: a late unauthenticated response must not erase a new password.
+    let connected=false;if(!setupToken&&mode!=='legacy_bearer'){try{await enter();connected=true}catch{reset()}}
+    $('auth-oidc').hidden=mode!=='oidc_session';$('auth-bearer').hidden=mode!=='legacy_bearer';
+    authenticationChoice(setupToken&&employeeAccounts?'setup':connected?loginChoice:'owner');
+    if(!connected)status(setupToken&&employeeAccounts?'Set your password to activate your employee account.':'Not connected');
   }catch{status('Authentication unavailable. Please try again later.',true)}
 }
+$('choose-owner').addEventListener('click',()=>{authenticationChoice('owner');status('Not connected')});
+$('choose-employee').addEventListener('click',()=>{authenticationChoice('employee');status('Not connected')});
+$('cancel-setup').addEventListener('click',()=>{setupToken='';authenticationChoice('employee');status('Not connected')});
 $('auth-komova').addEventListener('submit',e=>{e.preventDefault();run(async()=>{let password=$('login-password').value;$('login-password').value='';status('Signing in…');const r=await fetch('/auth/komova/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$('login-email').value,password}),credentials:'same-origin',cache:'no-store'});password='';if(!r.ok)throw Error('Sign-in failed. Check your account and try again.');await enter()})});
+$('auth-employee').addEventListener('submit',e=>{e.preventDefault();run(async()=>{let password=$('employee-password').value;$('employee-password').value='';status('Signing in…');await request('/auth/employee/login',{email:$('employee-email').value,password},true);password='';await enter()})});
+$('auth-setup').addEventListener('submit',e=>{e.preventDefault();run(async()=>{let password=$('setup-password').value;if(password!==$('setup-confirm').value)throw Error('Passwords do not match');$('setup-password').value='';$('setup-confirm').value='';status('Setting password…');let result=await request('/auth/employee/setup',{invite:setupToken,password},true);password='';setupToken='';authenticationChoice('employee');$('employee-email').value=result.email;status('Password set. You can now sign in.');$('employee-password').focus()})});
 $('auth-bearer').addEventListener('submit',e=>{e.preventDefault();run(async()=>{token=$('access-token').value;$('access-token').value='';await enter()})});
-$('logout').addEventListener('click',()=>run(async()=>{if(mode!=='legacy_bearer')await request('/auth/logout',{});reset()}));
+$('logout').addEventListener('click',()=>run(async()=>{if(mode!=='legacy_bearer')await request('/auth/logout',{});reset();authenticationChoice(loginChoice==='setup'?'employee':loginChoice)}));
 $('mobile-nav').addEventListener('click',()=>{let open=$('navigation').classList.toggle('open');$('mobile-nav').setAttribute('aria-expanded',String(open))});
 function renderNavigation(){
   const nav=$('navigation');nav.replaceChildren();let items=session.role==='owner'?routesOwner:session.role==='sales_rep'?routesRep:[];
@@ -123,13 +144,29 @@ async function navigate(next,keep=false){
   }else if(next==='tasks'){
     nodes.push(head('Follow-ups','Open tasks and booked meetings.'));let d=await api('tasks');if(current!==pageEpoch)return;nodes.push(taskTable(d.items));
   }else if(next==='team'){
-    nodes.push(head('Team','Grant sales access to existing authenticated account identities, or revoke access immediately.'));
+    nodes.push(head('Team','Create employee accounts, manage access and assign sales work.'));
     let d=await api('team');if(current!==pageEpoch)return;
+    if(d.employee_accounts){
+      let name=input('text','Full name'),email=input('email','employee@company.com');name.required=email.required=true;name.maxLength=120;email.maxLength=254;
+      nodes.push(formCard('Create employee',[field('Employee name',name),field('Work email',email),el('p','Sales-only access. The employee chooses their own password using a one-time link valid for 48 hours.','small muted')],'Create employee',async()=>{let result=await api('team/employees',{name:name.value,email:email.value});await navigate('team');showInvitation(result)}));
+    }
     let subject=input('text','Existing identity subject'),name=input('text','Display name');subject.required=name.required=true;
-    nodes.push(formCard('Enable representative',[field('Existing identity subject',subject),field('Display name',name),el('p','Create or verify the individual account in the identity provider first. This grants sales access only.','small muted')],'Enable sales access',async()=>{await api('team',{subject:subject.value,label:name.value,active:true,expected_version:0});toast('Representative enabled');await navigate('team')}));
-    nodes.push(d.items.length?table(['Representative','Identity','Access',''],d.items.map(r=>[r.label,r.subject,tag(r.active?'Active':'Revoked',r.active?'good':'bad'),btn(r.active?'Revoke':'Re-enable',async()=>{await api('team',{subject:r.subject,label:r.label,active:!r.active,expected_version:r.version});toast('Access updated');await navigate('team')},r.active?'danger':'outline')])):empty('No employees enrolled','Enable an existing identity to assign accounts.'));
+    const existing=formCard('Enable representative',[field('Existing identity subject',subject),field('Display name',name),el('p','For an existing identity-provider account only.','small muted')],'Enable sales access',async()=>{await api('team',{subject:subject.value,label:name.value,active:true,expected_version:0});toast('Representative enabled');await navigate('team')});
+    if(d.employee_accounts){let advanced=el('details',null,'feedback-details');advanced.append(el('summary','Link an existing account'),existing);nodes.push(advanced)}else nodes.push(existing);
+    nodes.push(d.items.length?table(['Representative','Work email / identity','Access',''],d.items.map(r=>{
+      const state=!r.active?'Revoked':r.local_account&&!r.password_set?r.invite_expires&&Date.parse(r.invite_expires)>Date.now()?'Invited':'Setup required':'Active';
+      let actions=add(el('div',null,'row'),btn(r.active?'Revoke':'Re-enable',async()=>{await api('team',{subject:r.subject,label:r.label,active:!r.active,expected_version:r.version});toast('Access updated');await navigate('team')},r.active?'danger':'outline'));
+      if(r.local_account&&r.active)actions.append(btn(r.password_set?'Reset password':'New setup link',async()=>{if(!window.confirm('Issue a new setup link? Any previous invitation or password and active sessions will be invalidated.'))return;let result=await api('team/employees/'+encodeURIComponent(r.subject)+'/reset',{expected_version:r.version});await navigate('team');showInvitation(result)}));
+      return [r.label,r.email||r.subject,tag(state,state==='Active'?'good':state==='Revoked'?'bad':'warn'),actions]
+    })):empty('No employees enrolled','Create an employee account to assign sales work.'));
   }
   if(current===pageEpoch)$('screen').replaceChildren(...nodes);
+}
+function showInvitation(result){
+  if(route!=='team'||!isOwner())return;
+  const url=location.origin+'/#employee-setup='+encodeURIComponent(result.invite),value=input('text','',url);value.readOnly=true;
+  const card=add(el('section',null,'panel invitation-panel'),el('h2','Employee setup link'),el('p','Share privately with '+result.email+'. It expires '+formatDate(result.expires_at)+' and can be used only once. The link is not emailed automatically.','muted'),field('One-time setup link',value),add(el('div',null,'row'),btn('Copy setup link',async()=>{await navigator.clipboard.writeText(url);toast('Setup link copied')},'primary'),btn('Dismiss',()=>card.remove())));
+  $('screen').insertBefore(card,$('screen').children[1]||null);card.scrollIntoView({block:'start'});value.focus();value.select();
 }
 async function downloadApproved(){
   const at=epoch,headers={};

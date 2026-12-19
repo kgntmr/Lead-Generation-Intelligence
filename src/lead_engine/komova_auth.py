@@ -139,7 +139,7 @@ class Sessions:
         with self.lock:
             if self.sessions.get(sid) is not s or s.get('mcp_digest')!=digest or s['expires']<=time.monotonic() or s['sub']!='komova:'+sub:raise HTTPException(401,'MCP session ended')
         return {'sub':s['sub'],'roles':[role]}
-    def routes(self,app):
+    def routes(self,app,employee_auth=None):
         if os.environ.get('KW_MCP_ENABLED')=='1' and os.environ.get('KW_SALES_WORKSPACE_ONLY')!='1':
             @app.post('/auth/mcp-token')
             def mint_mcp_token(request:Request):return self.issue_mcp_token(request)
@@ -154,12 +154,17 @@ class Sessions:
             try:body=json.loads(raw)
             except ValueError:raise HTTPException(400,'Invalid login request') from None
             from starlette.concurrency import run_in_threadpool
-            return await run_in_threadpool(self.login,request,body)
+            response=await run_in_threadpool(self.login,request,body)
+            return employee_auth.clear(request,response) if employee_auth else response
         @app.get('/auth/session')
         def session(request:Request):
-            u=self.user(request);return {'roles':u['roles'],'csrf':u['csrf']}
+            from .sales_employee_auth import COOKIE as employee_cookie
+            u=employee_auth.user(request) if employee_auth and employee_cookie in request.cookies else self.user(request)
+            return {'roles':u['roles'],'csrf':u['csrf']}
         @app.post('/auth/logout')
         def logout(request:Request):
+            from .sales_employee_auth import COOKIE as employee_cookie
+            if employee_auth and employee_cookie in request.cookies:return employee_auth.logout(request)
             self.user(request)
             with self.lock:s=self.sessions.pop(request.cookies.get(COOKIE,''),None)
             if s:

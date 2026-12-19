@@ -1,7 +1,7 @@
 """Fail-closed production database checks; no credentials in diagnostics."""
 from sqlalchemy import text
 
-REVISION='0016_sales_activity'
+REVISION='0017_sales_employee_auth'
 RLS_TABLES=('entities','claims','company_search_documents','title_research_runs','title_research_attempts','sales_members')
 
 def check_runtime(c):
@@ -16,6 +16,7 @@ def check_runtime(c):
       AND NOT has_table_privilege(current_user,'public.sales_outreach_completions','SELECT')
       AND NOT has_table_privilege(current_user,'public.sales_activity_feedback','SELECT')
       AND NOT has_table_privilege(current_user,'public.sales_activity_reads','SELECT')
+      AND NOT has_table_privilege(current_user,'public.sales_employee_credentials','SELECT')
       AND has_column_privilege(current_user,'public.sales_members','active','SELECT')
       AND NOT has_table_privilege(current_user,'public.source_policies','UPDATE')
       AND NOT has_column_privilege(current_user,'public.title_research_runs','payload','SELECT')
