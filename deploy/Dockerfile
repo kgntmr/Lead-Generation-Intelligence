@@ -11,7 +11,7 @@ COPY requirements/constraints-py311.txt ./requirements/constraints-py311.txt
 COPY src ./src
 COPY migrations ./migrations
 COPY alembic.ini ./
-COPY deploy/roles.sql deploy/provision_roles.py ./deploy/
+COPY deploy/roles.sql deploy/provision_roles.py deploy/provision_sales.py ./deploy/
 # Build-only setuptools vendors vulnerable wheel and jaraco.context; do not retain
 # these build tools in the deployed runtime. Fail if any dependency requires them.
 # The base image bundles pip 24.0 (six fixed advisories): build with a fixed

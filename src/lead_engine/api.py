@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update, text
@@ -41,6 +41,7 @@ class Suppression(BaseModel):
 
 def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=None,oidc_config=None,oidc_client=None,indexed=None,komova_config=None,komova_client=None,contact_reader=None,sales_projection=None):
     store=store or Store(create_schema=False)
+    sales_only=os.environ.get('KW_SALES_WORKSPACE_ONLY')=='1'
     issuer=issuer or os.environ.get('KW_OIDC_ISSUER');audience=audience or os.environ.get('KW_OIDC_AUDIENCE');public_key=public_key or os.environ.get('KW_OIDC_PUBLIC_KEY')
     if semantic is None and os.environ.get('KW_LOCAL_MODEL_PATH'):
         from .semantic import load_local_scorer
@@ -53,7 +54,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     if komova_config:
         if sessions:raise RuntimeError('Choose exactly one authentication mode')
         sessions=KomovaSessions(komova_config,komova_client)
-    if contact_reader is None and os.environ.get('KW_CONTACT_READ_DATABASE_URL'):
+    if not sales_only and contact_reader is None and os.environ.get('KW_CONTACT_READ_DATABASE_URL'):
         if os.environ.get('KW_CONTACT_PROCESSING_APPROVED')!='1':raise RuntimeError('Contact processing approval required')
         from .contact_access import open_reader
         contact_reader=open_reader(os.environ['KW_CONTACT_READ_DATABASE_URL'])
@@ -99,7 +100,12 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     lead_access=permit('owner','lead_user') if komova_config else owner
     @app.middleware('http')
     async def security_headers(request,call_next):
-        response=await call_next(request)
+        path=request.url.path
+        public_paths={'/','/health','/ready','/auth/mode','/auth/login','/auth/callback','/auth/komova/login','/auth/session','/auth/logout',
+                      '/assets/sales.css','/assets/sales.js','/assets/kw-mark.png','/assets/kw-sora.woff2','/assets/kw-fraunces.woff2','/assets/kw-font-OFL.txt'}
+        if sales_only and path not in public_paths and not path.startswith('/v1/sales/'):
+            response=JSONResponse({'detail':'Not found'},status_code=404)
+        else:response=await call_next(request)
         response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"})
         return response
     @app.get('/health')
@@ -441,7 +447,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     @app.get('/v1/lead-requests/{ident}/spreadsheet')
     def export_spreadsheet(ident:str,u=Depends(lead_access),decision_makers_only:bool=False):
         return spreadsheet_response(ident,u,decision_makers_only)
-    if os.environ.get('KW_MCP_ENABLED')=='1':
+    if not sales_only and os.environ.get('KW_MCP_ENABLED')=='1':
         from .mcp_transport import attach
         def mcp_auth(request:Request,auth:HTTPAuthorizationCredentials|None=Depends(bearer)):
             u=sales_store.scope_identity(store,sessions.mcp_user(request)) if komova_config else user(request,auth)
@@ -454,10 +460,11 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
                contacts=contacts,research=research,cancel=research_cancel,titles=title_options,
                title_enabled=lambda: bool(contact_reader is not None and configured() and title_research.approval()))
     from .sales_api import attach as attach_sales
-    attach_sales(app,sales_projection,user)
+    attach_sales(app,sales_projection,user,sales_only=sales_only)
     static=Path(__file__).parent/'static';app.mount('/assets',StaticFiles(directory=static),name='assets')
     @app.get('/')
     def index():return FileResponse(static/'sales.html')
-    @app.get('/research')
-    def research_page():return FileResponse(static/'index.html')
+    if not sales_only:
+        @app.get('/research')
+        def research_page():return FileResponse(static/'index.html')
     return app

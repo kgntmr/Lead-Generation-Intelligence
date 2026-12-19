@@ -140,7 +140,7 @@ class Sessions:
             if self.sessions.get(sid) is not s or s.get('mcp_digest')!=digest or s['expires']<=time.monotonic() or s['sub']!='komova:'+sub:raise HTTPException(401,'MCP session ended')
         return {'sub':s['sub'],'roles':[role]}
     def routes(self,app):
-        if os.environ.get('KW_MCP_ENABLED')=='1':
+        if os.environ.get('KW_MCP_ENABLED')=='1' and os.environ.get('KW_SALES_WORKSPACE_ONLY')!='1':
             @app.post('/auth/mcp-token')
             def mint_mcp_token(request:Request):return self.issue_mcp_token(request)
         @app.post('/auth/komova/login')

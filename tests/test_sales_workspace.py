@@ -231,3 +231,48 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         assert c.execute(select(s.members.c.active).where(s.members.c.subject=='pg-rep-one')).scalar_one()
         with pytest.raises(DBAPIError),c.begin_nested():c.execute(select(s.contacts))
     store.engine.dispose()
+
+def test_sales_only_preserves_login_but_blocks_legacy_integration(prod_store,monkeypatch):
+    import httpx
+    from lead_engine.api import create_app
+    from lead_engine.komova_auth import Config,ORIGIN,UPSTREAM
+    monkeypatch.setenv('KW_SALES_WORKSPACE_ONLY','1')
+    # Deliberately conflicting old flags cannot re-open research or MCP.
+    monkeypatch.setenv('KW_MCP_ENABLED','1')
+    monkeypatch.setenv('KW_KOMOVA_CHAT_MCP_ENABLED','1')
+    profiles={'synthetic-owner-auth-token':('owner','admin'),'synthetic-employee-auth-token':('employee','member')}
+    calls=[]
+    def upstream(req):
+        calls.append(str(req.url))
+        if str(req.url)==UPSTREAM+'/auth/login':
+            who=json.loads(req.content)['email'].split('@')[0]
+            return httpx.Response(200,json={'token':'synthetic-'+who+'-auth-token','mustChangePassword':False})
+        if str(req.url)==UPSTREAM+'/auth/me':
+            who,role=profiles[req.headers['authorization'].removeprefix('Bearer ')]
+            return httpx.Response(200,json={'id':who,'role':role,'mustChangePassword':False})
+        return httpx.Response(200,json={})
+    app=create_app(prod_store,komova_config=Config(frozenset(),'managed_roles',frozenset({'member'})),
+        komova_client=httpx.Client(transport=httpx.MockTransport(upstream)))
+    def login(client,who):
+        assert client.post('/auth/komova/login',headers={'Origin':ORIGIN},json={'email':who+'@example.org','password':'synthetic'}).status_code==200
+        csrf=client.get('/auth/session').json()['csrf']
+        return {'Origin':ORIGIN,'X-CSRF-Token':csrf}
+    with TestClient(app,base_url=ORIGIN) as admin, TestClient(app,base_url=ORIGIN) as rep:
+        assert 'Sales Intelligence' in admin.get('/').text
+        assert admin.get('/assets/sales.js').status_code==200
+        assert admin.get('/v1/sales/overview').status_code==401
+        h=login(admin,'owner');r=login(rep,'employee')
+        assert admin.get('/v1/sales/session').json()['role']=='owner'
+        assert admin.get('/v1/sales/overview').json()['accounts']==0
+        assert rep.get('/v1/sales/session').status_code==403
+        enroll(admin,h,'komova:employee')
+        assert rep.get('/v1/sales/session').json()['role']=='sales_rep'
+        assert rep.get('/v1/sales/accounts').json()['items']==[]
+        for path in ('/research','/assets/index.html','/assets/app.js','/assets/style.css','/v1/accounts','/v1/lead-requests','/v1/sources','/mcp','/mcp/lead-requests/test/spreadsheet'):
+            assert admin.get(path).status_code==404,path
+            assert rep.get(path).status_code==404,path
+        for path in ('/mcp','/auth/mcp-token','/v1/lead-requests','/v1/search'):
+            assert admin.post(path,headers=h,json={}).status_code==404,path
+        assert rep.post('/auth/logout',headers=r,json={}).status_code==200
+        assert rep.get('/v1/sales/session').status_code==401
+        assert UPSTREAM+'/auth/lead-mcp/me' not in calls

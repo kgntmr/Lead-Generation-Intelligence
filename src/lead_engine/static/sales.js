@@ -8,7 +8,7 @@ const label=(s)=>String(s||'').replaceAll('_',' ').replace(/\b[a-z]/g,c=>c.toUpp
 const formatDate=v=>{if(!v)return 'Unknown';let d=new Date(v);return Number.isNaN(d.getTime())?String(v):d.toLocaleString('en-IE',{dateStyle:'medium',timeStyle:v.includes('T')?'short':undefined})};
 const stages=['new','attempted','conversation','meeting_booked','qualified_meeting','proposal','won','lost'];
 const outcomes=['not_reached','connected','callback','wrong_number','wrong_person','not_interested','do_not_contact','meeting_booked','note'];
-const routesOwner=[['overview','Overview','◫'],['market','Market','▤'],['people','Decision-makers','◎'],['review','Review & assign','✓'],['pipeline','Pipeline','▥'],['tasks','Follow-ups','◷'],['team','Team','◉'],['research','Research','◇']];
+const routesOwner=[['overview','Overview','◫'],['market','Market','▤'],['people','Decision-makers','◎'],['review','Review & assign','✓'],['pipeline','Pipeline','▥'],['tasks','Follow-ups','◷'],['team','Team','◉'],['corrections','Corrections','◇']];
 const routesRep=[['overview','Today','◫'],['market','My accounts','▤'],['tasks','Follow-ups','◷'],['pipeline','My pipeline','▥'],['performance','My performance','▥']];
 let mode='',token='',csrf='',session=null,epoch=0,pageEpoch=0,detailEpoch=0,route='overview',filter={q:'',stage:'',offset:0},toastTimer,working=false;
 function status(message,error=false){$('login-status').textContent=message;$('login-status').className='notice'+(error?' error':'')}
@@ -29,7 +29,7 @@ const isOwner=()=>session?.role==='owner';
 function reset(){epoch++;pageEpoch++;token='';csrf='';session=null;$('workspace').hidden=true;$('login').hidden=false;$('screen').replaceChildren();$('detail').replaceChildren();$('detail').hidden=true;$('navigation').replaceChildren();$('identity-detail').textContent='';$('login-password').value='';$('access-token').value='';$('toast').hidden=true;status('Not connected')}
 async function enter(){
   if(mode!=='legacy_bearer'){const r=await request('/auth/session',undefined,true);csrf=r.csrf}
-  session=await api('session');$('login').hidden=true;$('workspace').hidden=false;$('identity-role').textContent=session.role==='owner'?'Owner':session.role==='sales_rep'?'Sales representative':'Research access';$('identity-detail').textContent=session.subject;
+  session=await api('session');$('login').hidden=true;$('workspace').hidden=false;$('identity-role').textContent=session.role==='owner'?'Owner':session.role==='sales_rep'?'Sales representative':'Access not assigned';$('identity-detail').textContent=session.subject.replace(/^komova:/,'');
   filter={q:'',stage:'',offset:0};route='overview';renderNavigation();await navigate('overview')
 }
 async function boot(){
@@ -43,7 +43,7 @@ $('auth-bearer').addEventListener('submit',e=>{e.preventDefault();run(async()=>{
 $('logout').addEventListener('click',()=>run(async()=>{if(mode!=='legacy_bearer')await request('/auth/logout',{});reset()}));
 $('mobile-nav').addEventListener('click',()=>{let open=$('navigation').classList.toggle('open');$('mobile-nav').setAttribute('aria-expanded',String(open))});
 function renderNavigation(){
-  const nav=$('navigation');nav.replaceChildren();let items=session.role==='owner'?routesOwner:session.role==='sales_rep'?routesRep:[['research','Research','◇']];
+  const nav=$('navigation');nav.replaceChildren();let items=session.role==='owner'?routesOwner:session.role==='sales_rep'?routesRep:[];
   for(const [id,title,icon] of items){let b=btn('',()=>navigate(id),'nav-button');add(b,el('span',icon,'nav-icon'),el('span',title));b.dataset.route=id;if(id===route)b.setAttribute('aria-current','page');nav.append(b)}
 }
 function head(title,description,action){let h=el('div',null,'screen-head'),body=add(el('div'),el('h1',title),el('p',description));h.append(body);if(action)h.append(action);return h}
@@ -62,22 +62,25 @@ function issue(){return crypto.randomUUID()}
 function closeDetail(){detailEpoch++;$('detail').hidden=true;$('detail').replaceChildren()}
 async function navigate(next,keep=false){
   let current=++pageEpoch;route=next;if(!keep)filter={q:'',stage:'',offset:0};closeDetail();renderNavigation();$('navigation').classList.remove('open');$('mobile-nav').setAttribute('aria-expanded','false');
-  $('breadcrumb').textContent=(isOwner()?routesOwner:routesRep).find(x=>x[0]===next)?.[1]||'Research';
+  $('breadcrumb').textContent=(isOwner()?routesOwner:routesRep).find(x=>x[0]===next)?.[1]||'Workspace';
   $('screen').replaceChildren(el('p','Loading…','muted'));
-  if(session.role==='research'||next==='research'){
+  if(session.role==='research'){
     if(current!==pageEpoch)return;
-    $('screen').replaceChildren(head('Research','The existing KLI discovery and evidence review tools remain available to authorised research users.'),empty('Market research tools','Open the existing KLI workspace to generate or review research, inspect evidence and monitor jobs.',link('Open KLI research','/research','button primary')));
+    $('screen').replaceChildren(head('Access not assigned','Ask the workspace owner to enable your sales access.'));return;
+  }
+  if(next==='corrections'){
+    if(current!==pageEpoch)return;
+    $('screen').replaceChildren(head('Contact corrections','Review representative feedback and keep account evidence accurate.'));
     if(isOwner()&&session.enabled){
       let corrections=await api('corrections');if(current!==pageEpoch)return;
-      $('screen').append(el('h2','Contact corrections'));
       if(!corrections.items.length)$('screen').append(empty('No outstanding corrections','Representative feedback will appear here for review.'));
       for(const row of corrections.items){
         let reason=el('textarea');reason.required=true;let decision=choose([['keep_for_research','Retain for research'],['block_contact','Block contact'],['dismiss','Dismiss']]);
-        let card=formCard(row.company,[el('p',row.note),el('p',formatDate(row.at),'small muted'),btn('Open account',()=>openAccount(row.account_id)),field('Decision',decision),field('Review reason',reason)],'Resolve correction',async()=>{await api('corrections/'+encodeURIComponent(row.id)+'/review',{decision:decision.value,reason:reason.value});toast('Correction reviewed');await navigate('research')});$('screen').append(card)
+        let card=formCard(row.company,[el('p',row.note),el('p',formatDate(row.at),'small muted'),btn('Open account',()=>openAccount(row.account_id)),field('Decision',decision),field('Review reason',reason)],'Resolve correction',async()=>{await api('corrections/'+encodeURIComponent(row.id)+'/review',{decision:decision.value,reason:reason.value});toast('Correction reviewed');await navigate('corrections')});$('screen').append(card)
       }
-    }return;
+    }else $('screen').append(empty('Awaiting configuration','No private sales projection is enabled.'));return;
   }
-  if(!session.enabled){$('screen').replaceChildren(head('Sales workspace','Your private sales data has not been enabled.'),empty('Awaiting configuration','An approved sales projection and private graph import must be configured before accounts are available.',isOwner()?link('Open research','/research','button primary'):undefined));return}
+  if(!session.enabled){$('screen').replaceChildren(head('Sales workspace','Your private sales data has not been enabled.'),empty('Awaiting configuration','An approved sales projection and private graph import must be configured before accounts are available.'));return}
   let nodes=[];
   if(next==='overview'||next==='performance'||next==='pipeline'){
     const data=await api('overview');if(current!==pageEpoch)return;
@@ -110,7 +113,7 @@ async function navigate(next,keep=false){
   }else if(next==='team'){
     nodes.push(head('Team','Grant sales access to existing authenticated account identities, or revoke access immediately.'));
     let d=await api('team');if(current!==pageEpoch)return;
-    let subject=input('text','komova:existing-account-id'),name=input('text','Display name');subject.required=name.required=true;
+    let subject=input('text','Existing identity subject'),name=input('text','Display name');subject.required=name.required=true;
     nodes.push(formCard('Enable representative',[field('Existing identity subject',subject),field('Display name',name),el('p','Create or verify the individual account in the identity provider first. This grants sales access only.','small muted')],'Enable sales access',async()=>{await api('team',{subject:subject.value,label:name.value,active:true,expected_version:0});toast('Representative enabled');await navigate('team')}));
     nodes.push(d.items.length?table(['Representative','Identity','Access',''],d.items.map(r=>[r.label,r.subject,tag(r.active?'Active':'Revoked',r.active?'good':'bad'),btn(r.active?'Revoke':'Re-enable',async()=>{await api('team',{subject:r.subject,label:r.label,active:!r.active,expected_version:r.version});toast('Access updated');await navigate('team')},r.active?'danger':'outline')])):empty('No employees enrolled','Enable an existing identity to assign accounts.'));
   }
