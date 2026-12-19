@@ -1,7 +1,10 @@
 # KomodoWorks Sales Intelligence Workspace
-The new root path serves the brand-aligned sales workspace. The original research
-interface lives at `/research`; its API and MCP contract remain unchanged for
-existing authorised research identities. The Komova/OIDC authentication mode and
+The root path serves the brand-aligned sales workspace. Deploy the public host
+with `KW_SALES_WORKSPACE_ONLY=1`, `KW_MCP_ENABLED=0` and
+`KW_KOMOVA_CHAT_MCP_ENABLED=0`. The app then exposes only authentication,
+sales endpoints, sales assets and health checks. Legacy research UI, endpoints,
+MCP and token issuance are blocked; the private research implementation remains
+for offline or separately authorised deployments. The Komova/OIDC authentication mode and
 session origins are unchanged. Existing research roles are not automatically
 sales staff. The owner explicitly grants sales access to an existing identity
 subject (for Komova: `komova:<upstream account ID>`). An enrolled subject is scoped
@@ -24,7 +27,7 @@ there are two workspace roles in this release.
    `KW_SALES_DATABASE_URL` (dedicated sales runtime principal, same database).
    The app checks role isolation, RLS and database identity. Without approved
    configuration the branded shell reports the sales projection unavailable;
-   original research remains available to permitted operators.
+   private research is unaffected.
 4. Privately materialise the latest reviewed portable KLI market archive. Run
    `python -m lead_engine.sales_import /private/KLI-Market-Live.zip --library-version VERSION`.
    It validates the data-only archive checksum and SQLite integrity; dry-run
@@ -68,7 +71,7 @@ Brand files are reused from the owned KomodoWorks website: ink #0F1B1C, ivory
 No CDN, browser persistent credential storage, automatically sent messages,
 paid enrichment, SMTP probes, or client-supplied actor identity. Source strings
 are displayed as text, links restricted to HTTPS or approved user-initiated
-tel/mailto actions. The original research interface is preserved at /research.
+tel/mailto actions. The public workspace has no legacy research navigation.
 
 Synthetic tests cover role and object isolation, owner review and assignment,
 manual activity idempotency, due tasks, correction suppression, revocation,

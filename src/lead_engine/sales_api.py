@@ -100,11 +100,12 @@ def activity_scope(u):
 def task_scope(u):
     return True if owner(u) else s.tasks.c.assignee==u['sub']
 
-def attach(app,store,user):
+def attach(app,store,user,*,sales_only=False):
     @app.get('/v1/sales/session')
     def session(u=Depends(user)):
         roles=set(u['roles'])
         role='owner' if 'owner' in roles else 'sales_rep' if 'sales_rep' in roles else 'research'
+        if sales_only and role=='research':raise HTTPException(403,'Sales access must be granted by the workspace owner')
         return {'role':role,'enabled':store is not None,'subject':u['sub']}
     def access(u=Depends(user)):
         if not (owner(u) or 'sales_rep' in u['roles']):raise HTTPException(403,'Sales workspace access required')
