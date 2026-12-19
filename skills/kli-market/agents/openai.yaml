@@ -1,0 +1,14 @@
+interface:
+  display_name: KLI Market Intelligence
+  short_description: Research Irish businesses and maintain the private KLI graph
+  default_prompt: Use $kli-market to check existing evidence, research and save qualified
+    updates to the private market graph, and explain what changed.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true
