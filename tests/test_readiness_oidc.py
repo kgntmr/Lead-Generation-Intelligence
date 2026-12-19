@@ -41,10 +41,11 @@ def test_oidc_https_required():
     with pytest.raises(ValueError):Config('http://idp.example.org','x','y','https://app.example.org/auth/callback')
 
 @pytest.mark.e2e
-def test_real_keycloak_login_and_logout(prod_store,seeded):
+def test_real_keycloak_login_and_logout(prod_store,seeded,monkeypatch):
     if os.environ.get('KW_REQUIRE_KEYCLOAK')!='1':
         pytest.skip('Real Keycloak fixture not enabled outside CI')
     from playwright.sync_api import sync_playwright,expect
+    monkeypatch.setenv('KW_SALES_WORKSPACE_ONLY','1')
     conf=Config('http://127.0.0.1:8081/realms/kw-ci','kw-ui','synthetic-ci-only-client','http://127.0.0.1:8001/auth/callback',True)
     server=uvicorn.Server(uvicorn.Config(create_app(prod_store,oidc_config=conf),host='127.0.0.1',port=8001,log_level='error',access_log=False))
     thread=threading.Thread(target=server.run,daemon=True);thread.start()
@@ -60,14 +61,17 @@ def test_real_keycloak_login_and_logout(prod_store,seeded):
             page.locator('#password').fill('SyntheticOnly-123!')
             page.locator('#kc-login').click()
             expect(page.get_by_role('heading',name='Sales overview')).to_be_visible(timeout=20000)
-            page.get_by_role('button',name='Research',exact=False).click()
-            page.get_by_role('link',name='Open KLI research').click()
-            expect(page.get_by_text('Synthetic Industrial Foods Ltd',exact=True)).to_be_visible(timeout=20000)
+            expect(page.get_by_role('button',name='Research',exact=False)).to_have_count(0)
+            page.get_by_role('button',name='Corrections',exact=False).click()
+            expect(page.get_by_role('heading',name='Contact corrections')).to_be_visible()
+            expect(page.get_by_text('No outstanding corrections')).to_be_visible()
+            assert page.request.get('http://127.0.0.1:8001/research').status==404
+            assert page.request.get('http://127.0.0.1:8001/v1/sales/overview').status==200
             assert page.evaluate('localStorage.length + sessionStorage.length')==0
             assert 'kw_session' not in page.evaluate('document.cookie')
             page.get_by_role('button',name='Sign out').click()
             expect(page.get_by_text('Not connected')).to_be_visible()
-            assert page.request.get('http://127.0.0.1:8001/v1/accounts').status==401
+            assert page.request.get('http://127.0.0.1:8001/v1/sales/overview').status==401
             browser.close()
     finally:
         server.should_exit=True;thread.join(10)
