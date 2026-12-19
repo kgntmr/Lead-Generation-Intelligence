@@ -7,7 +7,7 @@ def test_real_browser_dossier_and_disconnect(browser_server,auth,seeded):
     with sync_playwright() as pw:
         options={'headless':True,'args':['--no-sandbox']}
         if os.environ.get('CHROMIUM_PATH'):options['executable_path']=os.environ['CHROMIUM_PATH']
-        browser=pw.chromium.launch(**options);page=browser.new_page();page.goto(browser_server)
+        browser=pw.chromium.launch(**options);page=browser.new_page();page.goto(browser_server+"/research")
         page.get_by_label('OIDC access token (memory only)').fill(auth['token']('owner'))
         page.get_by_role('button',name='Connect',exact=True).click()
         expect(page.get_by_text('Synthetic Industrial Foods Ltd',exact=True)).to_be_visible()

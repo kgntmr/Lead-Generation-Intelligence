@@ -31,3 +31,5 @@ build/
 config/private/
 !config/COMPETITOR-RESEARCH.csv
 !config/TECHNOLOGY-REGISTRY.csv
+
+browser-visuals/

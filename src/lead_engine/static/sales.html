@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>KomodoWorks | Sales Intelligence</title>
+  <link rel="stylesheet" href="/assets/sales.css">
+  <script defer src="/assets/sales.js"></script>
+</head>
+<body>
+<a class="skip" href="#workspace">Skip to workspace</a>
+<main id="login" class="login-layout">
+  <div class="login-brand">
+    <div class="brand"><img src="/assets/kw-mark.png" alt=""><span>KomodoWorks</span></div>
+    <div class="login-intro">
+      <p class="eyebrow">Market intelligence</p>
+      <h1>Know your market.<br>Make it count.</h1>
+      <p>One place for your accounts, business contacts and sales activity.</p>
+    </div>
+    <div class="login-foot">KomodoWorks · Private workspace</div>
+  </div>
+  <div class="login-content">
+    <div class="login-card">
+      <h2>Welcome back.</h2>
+      <p class="muted">Sign in to your KomodoWorks workspace.</p>
+      <div id="auth-oidc" hidden><a class="button primary wide" href="/auth/login">Sign in</a></div>
+      <form id="auth-komova" hidden>
+        <label for="login-email">Work email</label>
+        <input id="login-email" type="email" autocomplete="username" required>
+        <label for="login-password">Password</label>
+        <input id="login-password" type="password" autocomplete="current-password" required>
+        <button class="primary wide" type="submit">Sign in</button>
+      </form>
+      <form id="auth-bearer" hidden>
+        <label for="access-token">OIDC access token (memory only)</label>
+        <input id="access-token" type="password" autocomplete="off" required>
+        <button class="primary wide" type="submit">Connect</button>
+      </form>
+      <p id="login-status" class="notice" role="status" aria-live="polite">Checking sign-in availability…</p>
+      <p class="muted small">Access is restricted to authorised accounts.</p>
+    </div>
+  </div>
+</main>
+<div id="workspace" class="app-shell" hidden>
+  <aside class="sidebar">
+    <div class="brand"><img src="/assets/kw-mark.png" alt=""><span>KomodoWorks</span></div>
+    <p class="sidebar-sub">Sales intelligence</p>
+    <nav id="navigation" aria-label="Workspace navigation"></nav>
+    <div class="sidebar-bottom">
+      <div class="identity"><span class="avatar" id="avatar">KW</span><div><strong id="identity-role">Workspace</strong><small id="identity-detail"></small></div></div>
+      <button id="logout" class="outline-light">Sign out</button>
+    </div>
+  </aside>
+  <div class="main-shell">
+    <header class="topbar">
+      <button id="mobile-nav" class="outline" type="button" aria-expanded="false" aria-controls="navigation">Menu</button>
+      <span class="breadcrumb">Workspace <span aria-hidden="true">/</span> <strong id="breadcrumb">Overview</strong></span>
+      <span class="topbar-label">Private workspace</span>
+    </header>
+    <main id="content" class="content" tabindex="-1">
+      <div id="screen" aria-live="polite"></div>
+      <section id="detail" class="detail-block" hidden aria-label="Account details"></section>
+    </main>
+    <footer class="app-footer">KomodoWorks <span>Market &amp; sales intelligence</span></footer>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</div>
+</body>
+</html>

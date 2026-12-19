@@ -59,6 +59,9 @@ def test_real_keycloak_login_and_logout(prod_store,seeded):
             page.locator('#username').fill('synthetic-owner')
             page.locator('#password').fill('SyntheticOnly-123!')
             page.locator('#kc-login').click()
+            expect(page.get_by_role('heading',name='Sales overview')).to_be_visible(timeout=20000)
+            page.get_by_role('button',name='Research',exact=False).click()
+            page.get_by_role('link',name='Open KLI research').click()
             expect(page.get_by_text('Synthetic Industrial Foods Ltd',exact=True)).to_be_visible(timeout=20000)
             assert page.evaluate('localStorage.length + sessionStorage.length')==0
             assert 'kw_session' not in page.evaluate('document.cookie')

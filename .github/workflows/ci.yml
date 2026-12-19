@@ -89,7 +89,9 @@ jobs:
         if: always()
         with:
           name: browser-results
-          path: e2e.xml
+          path: |
+            e2e.xml
+            browser-visuals/
   performance:
     runs-on: ubuntu-latest
     timeout-minutes: 15
