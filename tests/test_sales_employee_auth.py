@@ -96,15 +96,27 @@ def test_expired_invite_and_reserved_identity(prod_store,monkeypatch):
 
 
 @pytest.mark.e2e
-def test_employee_onboarding_browser(prod_store,monkeypatch):
+def test_employee_onboarding_browser(prod_store,monkeypatch,tmp_path):
     import os,socket,threading,time,uvicorn
     from playwright.sync_api import sync_playwright,expect
     import lead_engine.komova_auth as upstream
-    # Loopback browser test only; production origin remains the fixed HTTPS host.
-    sock=socket.socket();sock.bind(('127.0.0.1',0));origin='http://127.0.0.1:'+str(sock.getsockname()[1])
+    # Use a real local HTTPS server with a disposable self-signed certificate.
+    # The test browser trusts this fixture only; production origin remains fixed.
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    from cryptography.hazmat.primitives import hashes,serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    import ipaddress
+    key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+    name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,'127.0.0.1')])
+    t=datetime.now(timezone.utc)
+    cert=x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(t-timedelta(minutes=1)).not_valid_after(t+timedelta(days=1)).add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]),critical=False).sign(key,hashes.SHA256())
+    cert_path=tmp_path/'browser-cert.pem';key_path=tmp_path/'browser-key.pem'
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM));key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+    sock=socket.socket();sock.bind(('127.0.0.1',0));origin='https://127.0.0.1:'+str(sock.getsockname()[1])
     monkeypatch.setattr(upstream,'ORIGIN',origin);monkeypatch.setattr(employee,'ORIGIN',origin)
     app,_=fixture_app(prod_store,monkeypatch)
-    server=uvicorn.Server(uvicorn.Config(app,log_level='error',access_log=False));thread=threading.Thread(target=server.run,kwargs={'sockets':[sock]},daemon=True);thread.start()
+    server=uvicorn.Server(uvicorn.Config(app,log_level='error',access_log=False,ssl_certfile=str(cert_path),ssl_keyfile=str(key_path)));thread=threading.Thread(target=server.run,kwargs={'sockets':[sock]},daemon=True);thread.start()
     try:
         deadline=time.monotonic()+10
         while not server.started and time.monotonic()<deadline:time.sleep(.02)
@@ -113,7 +125,8 @@ def test_employee_onboarding_browser(prod_store,monkeypatch):
             opts={'headless':True,'args':['--no-sandbox']}
             if os.environ.get('CHROMIUM_PATH'):opts['executable_path']=os.environ['CHROMIUM_PATH']
             browser=pw.chromium.launch(**opts)
-            owner=browser.new_page(viewport={'width':1440,'height':1000});owner.goto(origin)
+            owner=browser.new_page(viewport={'width':1440,'height':1000},ignore_https_errors=True);owner.goto(origin)
+            expect(owner.locator('#login-status')).to_have_text('Not connected')
             owner.locator('#login-email').fill('owner@example.org')
             owner.locator('#login-password').fill('synthetic-owner');owner.get_by_role('button',name='Sign in',exact=True).click()
             expect(owner.get_by_role('heading',name='Sales overview')).to_be_visible()
@@ -125,7 +138,7 @@ def test_employee_onboarding_browser(prod_store,monkeypatch):
                 Path('browser-visuals').mkdir(exist_ok=True)
                 owner.get_by_label('One-time setup link').evaluate("el=>el.value='Synthetic one-time link (redacted)'")
                 owner.screenshot(path='browser-visuals/employee-create.png',full_page=True)
-            rep=browser.new_page(viewport={'width':390,'height':844});rep.goto(link)
+            rep=browser.new_page(viewport={'width':390,'height':844},ignore_https_errors=True);rep.goto(link)
             expect(rep.get_by_role('heading',name='Set your employee password')).to_be_visible();assert '#employee-setup=' not in rep.url
             rep.get_by_label('New password',exact=True).fill(PASSWORD);rep.get_by_label('Confirm password',exact=True).fill(PASSWORD);rep.get_by_role('button',name='Set password').click()
             expect(rep.get_by_text('Password set. You can now sign in.')).to_be_visible()

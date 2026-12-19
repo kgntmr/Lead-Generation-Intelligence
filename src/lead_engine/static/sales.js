@@ -56,10 +56,12 @@ async function boot(){
   const f=new URLSearchParams(location.hash.slice(1));setupToken=f.get('employee-setup')||'';
   if(setupToken)history.replaceState(null,'',location.pathname+location.search);
   try{const r=await fetch('/auth/mode',{cache:'no-store'});if(!r.ok)throw Error('Sign-in unavailable');const info=await r.json();mode=info.mode;employeeAccounts=Boolean(info.employee_accounts);
+    // Do not expose editable sign-in forms until the initial session check is
+    // finished: a late unauthenticated response must not erase a new password.
+    let connected=false;if(!setupToken&&mode!=='legacy_bearer'){try{await enter();connected=true}catch{reset()}}
     $('auth-oidc').hidden=mode!=='oidc_session';$('auth-bearer').hidden=mode!=='legacy_bearer';
-    authenticationChoice(setupToken&&employeeAccounts?'setup':'owner');
-    status(setupToken&&employeeAccounts?'Set your password to activate your employee account.':'Not connected');
-    if(!setupToken&&mode!=='legacy_bearer'){try{await enter()}catch{reset()}}
+    authenticationChoice(setupToken&&employeeAccounts?'setup':connected?loginChoice:'owner');
+    if(!connected)status(setupToken&&employeeAccounts?'Set your password to activate your employee account.':'Not connected');
   }catch{status('Authentication unavailable. Please try again later.',true)}
 }
 $('choose-owner').addEventListener('click',()=>{authenticationChoice('owner');status('Not connected')});
