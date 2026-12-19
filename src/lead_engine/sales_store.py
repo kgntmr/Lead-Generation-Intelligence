@@ -103,6 +103,17 @@ feedback = Table('sales_activity_feedback', m,
     Column('at', String(40), nullable=False))
 Index('ix_sales_feedback_activity', feedback.c.activity_id, feedback.c.at)
 ACTIVITY_TABLES = (outreach, reads, feedback)
+# Local sales identities are deliberately independent of the owner identity provider.
+credentials = Table('sales_employee_credentials', m,
+    Column('subject', ForeignKey('sales_members.subject'), primary_key=True),
+    Column('email', String(254), nullable=False, unique=True),
+    Column('password_hash', String(160)),
+    Column('invite_digest', String(64), unique=True),
+    Column('invite_expires', String(40)),
+    Column('generation', Integer, nullable=False),
+    Column('updated_at', String(40), nullable=False))
+AUTH_TABLES = (credentials,)
+
 
 def today():
     return date.today().isoformat()
@@ -155,8 +166,13 @@ def check_sales_principal(store, core):
             FROM pg_roles WHERE rolname=current_user""")).scalar_one():
             raise RuntimeError('Unsafe sales runtime role')
         names={r[0] for r in c.execute(text("SELECT relname FROM pg_class JOIN pg_namespace n ON n.oid=relnamespace WHERE n.nspname='public' AND relrowsecurity AND relname LIKE 'sales_%'"))}
-        if names != {t.name for t in TABLES + ACTIVITY_TABLES}:
+        if names != {t.name for t in TABLES + ACTIVITY_TABLES + AUTH_TABLES}:
             raise RuntimeError('Sales row-level security missing')
+        if not c.execute(text("""SELECT has_table_privilege(current_user,'public.sales_employee_credentials','SELECT')
+            AND has_table_privilege(current_user,'public.sales_employee_credentials','INSERT')
+            AND has_table_privilege(current_user,'public.sales_employee_credentials','UPDATE')
+            AND NOT has_table_privilege(current_user,'public.sales_employee_credentials','DELETE')""")).scalar_one():
+            raise RuntimeError('Unsafe sales credential grant')
         for table in ACTIVITY_TABLES:
             if not c.execute(text("""SELECT has_table_privilege(current_user,:name,'SELECT')
                 AND has_table_privilege(current_user,:name,'INSERT')
@@ -178,7 +194,15 @@ def transaction(store, identity, *, write=False):
         elif write:
             c.exec_driver_sql('BEGIN IMMEDIATE')
         if 'owner' not in identity['roles']:
-            if not c.execute(select(members.c.subject).where(members.c.subject==identity['sub'],members.c.active.is_(True))).first():
+            member=c.execute(select(members.c.version).where(members.c.subject==identity['sub'],members.c.active.is_(True))).first()
+            if not member:
                 from fastapi import HTTPException
                 raise HTTPException(403,'Sales workspace access revoked')
+            if 'employee_generation' in identity:
+                if c.dialect.name=='postgresql':
+                    c.execute(text("SELECT set_config('kw.sales_auth_subject',:sub,true)"),{'sub':identity['sub']})
+                auth=c.execute(select(credentials.c.generation,credentials.c.password_hash).where(credentials.c.subject==identity['sub'])).first()
+                if not auth or not auth.password_hash or auth.generation!=identity['employee_generation'] or member.version!=identity['employee_member_version']:
+                    from fastapi import HTTPException
+                    raise HTTPException(401,'Employee session ended')
         yield c

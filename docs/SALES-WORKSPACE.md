@@ -109,3 +109,33 @@ Synthetic tests cover role and object isolation, owner review and assignment,
 manual activity idempotency, due tasks, correction suppression, revocation,
 portable snapshot filtering/replay, and real browser workflows. CI also checks
 the existing PostgreSQL, OIDC, browser, performance and release-image gates.
+
+## Employee accounts (0017)
+
+In the sales-only workspace with the existing owner identity provider and an
+approved sales projection, an owner opens **Team → Create employee**, enters a
+name and work email, then privately shares the generated setup link. No Komova
+account, SMTP configuration or automatic email is needed. The 48-hour link is
+single-use, fragment-only, stored only as a SHA-256 digest; the employee chooses
+a unique password (15–256 characters) using the link, then selects **Employee**
+at sign-in. Existing owner and enrolled upstream identities remain supported
+under **Owner / existing account**. Local accounts always receive `sales_rep`,
+never research, management or MCP access. Invitations do not assign leads.
+
+Passwords use random-salted PBKDF2-HMAC-SHA256 (600,000 iterations), with bounded
+request size and process-local global/per-identity authentication throttling.
+Employee sessions use an independent Secure, HttpOnly, SameSite=Strict cookie,
+with an eight-hour absolute expiry; server restart invalidates sessions. CSRF
+and same-origin checks apply to mutations. No local passwords are sent to the
+owner identity provider. The dedicated sales database role is the only runtime
+principal with access to local credentials; table RLS limits lookup to the
+server-derived authentication context or owner. Passwords and raw invite tokens
+are never returned in team lists or audit rows. Owner-issued password reset
+invalidates old credentials, links and sessions; revoking a member immediately
+blocks access, and re-enabling does not revive old sessions. Revoked pending
+invitations must be reissued. Existing account assignments/history are retained.
+
+Migration `0017_sales_employee_auth` adds the isolated credential table to the
+existing projection and updates scope checks. No real employee is provisioned
+by deployment. Email delivery and self-service password recovery are deliberately
+not enabled; owners issue new links and share them through a trusted channel.

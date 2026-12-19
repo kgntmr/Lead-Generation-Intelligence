@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select, update, func, or_, and_
 from . import sales_store as s
 from . import sales_activity as activity_feed
+from . import sales_employee_auth as employee
 from .store import key, digest, now
 
 STAGES=('new','attempted','conversation','meeting_booked','qualified_meeting','proposal','won','lost')
@@ -38,6 +39,11 @@ class Member(Body):
     label:str=Field(min_length=1,max_length=120)
     active:bool
     expected_version:int=Field(ge=0)
+class EmployeeCreate(Body):
+    name:str=Field(min_length=1,max_length=120)
+    email:str=Field(min_length=3,max_length=254)
+class EmployeeReset(Body):
+    expected_version:int=Field(ge=1)
 class Review(Body):
     approved:bool
     expected_version:int=Field(ge=1)
@@ -123,7 +129,7 @@ def activity_scope(u):
 def task_scope(u):
     return True if owner(u) else s.tasks.c.assignee==u['sub']
 
-def attach(app,store,user,*,sales_only=False):
+def attach(app,store,user,*,sales_only=False,employee_accounts=False):
     @app.get('/v1/sales/session')
     def session(u=Depends(user)):
         roles=set(u['roles'])
@@ -230,8 +236,21 @@ def attach(app,store,user,*,sales_only=False):
     @app.get('/v1/sales/team')
     def team(u=Depends(admin)):
         with s.transaction(store,u) as c:
-            rows=c.execute(select(s.members).order_by(s.members.c.label).limit(500)).mappings()
-            return {'items':[dict(r) for r in rows]}
+            rows=c.execute(select(s.members).order_by(s.members.c.label).limit(500)).mappings().all()
+            local={r['subject']:dict(r) for r in c.execute(select(s.credentials.c.subject,s.credentials.c.email,
+                s.credentials.c.password_hash.is_not(None).label('password_set'),s.credentials.c.invite_expires)).mappings()} if employee_accounts else {}
+            return {'items':[dict(r)|({'email':local[r['subject']]['email'],'local_account':True,
+                'password_set':local[r['subject']]['password_set'],'invite_expires':local[r['subject']]['invite_expires']} if r['subject'] in local else {}) for r in rows],
+                'employee_accounts':employee_accounts}
+    if employee_accounts:
+        @app.post('/v1/sales/team/employees')
+        def create_employee(body:EmployeeCreate,u=Depends(admin)):
+            name=body.name.strip();email=employee.email_address(body.email)
+            if not name or not any(ch.isalpha() for ch in name):raise HTTPException(422,'Enter an employee name')
+            with s.transaction(store,u,write=True) as c:return employee.create_employee(c,u,name,email,log)
+        @app.post('/v1/sales/team/employees/{subject}/reset')
+        def reset_employee(subject:str,body:EmployeeReset,u=Depends(admin)):
+            with s.transaction(store,u,write=True) as c:return employee.reset_employee(c,u,subject,body.expected_version,log)
     @app.post('/v1/sales/team')
     def member(body:Member,u=Depends(admin)):
         if body.subject==u['sub'] or not body.subject.strip() or body.subject!=body.subject.strip() or not body.label.strip():
@@ -242,8 +261,11 @@ def attach(app,store,user,*,sales_only=False):
                 if old['version']!=body.expected_version:conflict()
                 c.execute(update(s.members).where(s.members.c.subject==body.subject).values(label=body.label.strip(),active=body.active,version=old['version']+1,updated_at=now()))
             else:
+                if body.subject.startswith(employee.PREFIX):raise HTTPException(422,'Use Create employee for a local account')
                 if body.expected_version!=0:conflict()
                 c.execute(s.members.insert().values(subject=body.subject,label=body.label.strip(),active=body.active,version=1,updated_at=now()))
+            if employee_accounts and not body.active and body.subject.startswith(employee.PREFIX):
+                c.execute(update(s.credentials).where(s.credentials.c.subject==body.subject).values(invite_digest=None,invite_expires=None,updated_at=now()))
             log(c,u,'member_enabled' if body.active else 'member_revoked',body.subject)
             return {'status':'saved'}
     @app.post('/v1/sales/accounts/{ident}/review')

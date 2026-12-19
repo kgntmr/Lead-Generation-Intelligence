@@ -252,6 +252,10 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         policies(c)
         for sub in ('pg-rep-one','pg-rep-two'):
             c.execute(s.members.insert().values(subject=sub,label=sub,active=True,version=1,updated_at=now()))
+        for sub in ('employee:postgres-one','employee:postgres-two'):
+            c.execute(s.members.insert().values(subject=sub,label=sub,active=True,version=1,updated_at=now()))
+            c.execute(s.credentials.insert().values(subject=sub,email=sub.split(':')[1]+'@example.org',password_hash=None,
+                invite_digest=('1' if sub.endswith('one') else '2')*64,invite_expires='2099-01-01T00:00:00+00:00',generation=1,updated_at=now()))
         c.execute(update(s.accounts).where(s.accounts.c.id==A).values(approved=True,assignee='pg-rep-one'))
         c.execute(update(s.accounts).where(s.accounts.c.id==B).values(approved=True,assignee='pg-rep-two'))
         c.execute(update(s.contacts).values(approved=True))
@@ -265,12 +269,14 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         c.execute(text('SET LOCAL ROLE kw_sales_api'))
         # No context, no records.
         assert c.execute(select(s.accounts)).all()==[]
+        assert c.execute(select(s.credentials)).all()==[]
         c.execute(text("SELECT set_config('kw.sales_subject','pg-rep-one',true),set_config('kw.sales_owner','0',true)"))
         assert c.execute(select(s.accounts.c.id)).scalars().all()==[A]
         assert c.execute(select(s.contacts.c.id)).scalars().all()==[C]
         assert c.execute(select(s.outreach.c.activity_id)).scalars().all()==['pg-event-one']
         assert c.execute(select(s.feedback.c.activity_id)).scalars().all()==['pg-event-one']
         assert c.execute(select(s.reads)).all()==[]
+        assert c.execute(select(s.credentials)).all()==[]
         with pytest.raises(DBAPIError),c.begin_nested():
             c.execute(s.feedback.insert().values(id='forged',activity_id='pg-event-one',author='pg-rep-one',note='Forged owner feedback',at=now()))
         with pytest.raises(DBAPIError),c.begin_nested():c.execute(update(s.outreach).values(method='call'))
@@ -283,11 +289,22 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         assert set(c.execute(select(s.contacts.c.id)).scalars())=={C,D}
         assert set(c.execute(select(s.outreach.c.activity_id)).scalars())=={'pg-event-one','pg-event-two'}
         assert set(c.execute(select(s.reads.c.activity_id)).scalars())=={'pg-event-one','pg-event-two'}
+        assert len(c.execute(select(s.credentials)).all())==2
+    with store.engine.begin() as c:
+        c.execute(text('SET LOCAL ROLE kw_sales_api'))
+        c.execute(text("SELECT set_config('kw.sales_owner','0',true),set_config('kw.sales_auth_email','postgres-one@example.org',true)"))
+        assert c.execute(select(s.credentials.c.subject)).scalars().all()==['employee:postgres-one']
+        assert c.execute(update(s.credentials).values(password_hash='forged')).rowcount==0
+        c.execute(text("SELECT set_config('kw.sales_auth_email','',true),set_config('kw.sales_auth_invite',:token,true)"),{'token':'2'*64})
+        assert c.execute(select(s.credentials.c.subject)).scalars().all()==['employee:postgres-two']
+        c.execute(text("SELECT set_config('kw.sales_auth_subject','employee:postgres-two',true)"))
+        assert c.execute(update(s.credentials).where(s.credentials.c.subject=='employee:postgres-two').values(invite_digest=None)).rowcount==1
+        with pytest.raises(DBAPIError),c.begin_nested():c.execute(s.credentials.delete())
     with store.engine.begin() as c:
         c.execute(text('SET LOCAL ROLE kw_api'))
         assert c.execute(select(s.members.c.active).where(s.members.c.subject=='pg-rep-one')).scalar_one()
         with pytest.raises(DBAPIError),c.begin_nested():c.execute(select(s.contacts))
-        for table_ in s.ACTIVITY_TABLES:
+        for table_ in s.ACTIVITY_TABLES + s.AUTH_TABLES:
             with pytest.raises(DBAPIError),c.begin_nested():c.execute(select(table_))
     store.engine.dispose()
 

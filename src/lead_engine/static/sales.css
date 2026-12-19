@@ -72,3 +72,11 @@ form{display:grid;gap:.8rem}form label{margin:0}form .field{display:grid;gap:.4r
 .feedback-details summary{cursor:pointer;font-weight:650;width:max-content;max-width:100%;padding:.4rem 0}
 .filter-check{display:flex;align-items:center;gap:.5rem;min-height:44px}
 @media(max-width:720px){.activity-card-head{flex-direction:column;gap:.5rem}.activity-card{padding:.9rem}.filter-check{min-height:32px}.activity-card .row button{min-height:42px}}
+
+/* Employee onboarding: the owner and employee share the KomodoWorks shell. */
+.auth-choice{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:18px 0}
+.auth-choice button[aria-pressed="true"]{background:#e5eee7;border-color:#117a68;color:#0f1b1c;font-weight:700}
+.auth-choice button{font-size:.85rem;padding:10px 8px;white-space:normal}
+.invitation-panel{border-color:#117a68;margin-bottom:16px;overflow-wrap:anywhere}
+.invitation-panel input{width:100%;font-size:.85rem}
+#auth-setup h3{margin:0 0 8px}#auth-setup .outline{margin-top:8px}
