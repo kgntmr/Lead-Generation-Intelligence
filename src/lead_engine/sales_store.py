@@ -1,0 +1,160 @@
+"""Private operational projection; separate from research claims and requests."""
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
+from sqlalchemy import (Table, Column, String, Text, Integer, Boolean, ForeignKey,
+                        Index, select, update, text)
+from .store import m, Store, now
+
+members = Table('sales_members', m,
+    Column('subject', String(200), primary_key=True),
+    Column('label', String(120), nullable=False),
+    Column('active', Boolean, nullable=False),
+    Column('version', Integer, nullable=False),
+    Column('updated_at', String(40), nullable=False))
+imports = Table('sales_imports', m,
+    Column('version', Integer, primary_key=True),
+    Column('digest', String(64), nullable=False, unique=True),
+    Column('imported_at', String(40), nullable=False),
+    Column('reconciled_at', String(40), nullable=False),
+    Column('counts_json', Text, nullable=False))
+accounts = Table('sales_accounts', m,
+    Column('id', String(80), primary_key=True),
+    Column('label', String(240), nullable=False),
+    Column('profile_json', Text, nullable=False),
+    Column('fingerprint', String(64), nullable=False),
+    Column('source_version', ForeignKey('sales_imports.version'), nullable=False),
+    Column('active', Boolean, nullable=False),
+    Column('approved', Boolean, nullable=False),
+    Column('assignee', ForeignKey('sales_members.subject')),
+    Column('priority', Integer, nullable=False, default=2),
+    Column('stage', String(32), nullable=False, default='new'),
+    Column('version', Integer, nullable=False, default=1),
+    Column('updated_at', String(40), nullable=False))
+Index('ix_sales_assignee', accounts.c.assignee, accounts.c.active, accounts.c.approved)
+contacts = Table('sales_contacts', m,
+    Column('id', String(80), primary_key=True),
+    Column('account_id', ForeignKey('sales_accounts.id'), nullable=False),
+    Column('person_id', String(80), nullable=False),
+    Column('name', String(240), nullable=False),
+    Column('title', String(240), nullable=False),
+    Column('channel', String(24), nullable=False),
+    Column('value', String(320), nullable=False),
+    Column('evidence_json', Text, nullable=False),
+    Column('expires_on', String(10), nullable=False),
+    Column('fingerprint', String(64), nullable=False),
+    Column('source_version', ForeignKey('sales_imports.version'), nullable=False),
+    Column('active', Boolean, nullable=False),
+    Column('approved', Boolean, nullable=False))
+Index('ix_sales_contact_account', contacts.c.account_id, contacts.c.active, contacts.c.approved)
+blocks = Table('sales_blocks', m,
+    Column('id', String(80), primary_key=True),
+    Column('kind', String(24), nullable=False),
+    Column('at', String(40), nullable=False))
+activities = Table('sales_activities', m,
+    Column('id', String(80), primary_key=True),
+    Column('account_id', ForeignKey('sales_accounts.id'), nullable=False),
+    Column('actor', String(200), nullable=False),
+    Column('kind', String(32), nullable=False),
+    Column('outcome', String(32), nullable=False),
+    Column('contact_id', ForeignKey('sales_contacts.id')),
+    Column('note', Text, nullable=False),
+    Column('at', String(40), nullable=False),
+    Column('payload_hash', String(64), nullable=False))
+Index('ix_sales_activity_account', activities.c.account_id, activities.c.at)
+tasks = Table('sales_tasks', m,
+    Column('id', String(80), primary_key=True),
+    Column('account_id', ForeignKey('sales_accounts.id'), nullable=False),
+    Column('assignee', ForeignKey('sales_members.subject'), nullable=False),
+    Column('due_at', String(40), nullable=False),
+    Column('label', String(160), nullable=False),
+    Column('state', String(16), nullable=False),
+    Column('version', Integer, nullable=False),
+    Column('created_at', String(40), nullable=False))
+Index('ix_sales_task_due', tasks.c.assignee, tasks.c.state, tasks.c.due_at)
+audit = Table('sales_audit', m,
+    Column('id', String(80), primary_key=True),
+    Column('actor', String(200), nullable=False),
+    Column('action', String(40), nullable=False),
+    Column('target', String(200), nullable=False),
+    Column('at', String(40), nullable=False),
+    Column('reason', Text, nullable=False))
+corrections = Table('sales_correction_reviews', m,
+    Column('id', ForeignKey('sales_activities.id'), primary_key=True),
+    Column('reviewer', String(200), nullable=False),
+    Column('decision', String(24), nullable=False),
+    Column('reason', Text, nullable=False),
+    Column('at', String(40), nullable=False))
+TABLES = (members, imports, accounts, contacts, blocks, activities, tasks, audit, corrections)
+
+def today():
+    return date.today().isoformat()
+
+def timestamp(value):
+    """Use UTC-aware canonical strings so due comparisons are lexical and stable."""
+    d = datetime.fromisoformat(value)
+    if d.tzinfo is None or d.utcoffset() is None:
+        raise ValueError('A timezone is required')
+    d = d.astimezone(timezone.utc)
+    if not datetime.now(timezone.utc)-timedelta(days=1) <= d <= datetime.now(timezone.utc)+timedelta(days=366):
+        raise ValueError('Date outside scheduling window')
+    return d.isoformat(timespec='seconds')
+
+def scope_identity(store, identity):
+    # The original upstream owner remains the only administrator. An enrolled or
+    # revoked employee never falls back to broadly privileged legacy lead_user.
+    if 'owner' in identity['roles']:
+        return identity
+    with store.engine.connect() as c:
+        membership = c.execute(select(members.c.active).where(members.c.subject==identity['sub'])).first()
+    if membership is None:
+        return identity
+    from fastapi import HTTPException
+    if not membership.active or not set(identity['roles']) & {'lead_user','sales'}:
+        raise HTTPException(403, 'Sales workspace access revoked or unavailable')
+    return {**identity, 'roles':['sales_rep']}
+
+def check_sales_principal(store, core):
+    if store.engine.dialect.name != 'postgresql':
+        raise RuntimeError('Sales projection requires PostgreSQL')
+    with store.engine.connect() as c, core.engine.connect() as k:
+        # Keep personal values out of the core API role. Both principals must
+        # address the same database, for immediate role revocation.
+        ident = 'SELECT current_database(), inet_server_addr()::text, inet_server_port()'
+        if c.execute(text(ident)).one() != k.execute(text(ident)).one():
+            raise RuntimeError('Sales projection must use the same database')
+        if not c.execute(text("""SELECT NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
+            AND pg_has_role(current_user,'kw_sales_api','MEMBER')
+            AND NOT pg_has_role(current_user,'kw_api','MEMBER')
+            AND NOT pg_has_role(current_user,'kw_worker','MEMBER')
+            AND NOT pg_has_role(current_user,'kw_contact_reader','MEMBER')
+            AND NOT pg_has_role(current_user,'kw_contact_worker','MEMBER')
+            AND NOT pg_has_role(current_user,'kw_contact_reviewer','MEMBER')
+            AND NOT pg_has_role(current_user,'kw_contact_verifier','MEMBER')
+            AND NOT has_schema_privilege(current_user,'public','CREATE')
+            AND NOT has_table_privilege(current_user,'public.claims','SELECT')
+            AND NOT has_table_privilege(current_user,'public.entities','SELECT')
+            AND NOT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname='public' AND pg_has_role(current_user,tableowner,'MEMBER'))
+            FROM pg_roles WHERE rolname=current_user""")).scalar_one():
+            raise RuntimeError('Unsafe sales runtime role')
+        names={r[0] for r in c.execute(text("SELECT relname FROM pg_class JOIN pg_namespace n ON n.oid=relnamespace WHERE n.nspname='public' AND relrowsecurity AND relname LIKE 'sales_%'"))}
+        if names != {t.name for t in TABLES}:
+            raise RuntimeError('Sales row-level security missing')
+
+@contextmanager
+def transaction(store, identity, *, write=False):
+    """One bounded request with transaction-local RLS context, no client actor IDs."""
+    with store.engine.begin() as c:
+        if c.dialect.name == 'postgresql':
+            c.execute(text("SELECT set_config('kw.sales_subject', :sub, true), set_config('kw.sales_owner', :owner, true)"),
+                {'sub':identity['sub'],'owner':'1' if 'owner' in identity['roles'] else '0'})
+            # Serialise with the private import and operational writes; avoid
+            # approval/suppression/reassignment races. Read locks are shared.
+            lock='pg_advisory_xact_lock' if write else 'pg_advisory_xact_lock_shared'
+            c.execute(text(f'SELECT {lock}(726104025)'))
+        elif write:
+            c.exec_driver_sql('BEGIN IMMEDIATE')
+        if 'owner' not in identity['roles']:
+            if not c.execute(select(members.c.subject).where(members.c.subject==identity['sub'],members.c.active.is_(True))).first():
+                from fastapi import HTTPException
+                raise HTTPException(403,'Sales workspace access revoked')
+        yield c

@@ -277,3 +277,64 @@ CREATE POLICY kw_title_attempt_worker ON title_research_attempts FOR ALL TO kw_c
 DROP POLICY IF EXISTS kw_title_read ON title_research_runs;
 CREATE POLICY kw_title_read ON title_research_runs FOR SELECT TO kw_api,kw_contact_reader
  USING (expires_at>CURRENT_TIMESTAMP AND EXISTS (SELECT 1 FROM entities e WHERE e.id=company_id));
+
+-- Private sales projection (mirrors lead_engine.sales_policies).
+DO $$ BEGIN
+      IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_sales_api') THEN
+        CREATE ROLE kw_sales_api NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+      END IF;
+      END $$;
+ALTER ROLE kw_sales_api NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+GRANT USAGE ON SCHEMA public TO kw_sales_api;
+REVOKE ALL ON sales_members FROM PUBLIC,kw_sales_api;
+GRANT SELECT,INSERT,UPDATE ON sales_members TO kw_sales_api;
+ALTER TABLE sales_members ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_scope ON sales_members;
+CREATE POLICY kw_sales_scope ON sales_members FOR ALL TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR subject=current_setting('kw.sales_subject', true))) WITH CHECK ((current_setting('kw.sales_owner', true) = '1' OR subject=current_setting('kw.sales_subject', true)));
+REVOKE ALL ON sales_imports FROM PUBLIC,kw_sales_api;
+GRANT SELECT ON sales_imports TO kw_sales_api;
+ALTER TABLE sales_imports ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_scope ON sales_imports;
+CREATE POLICY kw_sales_scope ON sales_imports FOR ALL TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR current_setting('kw.sales_subject', true) IS NOT NULL)) WITH CHECK ((current_setting('kw.sales_owner', true) = '1' OR current_setting('kw.sales_subject', true) IS NOT NULL));
+REVOKE ALL ON sales_accounts FROM PUBLIC,kw_sales_api;
+GRANT SELECT ON sales_accounts TO kw_sales_api;
+GRANT UPDATE(approved,assignee,priority,stage,version,updated_at) ON sales_accounts TO kw_sales_api;
+ALTER TABLE sales_accounts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_scope ON sales_accounts;
+CREATE POLICY kw_sales_scope ON sales_accounts FOR ALL TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR (assignee=current_setting('kw.sales_subject', true) AND active AND approved))) WITH CHECK ((current_setting('kw.sales_owner', true) = '1' OR (assignee=current_setting('kw.sales_subject', true) AND active AND approved)));
+REVOKE ALL ON sales_contacts FROM PUBLIC,kw_sales_api;
+GRANT SELECT ON sales_contacts TO kw_sales_api;
+GRANT UPDATE(approved) ON sales_contacts TO kw_sales_api;
+ALTER TABLE sales_contacts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_scope ON sales_contacts;
+CREATE POLICY kw_sales_scope ON sales_contacts FOR ALL TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR (active AND approved AND expires_on >= CURRENT_DATE::text AND EXISTS (SELECT 1 FROM sales_accounts a WHERE a.id=sales_contacts.account_id AND a.assignee=current_setting('kw.sales_subject', true) AND a.active AND a.approved)))) WITH CHECK ((current_setting('kw.sales_owner', true) = '1' OR (active AND approved AND expires_on >= CURRENT_DATE::text AND EXISTS (SELECT 1 FROM sales_accounts a WHERE a.id=sales_contacts.account_id AND a.assignee=current_setting('kw.sales_subject', true) AND a.active AND a.approved))));
+REVOKE ALL ON sales_blocks FROM PUBLIC,kw_sales_api;
+GRANT SELECT,INSERT ON sales_blocks TO kw_sales_api;
+ALTER TABLE sales_blocks ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_scope ON sales_blocks;
+CREATE POLICY kw_sales_scope ON sales_blocks FOR ALL TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR current_setting('kw.sales_subject', true) IS NOT NULL)) WITH CHECK ((current_setting('kw.sales_owner', true) = '1' OR current_setting('kw.sales_subject', true) IS NOT NULL));
+REVOKE ALL ON sales_activities FROM PUBLIC,kw_sales_api;
+GRANT SELECT,INSERT ON sales_activities TO kw_sales_api;
+ALTER TABLE sales_activities ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_scope ON sales_activities;
+CREATE POLICY kw_sales_scope ON sales_activities FOR ALL TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR (actor=current_setting('kw.sales_subject', true) AND EXISTS (SELECT 1 FROM sales_accounts a WHERE a.id=sales_activities.account_id AND a.assignee=current_setting('kw.sales_subject', true) AND a.active AND a.approved)))) WITH CHECK ((current_setting('kw.sales_owner', true) = '1' OR (actor=current_setting('kw.sales_subject', true) AND EXISTS (SELECT 1 FROM sales_accounts a WHERE a.id=sales_activities.account_id AND a.assignee=current_setting('kw.sales_subject', true) AND a.active AND a.approved))));
+REVOKE ALL ON sales_tasks FROM PUBLIC,kw_sales_api;
+GRANT SELECT,INSERT,UPDATE ON sales_tasks TO kw_sales_api;
+ALTER TABLE sales_tasks ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_scope ON sales_tasks;
+CREATE POLICY kw_sales_scope ON sales_tasks FOR ALL TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR (assignee=current_setting('kw.sales_subject', true) AND EXISTS (SELECT 1 FROM sales_accounts a WHERE a.id=sales_tasks.account_id AND a.assignee=current_setting('kw.sales_subject', true) AND a.active AND a.approved)))) WITH CHECK ((current_setting('kw.sales_owner', true) = '1' OR (assignee=current_setting('kw.sales_subject', true) AND EXISTS (SELECT 1 FROM sales_accounts a WHERE a.id=sales_tasks.account_id AND a.assignee=current_setting('kw.sales_subject', true) AND a.active AND a.approved))));
+REVOKE ALL ON sales_audit FROM PUBLIC,kw_sales_api;
+GRANT INSERT ON sales_audit TO kw_sales_api;
+ALTER TABLE sales_audit ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_scope ON sales_audit;
+CREATE POLICY kw_sales_scope ON sales_audit FOR ALL TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR actor=current_setting('kw.sales_subject', true))) WITH CHECK ((current_setting('kw.sales_owner', true) = '1' OR actor=current_setting('kw.sales_subject', true)));
+REVOKE ALL ON sales_correction_reviews FROM PUBLIC,kw_sales_api;
+GRANT SELECT,INSERT ON sales_correction_reviews TO kw_sales_api;
+ALTER TABLE sales_correction_reviews ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kw_sales_scope ON sales_correction_reviews;
+CREATE POLICY kw_sales_scope ON sales_correction_reviews FOR ALL TO kw_sales_api USING (current_setting('kw.sales_owner', true) = '1') WITH CHECK (current_setting('kw.sales_owner', true) = '1');
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_api') THEN GRANT SELECT(subject,active) ON sales_members TO kw_api; END IF; END $$;
+DROP POLICY IF EXISTS kw_sales_membership_lookup ON sales_members;
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_api') THEN
+        CREATE POLICY kw_sales_membership_lookup ON sales_members FOR SELECT TO kw_api USING (true);
+        END IF; END $$;

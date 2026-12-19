@@ -73,7 +73,7 @@ def test_generate_leads_browser(browser_server,auth,seeded,prod_store):
     with sync_playwright() as pw:
         opts={'headless':True,'args':['--no-sandbox']}
         if os.environ.get('CHROMIUM_PATH'):opts['executable_path']=os.environ['CHROMIUM_PATH']
-        browser=pw.chromium.launch(**opts);page=browser.new_page();page.goto(browser_server)
+        browser=pw.chromium.launch(**opts);page=browser.new_page();page.goto(browser_server+"/research")
         page.get_by_label('OIDC access token (memory only)').fill(auth['token']('owner'))
         page.get_by_role('button',name='Connect',exact=True).click()
         expect(page.locator('#lead-titles option')).to_have_count(29)

@@ -10,7 +10,7 @@ def provision():
     dsn=os.environ['KW_MIGRATION_DATABASE_URL'].replace('postgresql+psycopg://','postgresql://',1)
     if dsn.startswith('postgres://'):dsn='postgresql://'+dsn.removeprefix('postgres://')
     users=[('kw_api_login','kw_api',os.environ['KW_API_DB_PASSWORD']),('kw_worker_login','kw_worker',os.environ['KW_WORKER_DB_PASSWORD'])]
-    for group in ('kw_contact_reader','kw_contact_worker','kw_contact_reviewer','kw_contact_verifier'):
+    for group in ('kw_contact_reader','kw_contact_worker','kw_contact_reviewer','kw_contact_verifier','kw_sales_api'):
         password=os.environ.get(group.upper()+'_DB_PASSWORD')
         if password:users.append((group+'_login',group,password))
     if any(len(password)<24 for _,_,password in users) or len({p for _,_,p in users})!=len(users):raise ValueError('Distinct strong database credentials required')
