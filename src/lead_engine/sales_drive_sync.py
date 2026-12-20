@@ -118,7 +118,8 @@ def run():
             transfer_sha,a,p,blocked=portable(path)
             result={'state':'dry_run','version':version,'library_sha256':original_sha,'transfer_sha256':transfer_sha,
                     'accounts':len(a),'contact_channels':len(p),'graph_suppressions':len(blocked)}
-            if os.environ.get('KLI_DRIVE_APPLY_ENABLED')!='1':return result
+            verify_only=os.environ.get('KLI_DRIVE_DB_VERIFY_ONLY')=='1'
+            if os.environ.get('KLI_DRIVE_APPLY_ENABLED')!='1' and not verify_only:return result
             if os.environ.get('KW_SALES_IMPORT_APPROVED')!='1':raise ValueError('Import not approved')
             # The owner explicitly confirmed these are the complete authoritative feeds.
             # The portable graph supplies its own suppression rows; apply reads live
@@ -128,8 +129,40 @@ def run():
             from .store import Store
             store=Store(os.environ['KLI_DRIVE_IMPORT_DATABASE_URL'],create_schema=False)
             if store.engine.dialect.name!='postgresql':raise ValueError('Private PostgreSQL required')
+            with stage('restricted_role_check'):
+                from sqlalchemy import text
+                with store.engine.connect() as c:
+                    checks=c.execute(text("""SELECT current_user='kw_sales_import_login',
+                        NOT (SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls FROM pg_roles WHERE rolname=current_user),
+                        NOT has_table_privilege(current_user,'public.sales_members','INSERT'),
+                        NOT has_table_privilege(current_user,'public.suppressions','UPDATE'),
+                        NOT has_column_privilege(current_user,'public.sales_accounts','assignee','UPDATE'),
+                        NOT has_table_privilege(current_user,'public.claims','SELECT'),
+                        has_function_privilege(current_user,'public.kw_sales_import_live_blocks()','EXECUTE')""")).one()
+                    if not all(checks):raise ValueError('Restricted role checks failed')
+            if verify_only:
+                # Run the real import against live permissions and constraints, but roll
+                # back every write. No copied production data or synthetic contacts.
+                engine=store.engine
+                class RollbackEngine:
+                    @contextmanager
+                    def begin(self):
+                        with engine.connect() as c:
+                            tx=c.begin()
+                            try:
+                                c.exec_driver_sql("SET LOCAL lock_timeout='5s'")
+                                c.exec_driver_sql("SET LOCAL statement_timeout='30s'")
+                                yield c
+                            finally:tx.rollback()
+                store.engine=RollbackEngine()
+                try:
+                    with stage('rollback_import_verification'):
+                        outcome=apply(store,version,original_sha,a,p,blocked,reconcile_live=True)
+                finally:store.engine=engine
+                return {**result, 'state':'postgres_rollback_verified','verified_counts':outcome}
             # Bind the original graph digest to the import receipt; transfer digest is independently validated above.
-            outcome=apply(store,version,original_sha,a,p,blocked,reconcile_live=True)
+            with stage('database_import'):
+                outcome=apply(store,version,original_sha,a,p,blocked,reconcile_live=True)
             from sqlalchemy import select
             from .sales_store import imports
             with store.engine.connect() as c:
