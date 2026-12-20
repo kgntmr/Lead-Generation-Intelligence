@@ -52,6 +52,15 @@ def auth_statements():
     yield f'CREATE POLICY kw_auth_update ON {t} FOR UPDATE TO kw_sales_api USING ({OWNER} OR {subject}) WITH CHECK ({OWNER} OR {subject})'
 
 
+def graph_statements():
+    t='sales_graph_connections'
+    yield f'REVOKE ALL ON {t} FROM PUBLIC,kw_sales_api'
+    yield f'GRANT SELECT,INSERT ON {t} TO kw_sales_api'
+    yield f'ALTER TABLE {t} ENABLE ROW LEVEL SECURITY'
+    yield f'DROP POLICY IF EXISTS kw_graph_owner ON {t}'
+    yield f'CREATE POLICY kw_graph_owner ON {t} FOR ALL TO kw_sales_api USING ({OWNER}) WITH CHECK ({OWNER})'
+
+
 def sql_statements():
     yield """DO $$ BEGIN
       IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_sales_api') THEN
@@ -93,6 +102,8 @@ def sql_statements():
 
     yield from activity_statements()
     yield from auth_statements()
+    # Fresh bootstrap may provision after migrations; earlier revisions do not yet have this table.
+    yield "DO $$ BEGIN IF to_regclass('public.sales_graph_connections') IS NOT NULL THEN " + "; ".join(graph_statements()) + "; END IF; END $$"
 
 def apply(c):
     for sql in sql_statements():

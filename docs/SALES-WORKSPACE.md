@@ -139,3 +139,59 @@ Migration `0017_sales_employee_auth` adds the isolated credential table to the
 existing projection and updates scope checks. No real employee is provisioned
 by deployment. Email delivery and self-service password recovery are deliberately
 not enabled; owners issue new links and share them through a trusted channel.
+
+## Owner knowledge graph (0018)
+
+The **Knowledge graph** navigation entry is available only in the authenticated
+owner workspace. All graph endpoints additionally reuse the server's `admin`
+dependency, existing CSRF handling, no-store responses, dedicated sales runtime
+role and transaction-local owner flag. The deployment has one private sales
+projection database for its workspace, not a shared multi-tenant graph: do not
+reuse this implementation for independently hosted tenants in one schema
+without a tenant key and corresponding RLS policies.
+
+Data sources: current active, non-suppressed accounts and named contact channels
+with valid role evidence, current team membership, account assignments, and
+recorded contact activity that names that exact contact. A person is keyed by
+`person_id`, not the contact channel. A `contacted_by` edge counts recorded
+contact attempts/events, not a proven personal relationship or buying intent.
+The graph does not read contact values, employee credentials, raw research
+claims or activity notes. Role evidence includes the source host/check date;
+open the account for the original attributed record. The full Library graph,
+predicted contact channels, historical or suppressed contacts, and Library-only
+person links are **not** silently imported. Companies are optional context.
+
+POST `/v1/sales/graph/search`, `/query`, `/connection`, `/history` avoid names
+and context in request URLs. Full market view pages 40 seed people, with up to
+150 nodes and 300 links including context, or focus a one/two-hop neighborhood.
+Truncation is indicated explicitly. Search returns at most 20 identities.
+Graph layout is a bounded deterministic SVG force relaxation, no new package,
+remote script, telemetry, browser storage or production data in static files.
+Keyboard controls and the alternate list allow inspection without pointer use.
+
+Migration `0018_sales_graph` adds append-only `sales_graph_connections` with
+owner-only RLS, version checks, source/target/type, strength, provenance and
+revision time. Undirected relationships canonicalize endpoints; directional
+ones keep source → target. Add/edit strength and business evidence or retire a
+link; type/endpoints are immutable identities (create a new link for different
+endpoints/type). Archived revisions remain in the database; restoration of a
+retired link is possible using its version via the API, not yet exposed in the
+UI. Links with unavailable or suppressed endpoints are not returned, including
+history. Manual evidence does not establish outreach permission. Do not enter
+personal or restricted-purpose contact details in notes.
+
+Release: deploy the additive migration using the authorized bootstrap principal
+and then roll the matching API/runtime revision in coordination; previous
+startup checks expect 0017 and may reject a restart on 0018. Confirm all
+production services requiring `deployment.check_runtime` are on the matching
+revision; the Drive importer has no need for the new table and receives no
+new grants. Verify existing sales approvals/assignments/imports unchanged,
+owner graph authorization and representative refusal, `kw_api` graph-table
+access denied, owner-only append-only PostgreSQL policy, and Chromium tests.
+No production deployment is implied by a PR. Roll back app/migration together
+using a verified backup and an explicit recovery plan (do not drop live history).
+
+Verification: `pytest tests/test_sales_graph.py tests/test_sales_workspace.py
+ tests/test_sales_employee_auth.py tests/test_migrations.py` (browser and real
+PostgreSQL jobs require their respective runtime), `node --check` on graph and
+sales assets. Use synthetic fixtures only. No live graph data in GitHub tests.

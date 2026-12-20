@@ -144,6 +144,8 @@ def attach(app,store,user,*,sales_only=False,employee_accounts=False):
         if not owner(u):raise HTTPException(403,'Owner access required')
         return u
     activity_feed.attach(app,store,access,admin,log)
+    from . import sales_graph
+    sales_graph.attach(app,store,admin,log)
     @app.get('/v1/sales/overview')
     def overview(u=Depends(access)):
         with s.transaction(store,u) as c:

@@ -113,6 +113,23 @@ credentials = Table('sales_employee_credentials', m,
     Column('generation', Integer, nullable=False),
     Column('updated_at', String(40), nullable=False))
 AUTH_TABLES = (credentials,)
+# Append-only versioned owner relationships. No contact values or credentials.
+graph_connections = Table('sales_graph_connections', m,
+    Column('id', String(80), primary_key=True),
+    Column('version', Integer, primary_key=True),
+    Column('source', String(240), nullable=False),
+    Column('target', String(240), nullable=False),
+    Column('kind', String(32), nullable=False),
+    Column('strength', Integer, nullable=False),
+    Column('provenance', String(500), nullable=False),
+    Column('active', Boolean, nullable=False),
+    Column('at', String(40), nullable=False),
+    CheckConstraint('strength BETWEEN 1 AND 5', name='ck_sales_graph_strength'),
+    CheckConstraint('source <> target', name='ck_sales_graph_distinct'),
+    CheckConstraint("kind IN ('referred_by','reports_to','collaborates_with','co_engaged','shared_thread')", name='ck_sales_graph_kind'))
+Index('ix_sales_graph_source', graph_connections.c.source)
+Index('ix_sales_graph_target', graph_connections.c.target)
+GRAPH_TABLES = (graph_connections,)
 
 
 def today():
@@ -166,14 +183,14 @@ def check_sales_principal(store, core):
             FROM pg_roles WHERE rolname=current_user""")).scalar_one():
             raise RuntimeError('Unsafe sales runtime role')
         names={r[0] for r in c.execute(text("SELECT relname FROM pg_class JOIN pg_namespace n ON n.oid=relnamespace WHERE n.nspname='public' AND relrowsecurity AND relname LIKE 'sales_%'"))}
-        if names != {t.name for t in TABLES + ACTIVITY_TABLES + AUTH_TABLES}:
+        if names != {t.name for t in TABLES + ACTIVITY_TABLES + AUTH_TABLES + GRAPH_TABLES}:
             raise RuntimeError('Sales row-level security missing')
         if not c.execute(text("""SELECT has_table_privilege(current_user,'public.sales_employee_credentials','SELECT')
             AND has_table_privilege(current_user,'public.sales_employee_credentials','INSERT')
             AND has_table_privilege(current_user,'public.sales_employee_credentials','UPDATE')
             AND NOT has_table_privilege(current_user,'public.sales_employee_credentials','DELETE')""")).scalar_one():
             raise RuntimeError('Unsafe sales credential grant')
-        for table in ACTIVITY_TABLES:
+        for table in ACTIVITY_TABLES + GRAPH_TABLES:
             if not c.execute(text("""SELECT has_table_privilege(current_user,:name,'SELECT')
                 AND has_table_privilege(current_user,:name,'INSERT')
                 AND NOT has_table_privilege(current_user,:name,'UPDATE')

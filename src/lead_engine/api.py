@@ -111,7 +111,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
     async def security_headers(request,call_next):
         path=request.url.path
         public_paths={'/','/health','/ready','/auth/mode','/auth/login','/auth/callback','/auth/komova/login','/auth/session','/auth/logout','/auth/employee/login','/auth/employee/setup',
-                      '/assets/sales.css','/assets/sales.js','/assets/kw-mark.png','/assets/kw-sora.woff2','/assets/kw-fraunces.woff2','/assets/kw-font-OFL.txt'}
+                      '/assets/sales.css','/assets/sales.js','/assets/sales-graph.css','/assets/sales-graph.js','/assets/kw-mark.png','/assets/kw-sora.woff2','/assets/kw-fraunces.woff2','/assets/kw-font-OFL.txt'}
         if sales_only and path not in public_paths and not path.startswith('/v1/sales/'):
             response=JSONResponse({'detail':'Not found'},status_code=404)
         else:response=await call_next(request)
