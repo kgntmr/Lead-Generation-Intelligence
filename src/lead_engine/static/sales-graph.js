@@ -28,7 +28,7 @@ window.OwnerGraph=(()=>{
     const seedKind=select([['person','People'],['company','Companies']],'person');
     const seniority=select([['','Any seniority'],['director','Director'],['owner','Owner'],['founder','Founder'],['chief','Chief executive'],['manager','Manager'],['controller','Controller'],['finance','Finance']],'');
     const channel=select([['any','Any coverage'],['mobile','Published mobile'],['email','Published email'],['office','Direct office'],['hypothesis','Email hypothesis recorded']],'any');
-    const cluster=select([['company','By company'],['industry','By industry']],'company');
+    const cluster=select([['company','By company'],['industry','By industry']],'company');seedKind.setAttribute('aria-label','Explore');seniority.setAttribute('aria-label','Seniority / role');channel.setAttribute('aria-label','Contact evidence');cluster.setAttribute('aria-label','Cluster layout');
     function number(label){const el=dom('input');el.type='number';el.min='0';el.step='1';el.setAttribute('aria-label',label);return el}
     const minStaff=number('Minimum employees'),maxStaff=number('Maximum employees'),minRevenue=number('Minimum revenue EUR');
     controls.append(field('Explore',seedKind),field('Industry',industry),field('Seniority / role',seniority),field('Contact evidence',channel),field('Employees from',minStaff),field('Employees to',maxStaff),field('Revenue from (€)',minRevenue),field('Cluster layout',cluster));
