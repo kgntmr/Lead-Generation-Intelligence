@@ -182,6 +182,7 @@ def full_sample():
         c=sqlite3.connect(':memory:');c.deserialize(old.read('market.sqlite'))
         c.executescript('CREATE TABLE sources(id TEXT PRIMARY KEY); CREATE TABLE snapshots(id TEXT PRIMARY KEY); CREATE TABLE market_profiles(id TEXT PRIMARY KEY); CREATE TABLE market_events(id TEXT PRIMARY KEY);')
         c.execute('UPDATE claims SET predicate=? WHERE id=?',('co_director_with','rel'))
+        c.execute("UPDATE claims SET status='inferred' WHERE id='pred'")
         c.commit();data=c.serialize();c.close()
     with zipfile.ZipFile(out,'w') as z:
         z.writestr('market.sqlite',data);z.writestr('SHA256',sha(data));z.writestr('runs.json','[]')

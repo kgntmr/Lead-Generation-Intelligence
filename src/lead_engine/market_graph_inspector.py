@@ -25,7 +25,7 @@ def hypothesis(row,raw,v):
     p=v.get('reported')
     if not isinstance(p,dict):return {'tier':'Unclassified','address':None,'evidence':source(raw,v)}
     exact=p.get('domain_scope')=='current_exact' and p.get('identity_status')=='current' and p.get('employer_id')==row['object_id'] and p.get('target_id')==row['subject_id']
-    safe=exact and p.get('tier') in ('P0.3B','P0.3C') and p.get('status')=='PREDICTED - NOT VERIFIED' and not BAD.search(str(p.get('caveats',''))+' '+str(v.get('caveat',''))) and raw.get('status') in ACTIVE
+    safe=exact and p.get('tier') in ('P0.3B','P0.3C') and p.get('status')=='PREDICTED - NOT VERIFIED' and not BAD.search(str(p.get('caveats',''))+' '+str(v.get('caveat',''))) and raw.get('status') in (ACTIVE|{'inferred'})
     return {'address':channel_value('email',p.get('address')) if safe else None,
             'tier':text(p.get('tier'),32),'pattern':text(p.get('pattern'),120),'rank':p.get('rank') if type(p.get('rank')) is int else None,
             'scope':text(p.get('domain_scope'),80),'identity':text(p.get('identity_status'),80),'mx':text(p.get('mx_result'),80),
@@ -33,7 +33,7 @@ def hypothesis(row,raw,v):
 
 def visible_claims(version,ident):
     return select(r.claims).where(r.claims.c.version==version,r.claims.c.subject_id==ident,
-        r.claims.c.status.in_(ACTIVE),
+        or_(r.claims.c.status.in_(ACTIVE),and_(r.claims.c.predicate=='predicted_work_email',r.claims.c.basis=='predicted',r.claims.c.status=='inferred')),
         or_(r.claims.c.object_id.is_(None),~r.claims.c.object_id.in_(select(s.blocks.c.id))),
         ~r.claims.c.subject_id.in_(select(s.blocks.c.id)))
 

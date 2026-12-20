@@ -95,7 +95,7 @@ window.OwnerGraph=(()=>{
         box.append(dom('h3','Professional roles'));for(const x of r.roles)row(box,x.title+(x.company?' · '+x.company:''),x.evidence);
         for(const x of r.profiles){let a=link(x.url,'Published LinkedIn profile');if(a){box.append(a);evidence(box,x.evidence)}}
       }else if(n.kind==='company'){const c=r.classification;box.append(dom('h3','Company intelligence'));
-        for(const [label,value] of [['Industries',c.industries?.join(', ')],['Subindustry',c.subindustry],['Employees',c.employees?.[0]!=null?c.employees.join('–'):'Unknown'],['Revenue (€)',c.revenue_eur?.[0]!=null?c.revenue_eur.map(x=>Number(x).toLocaleString('en-IE')).join('–'):'Unknown'],['Checked',c.checked]])if(value)box.append(dom('p',label+': '+value));
+        for(const [label,value] of [['Industries',c.industries?.join(', ')],['Subindustry',c.subindustry],['Employees',c.employees?.[0]!=null?c.employees[1]==null?c.employees[0]+'+ (upper bound unknown)':c.employees.join('–'):'Unknown'],['Revenue (€)',c.revenue_eur?.[0]!=null?c.revenue_eur[1]==null?Number(c.revenue_eur[0]).toLocaleString('en-IE')+'+ (upper bound unknown)':c.revenue_eur.map(x=>Number(x).toLocaleString('en-IE')).join('–'):'Unknown'],['Checked',c.checked]])if(value)box.append(dom('p',label+': '+value));
         box.append(dom('h3','Company context / front desk'));for(const x of r.company_context)row(box,x.kind.replaceAll('_',' ')+' · '+x.value,x.evidence);
         box.append(dom('h3','Technology and ERP evidence'));for(const x of r.technology)row(box,[x.product,x.category,x.state,x.scope,x.summary].filter(Boolean).join(' · '),x.evidence);
       }

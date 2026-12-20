@@ -148,7 +148,7 @@ def graph(c,u,body):
         seed=seed.where(n.c.subtitle.ilike('%'+q+'%',escape='\\'))
     if body.channel!='any':
         if body.channel=='hypothesis':
-            q=select(research.claims.c.subject_id).where(research.claims.c.version==current_version(),research.claims.c.predicate=='predicted_work_email',research.claims.c.basis=='predicted',research.claims.c.status.in_(('pending','observed','accepted')),research.claims.c.object_id.not_in(select(s.blocks.c.id)))
+            q=select(research.claims.c.subject_id).where(research.claims.c.version==current_version(),research.claims.c.predicate=='predicted_work_email',research.claims.c.basis=='predicted',research.claims.c.status.in_(('pending','observed','accepted','inferred')),research.claims.c.object_id.not_in(select(s.blocks.c.id)))
             seed=seed.where(n.c.id.in_(q))
         else:
             seed=seed.where(n.c.id.in_(select(p.c.person_id).where(p.c.channel==body.channel)))

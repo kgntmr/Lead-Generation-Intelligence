@@ -108,6 +108,8 @@ def test_full_research_graph_owner_scope(app,auth,prod_store):
     assert [n['id'] for n in filtered['nodes']]==[RA]
     assert client.post('/v1/sales/graph/query',headers=h,json={'industry':'Not present'}).json()['nodes']==[]
     assert client.post('/v1/sales/graph/query',headers=h,json={'min_employees':20,'seed_kind':'company'}).json()['nodes']==[]
+    hypothesis=client.post('/v1/sales/graph/query',headers=h,json={'channel':'hypothesis','types':[]}).json()
+    assert [n['id'] for n in hypothesis['nodes']]==[RP]
     detail=client.post('/v1/sales/graph/detail',headers=h,json={'id':RP})
     assert detail.status_code==200,detail.text
     assert detail.json()['hypotheses'][0]['address'] is None
@@ -145,6 +147,7 @@ def test_owner_graph_intelligence_browser(browser_server,auth,prod_store):
         page.locator('[data-node="'+RA+'"]').press('Enter')
         expect(page.locator('.kg-inspector')).to_contain_text('Company intelligence')
         page.get_by_role('button',name='Reset filters').click()
+        expect(page.locator('.kg-cluster-label')).to_have_count(0)
         page.locator('[data-node="'+RP+'"]').press('Enter')
         expect(page.locator('.kg-inspector')).to_contain_text('Email hypotheses')
         expect(page.locator('.kg-inspector')).not_to_contain_text('guessed@example.org')

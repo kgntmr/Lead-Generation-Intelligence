@@ -52,7 +52,7 @@ def parse(name,archive):
             val=json.loads(data)
             if isinstance(val,dict):segments[company]=val
         def bounds(val,maximum):
-            if isinstance(val,list) and len(val)==2 and all(type(x) is int and 0<=x<=maximum for x in val) and val[0]<=val[1]:return val
+            if isinstance(val,list) and len(val)==2 and type(val[0]) is int and 0<=val[0]<=maximum and (val[1] is None or (type(val[1]) is int and val[0]<=val[1]<=maximum)):return val
             return [None,None]
         for n in nodes:
             seg=segments.get(n['id'],{}) if n['kind']=='research_company' else {}
