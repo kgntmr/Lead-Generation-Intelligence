@@ -1,0 +1,146 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $false)]
+    [string]$Email = "kagan.timur.ds@gmail.com",
+
+    [string]$ContainerName = "kli-reacher",
+    [string]$Image = "reacherhq/backend:latest",
+    [string]$BindAddress = "127.0.0.1",
+    [int]$Port = 8080,
+    [int]$SmtpPort = 25,
+    [string]$GmailVerifMethod = "Smtp",
+    [string]$RustLog = "info", # Use "debug" for verbose Reacher startup logs
+    [switch]$Pull,
+    [switch]$Recreate,
+    [switch]$SkipPort25Check,
+    [switch]$Clean
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+function Write-Step([string]$Message) {
+    Write-Host "`n==> $Message" -ForegroundColor Cyan
+}
+
+function Wait-DockerEngine([int]$TimeoutSec = 90) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        & docker info *> $null
+        if ($LASTEXITCODE -eq 0) {
+            return
+        }
+        Start-Sleep -Seconds 2
+    }
+    throw "Docker engine did not become ready within ${TimeoutSec}s."
+}
+
+function Wait-ReacherReady([string]$Container, [string]$BaseUrl, [int]$TimeoutSec = 45) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $running = & docker inspect -f "{{.State.Running}}" $Container 2>$null
+        if ($LASTEXITCODE -ne 0 -or $running.Trim() -ne "true") {
+            throw "Container '$Container' exited unexpectedly. Check 'docker logs $Container'."
+        }
+
+        $logs = & docker logs $Container 2>&1 | Out-String
+        if ($logs -match "listening on http://0\.0\.0\.0:$Port") {
+            return
+        }
+        Start-Sleep -Seconds 2
+    }
+    throw "Reacher did not report listening on port $Port within ${TimeoutSec}s."
+}
+
+if ($Clean) {
+    Write-Step "Cleaning up container '$ContainerName'"
+    $existing = & docker ps -a --filter "name=^/${ContainerName}$" --format "{{.Names}}"
+    if ($existing) {
+        & docker rm -f $ContainerName | Out-Null
+        Write-Host "Removed $ContainerName." -ForegroundColor Green
+    } else {
+        Write-Host "Container '$ContainerName' does not exist." -ForegroundColor Yellow
+    }
+    exit 0
+}
+
+Write-Step "Checking Docker Desktop daemon"
+& docker info *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Starting Docker Desktop..." -ForegroundColor Yellow
+    & docker desktop start | Out-Null
+    Wait-DockerEngine
+}
+& docker version --format "Client {{.Client.Version}} | Server {{.Server.Version}}"
+
+if ($Pull) {
+    Write-Step "Pulling $Image"
+    & docker pull $Image
+    if ($LASTEXITCODE -ne 0) { throw "docker pull failed for $Image." }
+}
+
+Write-Step "Ensuring container '$ContainerName' is running"
+$exists = (& docker ps -a --filter "name=^/${ContainerName}$" --format "{{.Names}}").Trim()
+if ($exists -and $Recreate) {
+    & docker rm -f $ContainerName | Out-Null
+    $exists = $null
+}
+
+if (-not $exists) {
+    $containerId = & docker run -d `
+        --name $ContainerName `
+        --restart unless-stopped `
+        -p "${BindAddress}:${Port}:8080" `
+        -e "RUST_LOG=$RustLog" `
+        $Image
+    if ($LASTEXITCODE -ne 0) { throw "docker run failed." }
+    Write-Host "Started $ContainerName ($($containerId.Trim().Substring(0, 12)))."
+} else {
+    $state = (& docker inspect -f "{{.State.Status}}" $ContainerName).Trim()
+    if ($state -ne "running") {
+        & docker start $ContainerName | Out-Null
+    }
+    Write-Host "Reusing $ContainerName (state: $state)."
+}
+
+$baseUrl = "http://${BindAddress}:${Port}"
+Wait-ReacherReady -Container $ContainerName -BaseUrl $baseUrl
+
+if (-not $SkipPort25Check) {
+    Write-Step "Checking outbound TCP port $SmtpPort to Gmail MX"
+    $net = Test-NetConnection -ComputerName "gmail-smtp-in.l.google.com" -Port $SmtpPort -WarningAction SilentlyContinue
+    if (-not $net.TcpTestSucceeded) {
+        throw "Outbound port $SmtpPort to gmail-smtp-in.l.google.com failed. SMTP verification may fail on this network."
+    }
+    Write-Host "TCP $SmtpPort reachable from $($net.SourceAddress)." -ForegroundColor Green
+}
+
+Write-Step "Running E2E verification for $Email"
+$payload = @{
+    to_email           = $Email
+    smtp_port          = $SmtpPort
+    gmail_verif_method = $GmailVerifMethod
+} | ConvertTo-Json
+
+$result = Invoke-RestMethod `
+    -Uri "$baseUrl/v0/check_email" `
+    -Method POST `
+    -ContentType "application/json" `
+    -Body $payload `
+    -TimeoutSec 120
+
+$result | ConvertTo-Json -Depth 10
+
+Write-Step "E2E Assertions"
+$syntaxOk = [bool]$result.syntax.is_valid_syntax
+$mxOk     = [bool]$result.mx.accepts_mail
+$reach    = [string]$result.is_reachable
+
+Write-Host ("Syntax valid : {0}" -f $syntaxOk)
+Write-Host ("MX accepts   : {0}" -f $mxOk)
+Write-Host ("Reachable    : {0}" -f $reach)
+
+if (-not $syntaxOk -or -not $mxOk) {
+    throw "Verification failed basic syntax/MX checks for $Email."
+}
