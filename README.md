@@ -375,4 +375,16 @@ kw-contact-recovery INPUTS PAGES DISCOVERY MX OUT_V2 --revision SHA --identity-v
 kw-extraction-diagnostics INPUTS DISCOVERY OUT_DIAG --revision SHA --title 'Financial Controller'
 ```
 
+# GEMINI CODE FILE IS FOR EMAIL VERIFICATINO SCRIPT IN DOCKER
+```sh
+# Standard E2E run (reuses existing container if already up)
+.\verify-reacher-e2e.ps1 -Email "kagan.timur.ds@gmail.com"
+
+# Pull latest image, recreate container, and capture debug logs
+.\verify-reacher-e2e.ps1 -Email "kagan.timur.ds@gmail.com" -Pull -Recreate -RustLog debug
+
+# Tear down the local container
+.\verify-reacher-e2e.ps1 -Clean
+```
+
 The diagnostics report counts the original parser's unparsed references, those with a recognised employer prefix, what v2 recovered or lost, and the role phrases still blocking extraction. A local 20-title check of quantized `sentence-transformers/all-MiniLM-L6-v2` (mean pooling and cosine similarity) ranked Assistant Financial Controller (0.808) above Financial Comptroller (0.800) for Financial Controller. KLI keeps explicit title and seniority rules. No embedding model is required.
