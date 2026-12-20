@@ -1,0 +1,148 @@
+import hashlib
+import io
+import json
+import sqlite3
+import zipfile
+from datetime import date,timedelta
+from pathlib import Path
+import pytest
+
+from lead_engine.sales_drive_bundle import compact,validate_bundle,sha
+from lead_engine.sales_drive_sync import latest,download
+from lead_engine.sales_import import portable
+
+A='research_company:'+'1'*32
+P='research_person:'+'2'*32
+Q='research_person:'+'3'*32
+
+def sample():
+    c=sqlite3.connect(':memory:')
+    c.executescript('''PRAGMA application_id=1263290673;
+    CREATE TABLE entities(id TEXT PRIMARY KEY,kind TEXT,label TEXT);
+    CREATE TABLE claims(id TEXT PRIMARY KEY,subject_id TEXT,object_id TEXT,predicate TEXT,value_json TEXT,locator TEXT,status TEXT);
+    CREATE TABLE suppressions(entity_id TEXT PRIMARY KEY);
+    CREATE TABLE market_segments(company TEXT,revision INTEGER,data TEXT);''')
+    c.executemany('INSERT INTO entities VALUES(?,?,?)',[(A,'research_company','Synthetic Ltd'),(P,'research_person','Synthetic Person'),(Q,'research_person','Other Synthetic')])
+    c.execute('INSERT INTO suppressions VALUES(?)',(Q,))
+    c.execute('INSERT INTO market_segments VALUES(?,?,?)',(A,1,json.dumps({'industries':['Manufacturing'],'private_note':'OMIT THIS'})))
+    def claim(i,sub,pred,val,basis='observed',obj=A):
+        payload={'reported':val,'checked':date.today().isoformat(),'as_of':'Synthetic','basis':basis,'review_due':(date.today()+timedelta(days=20)).isoformat()}
+        c.execute('INSERT INTO claims VALUES(?,?,?,?,?,?,?)',(i,sub,obj,pred,json.dumps(payload),'https://example.org/team','pending'))
+    claim('r',P,'candidate_role','Finance Director');claim('r2',Q,'candidate_role','CEO')
+    claim('good',P,'reported_work_email','synthetic@example.org')
+    claim('pred',P,'predicted_work_email','guessed@example.org','predicted')
+    claim('old',P,'reported_work_email','old@example.org','historical')
+    claim('blocked',Q,'reported_work_email','blocked@example.org')
+    claim('rel',P,'professional_relationship','OMIT THIS',obj=Q)
+    claim('generic',A,'general_inbox','info@example.org',obj=None)
+    data=c.serialize();c.close()
+    out=io.BytesIO()
+    with zipfile.ZipFile(out,'w') as z:
+        z.writestr('market.sqlite',data);z.writestr('SHA256',sha(data));z.writestr('runs.json','PRIVATE JOURNAL')
+    return out.getvalue()
+
+def test_projection_equivalence_and_minimisation(tmp_path):
+    source=sample();name,bundle=compact(source,34)
+    assert compact(source,34)==(name,bundle)
+    assert validate_bundle(name,bundle)==(34,sha(source))
+    p=tmp_path/'original.zip';p.write_bytes(source)
+    q=tmp_path/name;q.write_bytes(bundle)
+    assert portable(p)[1:]==portable(q)[1:]
+    with zipfile.ZipFile(q) as z:
+        c=sqlite3.connect(':memory:');c.deserialize(z.read('market.sqlite'))
+        assert {x[0] for x in c.execute('SELECT id FROM claims')}=={'r','r2','good','blocked','generic'}
+        assert 'private_note' not in c.execute('SELECT data FROM market_segments').fetchone()[0]
+        assert 'PRIVATE JOURNAL' not in z.read('runs.json').decode()
+        c.close()
+
+def test_tamper_and_version():
+    name,bundle=compact(sample(),34)
+    with pytest.raises(ValueError):validate_bundle(name,bundle+b'x')
+    with pytest.raises(ValueError):validate_bundle(name.replace('v34-','v35-'),bundle)
+    with pytest.raises(ValueError):compact(sample(),True)
+
+def test_latest_conflict_and_replay():
+    name,bundle=compact(sample(),34)
+    row={'name':name,'id':'id-a','sha256Checksum':sha(bundle),'size':str(len(bundle))}
+    assert latest([{'name':'probe'},row,{**row,'id':'id-b'}])==row
+    with pytest.raises(ValueError):latest([row,{**row,'id':'id-b','sha256Checksum':'bad'}])
+    conflict=name.replace(sha(bundle),'a'*64)
+    with pytest.raises(ValueError):latest([row,{**row,'name':conflict,'id':'id-b'}])
+    assert latest([{'name':'probe'}]) is None
+
+def test_bounded_download():
+    import httpx
+    data=b'probe'
+    row={'id':'synthetic-file-id','size':str(len(data)),'sha256Checksum':sha(data)}
+    with httpx.Client(transport=httpx.MockTransport(lambda req:httpx.Response(200,content=data))) as client:
+        assert download(client,row,{},5)==data
+        with pytest.raises(ValueError):download(client,row,{},4)
+        with pytest.raises(ValueError):download(client,{**row,'sha256Checksum':'bad'},{},5)
+
+@pytest.mark.postgres
+def test_restricted_import_role_and_live_suppression(monkeypatch,tmp_path):
+    import os
+    from urllib.parse import urlsplit,urlunsplit
+    from sqlalchemy import text
+    from alembic import command
+    from alembic.config import Config
+    from lead_engine.store import Store
+    from lead_engine.sales_import import apply
+    url=os.environ.get('KW_TEST_POSTGRES_URL')
+    if not url:
+        if os.environ.get('KW_REQUIRE_POSTGRES')=='1':pytest.fail('PostgreSQL required')
+        pytest.skip('PostgreSQL unavailable')
+    monkeypatch.setenv('KW_DATABASE_URL',url)
+    command.upgrade(Config('alembic.ini'),'head')
+    admin=Store(url,create_schema=False)
+    password='synthetic-import-test-password-not-for-production'
+    monkeypatch.setenv('KW_MIGRATION_DATABASE_URL',url)
+    monkeypatch.setenv('KLI_DRIVE_IMPORT_DB_PASSWORD',password)
+    from lead_engine.sales_drive_provision import provision
+    provision()
+    parts=urlsplit(url)
+    host=parts.netloc.rsplit('@',1)[-1]
+    role_url=urlunsplit((parts.scheme,'kw_sales_import_login:'+password+'@'+host,parts.path,parts.query,parts.fragment))
+    worker=Store(role_url,create_schema=False)
+    try:
+        # A known live graph-ID suppression is reconciled in the same transaction.
+        with admin.engine.begin() as c:
+            c.execute(text("INSERT INTO entities(id,kind,label,name_key) VALUES (:id,'research_person','Synthetic','synthetic') ON CONFLICT DO NOTHING"),{'id':P})
+            c.execute(text("INSERT INTO suppressions(entity_id,reason,at) VALUES (:id,'synthetic test','2026-01-01') ON CONFLICT DO NOTHING"),{'id':P})
+        p=tmp_path/'source.zip';p.write_bytes(sample())
+        digest,a,contacts,blocked=portable(p)
+        with admin.engine.connect() as c:
+            version=c.execute(text('SELECT coalesce(max(version),0)+1 FROM sales_imports')).scalar_one()
+        assert apply(worker,version,digest,a,contacts,blocked,reconcile_live=True)['contact_channels']==0
+        with worker.engine.connect() as c:
+            assert c.execute(text('SELECT 1 FROM sales_blocks WHERE id=:id'),{'id':P}).scalar_one()==1
+            assert not c.execute(text("SELECT has_table_privilege(current_user,'public.sales_members','INSERT')")).scalar_one()
+            assert not c.execute(text("SELECT has_table_privilege(current_user,'public.suppressions','UPDATE')")).scalar_one()
+            assert not c.execute(text("SELECT has_column_privilege(current_user,'public.sales_accounts','assignee','UPDATE')")).scalar_one()
+        assert apply(worker,version,digest,a,contacts,blocked,reconcile_live=True)['state']=='already_imported'
+    finally:
+        worker.engine.dispose()
+        # This test runs only on the dedicated integration database.
+        with admin.engine.begin() as c:
+            c.execute(text("DELETE FROM suppressions WHERE entity_id=:id"),{'id':P})
+            c.execute(text("DELETE FROM sales_blocks WHERE id IN (:p,:q)"),{'p':P,'q':Q})
+            c.execute(text("DELETE FROM sales_contacts WHERE account_id=:a"),{'a':A})
+            c.execute(text("DELETE FROM sales_accounts WHERE id=:a"),{'a':A})
+            c.execute(text("DELETE FROM sales_imports WHERE digest=:d"),{'d':sha(sample())})
+            c.execute(text('DROP FUNCTION public.kw_sales_import_live_blocks()'))
+            for table in ('sales_imports','sales_accounts','sales_contacts','sales_blocks'):
+                c.execute(text(f'DROP POLICY kw_import_scope ON public.{table}'))
+            c.execute(text('DROP OWNED BY kw_sales_import_login,kw_sales_import'))
+            c.execute(text('DROP ROLE kw_sales_import_login,kw_sales_import'))
+        admin.engine.dispose()
+
+def test_existing_apply_and_update_unchanged(tmp_path):
+    from lead_engine.store import Store
+    from lead_engine.sales_import import apply
+    p=tmp_path/'source.zip';p.write_bytes(sample())
+    digest,a,c,b=portable(p)
+    store=Store('sqlite:///:memory:')
+    assert apply(store,1,digest,a,c,b)['contact_channels']==1
+    assert apply(store,1,digest,a,c,b)['state']=='already_imported'
+    assert apply(store,2,'a'*64,a,c,b)['contact_channels']==1
+    with pytest.raises(ValueError):apply(store,3,'b'*64,a,c,b,reconcile_live=True)
