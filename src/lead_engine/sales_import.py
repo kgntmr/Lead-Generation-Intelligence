@@ -160,16 +160,28 @@ def suppression_manifest(path):
         and all(isinstance(x,str) and ID.fullmatch(x) for x in manifest['graph_ids']),'Complete current suppression reconciliation required')
     return set(manifest['graph_ids'])
 
-def apply(store,version,fingerprint,account_rows,contact_rows,suppressed):
+def apply(store,version,fingerprint,account_rows,contact_rows,suppressed,*,reconcile_live=False,graph_snapshot=None):
     require(type(version) is int and version>=0,'Invalid Library version')
     with store.engine.begin() as c:
         if c.dialect.name=='postgresql':c.execute(text('SELECT pg_advisory_xact_lock(726104025)'))
         else:c.exec_driver_sql('BEGIN IMMEDIATE')
+        if reconcile_live:
+            require(c.dialect.name=='postgresql','Live suppression reconciliation requires PostgreSQL')
+            # The narrowly granted function locks both authoritative live
+            # suppression tables for this transaction and returns IDs only.
+            live=set(c.execute(text('SELECT public.kw_sales_import_live_blocks()')).scalars())
+            require(all(isinstance(x,str) and ID.fullmatch(x) for x in live),
+                    'Unmapped live suppression identity; operator review required')
+            suppressed=set(suppressed)|live
         last=c.execute(select(imports).order_by(imports.c.version.desc()).limit(1)).mappings().first()
         if last and last['version']==version and last['digest']==fingerprint:
             # Suppressions are monotonic even for an identical input digest.
             for ident in suppressed:store.put(c,blocks,{'id':ident,'kind':'graph_suppression','at':now()})
             c.execute(update(imports).where(imports.c.version==version).values(reconciled_at=now()))
+            if graph_snapshot is not None:
+                from .market_research_import import write
+                graph_state=write(c,graph_snapshot,version,fingerprint)
+                return {'state':'already_imported','graph_state':graph_state}
             return {'state':'already_imported'}
         require(not last or version>last['version'],'Stale or conflicting snapshot version')
         require(not c.execute(select(imports.c.version).where(imports.c.digest==fingerprint)).first(),'Repeated archive under different version')
@@ -188,7 +200,7 @@ def apply(store,version,fingerprint,account_rows,contact_rows,suppressed):
             old=old_accounts.get(ident)
             if old:
                 changed=old['fingerprint']!=row['fingerprint'] or not old['active']
-                c.execute(update(accounts).where(accounts.c.id==ident).values(**row,source_version=version,active=True,
+                c.execute(update(accounts).where(accounts.c.id==ident).values(**{k:v for k,v in row.items() if k!='id'},source_version=version,active=True,
                     approved=old['approved'] and not changed,version=old['version']+int(changed),updated_at=now() if changed else old['updated_at']))
             else:c.execute(accounts.insert().values(**row,source_version=version,active=True,approved=False,priority=2,stage='new',version=1,updated_at=now()))
         for ident,old in old_contacts.items():
@@ -197,9 +209,13 @@ def apply(store,version,fingerprint,account_rows,contact_rows,suppressed):
         for ident,row in contact_rows.items():
             old=old_contacts.get(ident)
             if old:
-                c.execute(update(contacts).where(contacts.c.id==ident).values(**row,source_version=version,active=True,
+                c.execute(update(contacts).where(contacts.c.id==ident).values(**{k:v for k,v in row.items() if k!='id'},source_version=version,active=True,
                     approved=old['approved'] and old['active'] and old['fingerprint']==row['fingerprint']))
             else:c.execute(contacts.insert().values(**row,source_version=version,active=True,approved=False))
+        if graph_snapshot is not None:
+            from .market_research_import import write
+            graph_state=write(c,graph_snapshot,version,fingerprint)
+            return {'state':'imported',**counts,'graph_state':graph_state}
         return {'state':'imported',**counts}
 
 def main(argv=None):

@@ -372,3 +372,35 @@ DROP POLICY IF EXISTS kw_auth_update ON sales_employee_credentials;
 CREATE POLICY kw_auth_read ON sales_employee_credentials FOR SELECT TO kw_sales_api USING ((current_setting('kw.sales_owner', true) = '1' OR subject=current_setting('kw.sales_auth_subject',true) OR email=nullif(current_setting('kw.sales_auth_email',true),'') OR invite_digest=nullif(current_setting('kw.sales_auth_invite',true),'')));
 CREATE POLICY kw_auth_insert ON sales_employee_credentials FOR INSERT TO kw_sales_api WITH CHECK (current_setting('kw.sales_owner', true) = '1');
 CREATE POLICY kw_auth_update ON sales_employee_credentials FOR UPDATE TO kw_sales_api USING (current_setting('kw.sales_owner', true) = '1' OR subject=current_setting('kw.sales_auth_subject',true)) WITH CHECK (current_setting('kw.sales_owner', true) = '1' OR subject=current_setting('kw.sales_auth_subject',true));
+
+-- Owner graph: append-only revisions, no grants to employee/core/import roles.
+DO $$ BEGIN IF to_regclass('public.sales_graph_connections') IS NOT NULL THEN
+    REVOKE ALL ON public.sales_graph_connections FROM PUBLIC,kw_sales_api;
+    GRANT SELECT,INSERT ON public.sales_graph_connections TO kw_sales_api;
+    ALTER TABLE public.sales_graph_connections ENABLE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS kw_graph_owner ON public.sales_graph_connections;
+    CREATE POLICY kw_graph_owner ON public.sales_graph_connections FOR ALL TO kw_sales_api USING (current_setting('kw.sales_owner',true)='1') WITH CHECK (current_setting('kw.sales_owner',true)='1');
+END IF; END $$;
+
+-- Private graph: owner reads only, immutable binary archive not exposed.
+DO $$ BEGIN
+    IF to_regclass('public.market_research_versions') IS NOT NULL THEN
+        REVOKE ALL ON public.market_research_versions FROM PUBLIC,kw_sales_api;
+        GRANT SELECT ON public.market_research_versions TO kw_sales_api;
+        ALTER TABLE public.market_research_versions ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS kw_market_owner ON public.market_research_versions;
+        CREATE POLICY kw_market_owner ON public.market_research_versions FOR SELECT TO kw_sales_api USING (current_setting('kw.sales_owner',true)='1');
+        REVOKE ALL ON public.market_research_nodes FROM PUBLIC,kw_sales_api;
+        GRANT SELECT ON public.market_research_nodes TO kw_sales_api;
+        ALTER TABLE public.market_research_nodes ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS kw_market_owner ON public.market_research_nodes;
+        CREATE POLICY kw_market_owner ON public.market_research_nodes FOR SELECT TO kw_sales_api USING (current_setting('kw.sales_owner',true)='1');
+        REVOKE ALL ON public.market_research_claims FROM PUBLIC,kw_sales_api;
+        GRANT SELECT ON public.market_research_claims TO kw_sales_api;
+        ALTER TABLE public.market_research_claims ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS kw_market_owner ON public.market_research_claims;
+        CREATE POLICY kw_market_owner ON public.market_research_claims FOR SELECT TO kw_sales_api USING (current_setting('kw.sales_owner',true)='1');
+        REVOKE ALL ON public.market_research_archives FROM PUBLIC,kw_sales_api;
+        ALTER TABLE public.market_research_archives ENABLE ROW LEVEL SECURITY;
+    END IF;
+END $$;

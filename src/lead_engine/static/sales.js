@@ -18,7 +18,7 @@ const activityLabels={call:'Phone call',email:'Email',meeting:'Meeting',other:'O
 const reportLabel=v=>activityLabels[v]||label(v);
 const validNote=v=>{let t=v.trim();return t.length>=3&&/[\p{L}\p{N}]/u.test(t)&&!['done','n/a','none','called','sent','test','nil','na'].includes(t.toLowerCase().replace(/[.!]+$/,''))};
 
-const routesOwner=[['overview','Overview','◫'],['market','Market','▤'],['people','Decision-makers','◎'],['review','Review & assign','✓'],['pipeline','Pipeline','▥'],['tasks','Follow-ups','◷'],['activity','Team activity','◷'],['team','Team','◉'],['corrections','Corrections','◇']];
+const routesOwner=[['overview','Overview','◫'],['market','Market','▤'],['people','Decision-makers','◎'],['graph','Knowledge graph','✣'],['review','Review & assign','✓'],['pipeline','Pipeline','▥'],['tasks','Follow-ups','◷'],['activity','Team activity','◷'],['team','Team','◉'],['corrections','Corrections','◇']];
 const routesRep=[['overview','Today','◫'],['market','My accounts','▤'],['tasks','Follow-ups','◷'],['pipeline','My pipeline','▥'],['activity','My activity','◷']];
 let mode='',employeeAccounts=false,loginChoice='owner',setupToken='',token='',csrf='',session=null,epoch=0,pageEpoch=0,detailEpoch=0,route='overview',filter={q:'',stage:'',offset:0},activityFilter={period:'7d',employee:'',method:'',unread:false,offset:0},toastTimer,working=false;
 function status(message,error=false){$('login-status').textContent=message;$('login-status').className='notice'+(error?' error':'')}
@@ -36,7 +36,7 @@ async function request(path,body,raw=false){
 }
 const api=(path,body)=>request('/v1/sales/'+path,body);
 const isOwner=()=>session?.role==='owner';
-function reset(){epoch++;pageEpoch++;token='';csrf='';session=null;$('workspace').hidden=true;$('login').hidden=false;$('screen').replaceChildren();$('detail').replaceChildren();$('detail').hidden=true;$('navigation').replaceChildren();$('identity-detail').textContent='';$('login-password').value='';$('employee-password').value='';$('setup-password').value='';$('setup-confirm').value='';$('access-token').value='';$('toast').hidden=true;if(employeeAccounts&&!setupToken)authenticationChoice(loginChoice==='setup'?'employee':loginChoice);status('Not connected')}
+function reset(){if(window.OwnerGraph)window.OwnerGraph.dispose();epoch++;pageEpoch++;token='';csrf='';session=null;$('workspace').hidden=true;$('login').hidden=false;$('screen').replaceChildren();$('detail').replaceChildren();$('detail').hidden=true;$('navigation').replaceChildren();$('identity-detail').textContent='';$('login-password').value='';$('employee-password').value='';$('setup-password').value='';$('setup-confirm').value='';$('access-token').value='';$('toast').hidden=true;if(employeeAccounts&&!setupToken)authenticationChoice(loginChoice==='setup'?'employee':loginChoice);status('Not connected')}
 async function enter(){
   if(mode!=='legacy_bearer'){const r=await request('/auth/session',undefined,true);csrf=r.csrf}
   session=await api('session');if(session.subject.startsWith('employee:'))loginChoice='employee';$('login').hidden=true;$('workspace').hidden=false;$('identity-role').textContent=session.role==='owner'?'Owner':session.role==='sales_rep'?'Sales representative':'Access not assigned';$('identity-detail').textContent=session.subject.startsWith('employee:')?'Employee account':session.subject.replace(/^komova:/,'');
@@ -92,6 +92,8 @@ function formCard(title,children,buttonText,submit){let f=el('form');let b=el('b
 function issue(){return crypto.randomUUID()}
 function closeDetail(){detailEpoch++;$('detail').hidden=true;$('detail').replaceChildren()}
 async function navigate(next,keep=false){
+  if(window.OwnerGraph)window.OwnerGraph.dispose();
+  if(next==='graph'&&!isOwner())next='overview';
   let current=++pageEpoch;route=next;if(!keep)filter={q:'',stage:'',offset:0};closeDetail();renderNavigation();$('navigation').classList.remove('open');$('mobile-nav').setAttribute('aria-expanded','false');
   $('breadcrumb').textContent=(isOwner()?routesOwner:routesRep).find(x=>x[0]===next)?.[1]||'Workspace';
   $('screen').replaceChildren(el('p','Loading…','muted'));
@@ -113,7 +115,12 @@ async function navigate(next,keep=false){
   }
   if(!session.enabled){$('screen').replaceChildren(head('Sales workspace','Your private sales data has not been enabled.'),empty('Awaiting configuration','An approved sales projection and private graph import must be configured before accounts are available.'));return}
   let nodes=[];
-  if(next==='activity'){
+  if(next==='graph'){
+    if(!isOwner())return;
+    const root=el('section',null,'kg-root');
+    $('screen').replaceChildren(head('Knowledge graph','Explore documented relationships across your market.'),root);
+    window.OwnerGraph.mount(root,{api,openAccount,live:()=>current===pageEpoch&&isOwner(),toast});return;
+  }else if(next==='activity'){
     nodes=await activityView(current);
   }else if(next==='overview'||next==='performance'||next==='pipeline'){
     const data=await api('overview');if(current!==pageEpoch)return;

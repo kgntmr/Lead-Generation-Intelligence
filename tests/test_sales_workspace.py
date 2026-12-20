@@ -265,9 +265,11 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
             c.execute(s.outreach.insert().values(activity_id=ident,method='email'))
             c.execute(s.feedback.insert().values(id='feedback-'+ident,activity_id=ident,author='pg-owner',note='Synthetic feedback',at=now()))
             c.execute(s.reads.insert().values(activity_id=ident,reviewer='pg-owner',at=now()))
+        c.execute(s.graph_connections.insert().values(id='synthetic-graph-pg',version=1,source=P,target=Q,kind='collaborates_with',strength=2,provenance='Synthetic evidence',active=True,at=now()))
     with store.engine.begin() as c:
         c.execute(text('SET LOCAL ROLE kw_sales_api'))
         # No context, no records.
+        assert c.execute(select(s.graph_connections)).all()==[]
         assert c.execute(select(s.accounts)).all()==[]
         assert c.execute(select(s.credentials)).all()==[]
         c.execute(text("SELECT set_config('kw.sales_subject','pg-rep-one',true),set_config('kw.sales_owner','0',true)"))
@@ -277,6 +279,9 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         assert c.execute(select(s.feedback.c.activity_id)).scalars().all()==['pg-event-one']
         assert c.execute(select(s.reads)).all()==[]
         assert c.execute(select(s.credentials)).all()==[]
+        assert c.execute(select(s.graph_connections)).all()==[]
+        with pytest.raises(DBAPIError),c.begin_nested():
+            c.execute(s.graph_connections.insert().values(id='forged-graph',version=1,source=P,target=Q,kind='referred_by',strength=1,provenance='Forged',active=True,at=now()))
         with pytest.raises(DBAPIError),c.begin_nested():
             c.execute(s.feedback.insert().values(id='forged',activity_id='pg-event-one',author='pg-rep-one',note='Forged owner feedback',at=now()))
         with pytest.raises(DBAPIError),c.begin_nested():c.execute(update(s.outreach).values(method='call'))
@@ -290,6 +295,12 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         assert set(c.execute(select(s.outreach.c.activity_id)).scalars())=={'pg-event-one','pg-event-two'}
         assert set(c.execute(select(s.reads.c.activity_id)).scalars())=={'pg-event-one','pg-event-two'}
         assert len(c.execute(select(s.credentials)).all())==2
+        assert c.execute(select(s.graph_connections.c.id)).scalar_one()=='synthetic-graph-pg'
+        from lead_engine.sales_graph import graph,GraphQuery
+        projection=graph(c,{'sub':'pg-owner','roles':['owner']},GraphQuery(focus=P,hops=2))
+        assert {e['kind'] for e in projection['edges']} >= {'works_at','assigned_to','contacted_by','collaborates_with'}
+        with pytest.raises(DBAPIError),c.begin_nested():c.execute(update(s.graph_connections).values(strength=5))
+        with pytest.raises(DBAPIError),c.begin_nested():c.execute(s.graph_connections.delete())
     with store.engine.begin() as c:
         c.execute(text('SET LOCAL ROLE kw_sales_api'))
         c.execute(text("SELECT set_config('kw.sales_owner','0',true),set_config('kw.sales_auth_email','postgres-one@example.org',true)"))
@@ -304,8 +315,28 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         c.execute(text('SET LOCAL ROLE kw_api'))
         assert c.execute(select(s.members.c.active).where(s.members.c.subject=='pg-rep-one')).scalar_one()
         with pytest.raises(DBAPIError),c.begin_nested():c.execute(select(s.contacts))
-        for table_ in s.ACTIVITY_TABLES + s.AUTH_TABLES:
+        from lead_engine import market_research_store as research
+        for table_ in s.ACTIVITY_TABLES + s.AUTH_TABLES + s.GRAPH_TABLES + research.TABLES:
             with pytest.raises(DBAPIError),c.begin_nested():c.execute(select(table_))
+    # A full graph is a different visibility projection, not a second sales dataset.
+    from test_sales_drive_sync import full_sample,P as RP
+    from lead_engine.market_research_import import parse,write,sha
+    data=full_sample();snap=parse('kli-market-v34-'+sha(data)+'.zip',data)
+    with store.engine.begin() as c:write(c,snap,34,sha(data))
+    try:
+        with store.engine.begin() as c:
+            c.execute(text('SET LOCAL ROLE kw_sales_api'))
+            c.execute(text("SELECT set_config('kw.sales_owner','0',true)"))
+            for table_ in research.READ_TABLES:assert c.execute(select(table_)).all()==[]
+            c.execute(text("SELECT set_config('kw.sales_owner','1',true)"))
+            assert len(c.execute(select(research.nodes)).all())==3
+            assert graph(c,{'sub':'pg-owner','roles':['owner']},GraphQuery(focus=RP,hops=1))['research_version']==34
+            with pytest.raises(DBAPIError),c.begin_nested():c.execute(select(research.archives))
+            with pytest.raises(DBAPIError),c.begin_nested():c.execute(update(research.nodes).values(label='Forged'))
+    finally:
+        with store.engine.begin() as c:
+            for t in (research.claims,research.nodes,research.archives,research.versions):
+                c.execute(t.delete().where(t.c.version==34))
     store.engine.dispose()
 
 def test_sales_only_preserves_login_but_blocks_legacy_integration(prod_store,monkeypatch):
