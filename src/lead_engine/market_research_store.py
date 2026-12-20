@@ -3,7 +3,7 @@
 Only the dedicated import role can write; owner API reads current indexed rows.
 Archive bytes (including journal/sources/snapshots) are never exposed by the API.
 """
-from sqlalchemy import Table, Column, String, Text, Integer, LargeBinary, Index, Boolean, ForeignKey
+from sqlalchemy import Table, Column, String, Text, Integer, LargeBinary, Index, Boolean, ForeignKey, BigInteger
 from .store import m
 
 versions=Table('market_research_versions',m,
@@ -14,7 +14,12 @@ archives=Table('market_research_archives',m,
 nodes=Table('market_research_nodes',m,
     Column('id',String(80),primary_key=True),Column('version',Integer,ForeignKey(versions.c.version),nullable=False),
     Column('kind',String(40),nullable=False),Column('label',Text,nullable=False),Column('title',Text,nullable=False),
-    Column('payload_json',Text,nullable=False))
+    Column('payload_json',Text,nullable=False),
+    Column('industry_tags',Text,nullable=False,server_default='|'),
+    Column('industry',String(120),nullable=False,server_default=''),
+    Column('employees_low',Integer),Column('employees_high',Integer),
+    Column('revenue_low',BigInteger),Column('revenue_high',BigInteger),
+    Column('classification_json',Text,nullable=False,server_default='{}'))
 claims=Table('market_research_claims',m,
     Column('id',String(80),primary_key=True),Column('version',Integer,ForeignKey(versions.c.version),nullable=False),
     Column('subject_id',String(80),nullable=False),Column('object_id',String(80)),Column('predicate',String(80),nullable=False),

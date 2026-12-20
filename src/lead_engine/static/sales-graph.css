@@ -4,3 +4,7 @@
 @media(max-width:850px){.kg-body{grid-template-columns:1fr}.kg-inspector{border-left:0;border-top:1px solid var(--kg-border);max-height:390px}.kg-svg{min-height:400px}.kg-map{grid-template-rows:minmax(400px,1fr) auto}.kg-toolbar{align-items:stretch}.kg-legend-note{margin-left:0}}
 
 .kg-dense:not(.kg-zoomed) .kg-node.person:not(.selected):not(.focused):not(:hover):not(:focus-visible) text{opacity:0}.kg-dense .kg-node:hover text,.kg-dense .kg-node:focus-visible text{opacity:1}
+
+.kg-edge.research line{stroke-dasharray:2 4}
+.kg-intelligence{margin-top:.65rem;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:.75rem}.kg-intelligence summary{cursor:pointer;font-weight:600}.kg-intel-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:.65rem;margin:.75rem 0}.kg-intelligence button{margin-right:.5rem}.kg-evidence-row{border-bottom:1px solid var(--kg-border);padding:.4rem 0}.kg-evidence-row p{margin:.25rem 0}.kg-detail a,.kg-inspector a{color:var(--kg-text);text-decoration:underline;font-size:.8rem}.kg-detail details{margin-top:1rem}.kg-detail summary{cursor:pointer}
+.kg-cluster-label{fill:var(--kg-soft);font:600 10px Sora,system-ui,sans-serif;pointer-events:none;paint-order:stroke;stroke:var(--kg-bg);stroke-width:3px}

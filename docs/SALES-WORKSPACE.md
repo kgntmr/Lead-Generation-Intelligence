@@ -197,3 +197,23 @@ Verification: `pytest tests/test_sales_graph.py tests/test_sales_workspace.py
  tests/test_sales_employee_auth.py tests/test_migrations.py` (browser and real
 PostgreSQL jobs require their respective runtime), `node --check` on graph and
 sales assets. Use synthetic fixtures only. No live graph data in GitHub tests.
+
+### Market explorer enhancements (same release)
+The full archive import indexes latest industry tags and evidenced employee and
+EUR revenue ranges. Market filters select globally matching seed people or
+companies, then retain bounded linked context. Numeric ranges must fit the
+requested bounds; unknown values do not match. Role filters are title text,
+not inferred seniority. Published contact filters use current sales eligibility;
+the hypothesis filter means an unverified claim exists, not a deliverable address.
+Industry clustering is a bounded SVG layout with a company/industry toggle.
+The owner-only detail endpoint displays current eligible named channels, separates
+unverified email hypotheses (address withheld unless explicitly current exact
+employer/identity), labels historical contact counts without exposing values,
+and attributes historical role and technology evidence. Company front-desk
+context is explicitly separate. Suppressed identities and object contexts are
+excluded. Raw archives are never sent to the browser. Evidence links are HTTPS
+and only opened explicitly. The path explorer searches up to four documented
+person-to-person edges, excluding shared context, account assignment and
+contact activity; it is not referral permission or inferred personal access.
+Timeline ordering is by recorded/check date with original period retained;
+distinct neighbor counts are bounded and not a measure of real-world influence.

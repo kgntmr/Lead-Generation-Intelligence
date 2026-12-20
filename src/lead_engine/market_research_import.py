@@ -7,8 +7,8 @@ from .store import now
 from .sales_drive_bundle import MAX_BYTES,sha
 
 NAME=re.compile(r'kli-market-v([1-9][0-9]{0,9})-([0-9a-f]{64})\.zip\Z')
-RELATIONS={'candidate_role':'research_role','co_director_with':'co_director_with','co_listed_leadership_with':'co_listed_leadership_with','co_founded_with':'co_founded_with','co_leads_with':'co_leads_with','worked_with':'worked_with','transaction_counterpart_with':'transaction_counterpart_with','succeeded':'succeeded','market_company_link':'company_relationship','erp_partner':'erp_partner','parent_company':'parent_company','group_member_of':'group_member_of','distributor':'distributor','supplier':'supplier','acquired_by':'acquired_by','commercial_partner':'commercial_partner','group_membership':'group_membership','reports_to':'research_reports_to','reported_to':'research_reports_to','collaborated_with':'research_collaboration'}
-UNDIRECTED={'co_director_with','co_listed_leadership_with','co_founded_with','co_leads_with','worked_with','transaction_counterpart_with','research_collaboration'}
+RELATIONS={'candidate_role':'research_role','co_director_with':'co_director_with','co_listed_leadership_with':'co_listed_leadership_with','co_founded_with':'co_founded_with','co_leads_with':'co_leads_with','worked_with':'worked_with','transaction_counterpart_with':'transaction_counterpart_with','succeeded':'succeeded','market_company_link':'company_relationship','documented_project':'documented_project','subsidiary':'subsidiary','association_member':'association_member','erp_partner':'erp_partner','parent_company':'parent_company','group_member_of':'group_member_of','distributor':'distributor','supplier':'supplier','acquired_by':'acquired_by','commercial_partner':'commercial_partner','group_membership':'group_membership','reports_to':'research_reports_to','reported_to':'research_reports_to','collaborated_with':'research_collaboration'}
+UNDIRECTED={'documented_project','co_director_with','co_listed_leadership_with','co_founded_with','co_leads_with','worked_with','transaction_counterpart_with','research_collaboration'}
 
 def parse(name,archive):
     match=NAME.fullmatch(name)
@@ -33,9 +33,11 @@ def parse(name,archive):
             raw=dict(r);v=json.loads(r['value_json']);v=v if isinstance(v,dict) else {};basis=v.get('basis') or 'unspecified';basis=basis if isinstance(basis,str) and len(basis)<=32 else 'unspecified';p=r['predicate'];rel=RELATIONS.get(p)
             if not r['object_id'] or r['subject_id']==r['object_id'] or r['status'] not in ('accepted','observed','pending') or basis in ('predicted','conflicting','hypothesis'):rel=None
             if rel and p!='candidate_role':
-                expected_person=p in RELATIONS and p not in ('market_company_link','erp_partner','parent_company','group_member_of','distributor','supplier','acquired_by','commercial_partner','group_membership')
+                expected_person=p in RELATIONS and p not in ('market_company_link','erp_partner','parent_company','group_member_of','distributor','supplier','acquired_by','commercial_partner','group_membership','documented_project','subsidiary','association_member')
                 if expected_person and not all(entities[i]['kind']=='research_person' for i in (r['subject_id'],r['object_id'])):rel=None
                 if not expected_person and not all(entities[i]['kind']=='research_company' for i in (r['subject_id'],r['object_id'])):rel=None
+            if rel=='company_relationship' and isinstance(v.get('reported'),dict):
+                rel={'erp_partner':'erp_partner','distributor':'distributor','documented_project':'documented_project','parent':'parent_company','subsidiary':'subsidiary','association_member':'association_member','supplier':'supplier'}.get(v['reported'].get('type'),'company_relationship')
             if rel=='research_role' and not (entities[r['subject_id']]['kind']=='research_person' and entities[r['object_id']]['kind']=='research_company'):rel=None
             if rel=='research_role' and basis in ('observed','corroborated') and isinstance(v.get('title'),str):
                 rank=(str(v.get('checked') or ''),r['id']);old=titles.get(r['subject_id'])
@@ -44,6 +46,19 @@ def parse(name,archive):
             except (ValueError,TypeError):host='Recorded source'
             rows.append({'id':r['id'],'subject_id':r['subject_id'],'object_id':r['object_id'],'predicate':p,'status':r['status'],'basis':basis,'relation_kind':rel,'directed':rel not in UNDIRECTED,'source_host':host,'checked':str(v.get('checked') or '')[:40] or None,'period':str(v.get('as_of') or '')[:500] or None,'payload_json':json.dumps(raw,ensure_ascii=False,sort_keys=True)})
         nodes=[{'id':i,'kind':r['kind'],'label':r['label'],'title':titles.get(i,(None,'Research identity'))[1] if r['kind']=='research_person' else 'Research company','payload_json':json.dumps(r,ensure_ascii=False,sort_keys=True)} for i,r in entities.items()]
+        # Exact latest classification; unknowns stay null, and no inferred point values.
+        segments={}
+        for company,data in c.execute('SELECT company,data FROM market_segments ORDER BY revision'):
+            val=json.loads(data)
+            if isinstance(val,dict):segments[company]=val
+        def bounds(val,maximum):
+            if isinstance(val,list) and len(val)==2 and all(type(x) is int and 0<=x<=maximum for x in val) and val[0]<=val[1]:return val
+            return [None,None]
+        for n in nodes:
+            seg=segments.get(n['id'],{}) if n['kind']=='research_company' else {}
+            tags=list(dict.fromkeys(x.strip() for x in seg.get('industries',[]) if isinstance(x,str) and 0<len(x.strip())<=120 and '|' not in x)) if isinstance(seg.get('industries'),list) else []
+            el,eh=bounds(seg.get('employees'),2**31-1);rl,rh=bounds(seg.get('revenue_eur'),2**63-1)
+            n.update(industry=tags[0] if tags else '',industry_tags='|'+'|'.join(t.casefold() for t in tags)+'|',employees_low=el,employees_high=eh,revenue_low=rl,revenue_high=rh,classification_json=json.dumps({k:seg[k] for k in ('industries','subindustry','checked','sources') if k in seg},ensure_ascii=False))
         counts={'people':sum(r['kind']=='research_person' for r in nodes),'companies':sum(r['kind']=='research_company' for r in nodes),'claims':len(rows),'relationship_claims':sum(bool(r['relation_kind']) for r in rows)}
         return {'version':int(match[1]),'digest':match[2],'archive':archive,'nodes':nodes,'claims':rows,'counts':counts}
     finally:c.close()

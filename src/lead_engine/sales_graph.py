@@ -15,6 +15,7 @@ from . import sales_store as s
 from .store import digest, now
 from . import market_research_store as research
 from .market_research_import import RELATIONS,UNDIRECTED
+from . import market_graph_inspector as insights
 
 MANUAL={'referred_by':True,'reports_to':True,'collaborates_with':False,'co_engaged':False,'shared_thread':False}
 RESEARCH=tuple(dict.fromkeys(RELATIONS.values()))
@@ -31,7 +32,20 @@ class GraphQuery(Body):
     hops:Literal[1,2,'full']='full'
     offset:int=Field(default=0,ge=0,le=50000)
     companies:bool=True
+    industry:str=Field(default='',max_length=120,pattern=r'^[^|]*$')
+    min_employees:int|None=Field(default=None,ge=0,le=1000000)
+    max_employees:int|None=Field(default=None,ge=0,le=1000000)
+    min_revenue:int|None=Field(default=None,ge=0,le=1000000000000)
+    seniority:str=Field(default='',max_length=120)
+    channel:Literal['any','mobile','email','office','hypothesis']='any'
+    seed_kind:Literal['person','company']='person'
     types:list[Literal[TYPES]]=Field(default_factory=lambda:list(TYPES),max_length=len(TYPES))
+class NodeDetail(Body):
+    id:str=Field(min_length=1,max_length=100)
+class PathQuery(Body):
+    source:str=Field(min_length=1,max_length=100)
+    target:str=Field(min_length=1,max_length=100)
+
 class Connection(Body):
     source:str=Field(max_length=100)
     target:str=Field(max_length=100)
@@ -50,7 +64,7 @@ def blocked(col):return ~col.in_(select(s.blocks.c.id))
 
 def eligible():
     a,p=s.accounts,s.contacts
-    return select(p.c.id,p.c.person_id,p.c.account_id,p.c.name,p.c.title,p.c.evidence_json).join(a,a.c.id==p.c.account_id).where(
+    return select(p.c.id,p.c.person_id,p.c.account_id,p.c.name,p.c.title,p.c.evidence_json,p.c.channel).join(a,a.c.id==p.c.account_id).where(
         a.c.active.is_(True),p.c.active.is_(True),p.c.expires_on>=s.today(),
         p.c.source_version.in_(select(s.imports.c.version).where(s.imports.c.reconciled_at >= (date.today()-timedelta(days=7)).isoformat())),
         blocked(a.c.id),blocked(p.c.id),blocked(p.c.person_id)).cte('graph_eligible')
@@ -124,13 +138,28 @@ def graph(c,u,body):
         edge_base=edge_base.where(e.c.source.in_(people_only),e.c.target.in_(people_only))
     focus=internal_ids(c,n,[body.focus]).get(body.focus) if body.focus else None
     if body.focus and (not focus or not c.execute(base.where(n.c.id==focus)).first()):raise HTTPException(404,'Graph node unavailable')
+    seed=base.where(n.c.kind==body.seed_kind)
+    if body.industry or body.min_employees is not None or body.max_employees is not None or body.min_revenue is not None:
+        matches=select(research.nodes.c.id).where(research.nodes.c.version==current_version(),insights.company_match(body))
+        roles=select(research.claims.c.subject_id).where(research.claims.c.version==current_version(),research.claims.c.relation_kind=='research_role',research.claims.c.basis.in_(('observed','corroborated')),research.claims.c.object_id.in_(matches))
+        seed=seed.where(or_(n.c.id.in_(matches),n.c.id.in_(roles)))
+    if body.seniority:
+        q=body.seniority.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
+        seed=seed.where(n.c.subtitle.ilike('%'+q+'%',escape='\\'))
+    if body.channel!='any':
+        if body.channel=='hypothesis':
+            q=select(research.claims.c.subject_id).where(research.claims.c.version==current_version(),research.claims.c.predicate=='predicted_work_email',research.claims.c.basis=='predicted',research.claims.c.status.in_(('pending','observed','accepted')),research.claims.c.object_id.not_in(select(s.blocks.c.id)))
+            seed=seed.where(n.c.id.in_(q))
+        else:
+            seed=seed.where(n.c.id.in_(select(p.c.person_id).where(p.c.channel==body.channel)))
+    filtered=bool(body.industry or body.seniority or body.channel!='any' or body.min_employees is not None or body.max_employees is not None or body.min_revenue is not None or body.seed_kind!='person')
     next_offset=None
     if body.hops=='full':
-        rows=c.execute(base.where(n.c.kind=='person').order_by(n.c.label,n.c.id).offset(body.offset).limit(41)).mappings().all()
+        rows=c.execute(seed.order_by(n.c.label,n.c.id).offset(body.offset).limit(41)).mappings().all()
         selected={r['id'] for r in rows[:40]}
         if len(rows)>40:next_offset=body.offset+40
         if focus:selected.add(focus)
-        if not selected and not body.offset:
+        if not selected and not body.offset and not filtered:
             selected=set(c.execute(select(n.c.id).where(n.c.kind=='stakeholder').limit(20)).scalars())
         iterations=2
     else:
@@ -149,6 +178,13 @@ def graph(c,u,body):
                     selected.add(id_);fresh.add(id_)
         frontier=fresh
     nodes=[node(r) for r in c.execute(base.where(n.c.id.in_(selected)).order_by(n.c.kind,n.c.label,n.c.id)).mappings()]
+    # Cluster label from exact classification, never guess industry from company name.
+    metadata={x['id']:x['industry'] for x in c.execute(select(research.nodes.c.id,research.nodes.c.industry).where(research.nodes.c.version==current_version(),research.nodes.c.id.in_(selected|{x['account_id'] for x in nodes if x['account_id']}))).mappings()}
+    # Research-only role evidence can supply industry even without a sales account.
+    related={}
+    for person,industry in c.execute(select(research.claims.c.subject_id,research.nodes.c.industry).join(research.nodes,research.nodes.c.id==research.claims.c.object_id).where(research.claims.c.version==current_version(),research.nodes.c.version==current_version(),research.claims.c.relation_kind=='research_role',research.claims.c.basis.in_(('observed','corroborated')),research.claims.c.subject_id.in_(selected),blocked(research.nodes.c.id))):
+        if industry:related.setdefault(person,set()).add(industry)
+    for item in nodes:item['industry']=metadata.get(item['id']) or metadata.get(item['account_id']) or (next(iter(related[item['id']])) if len(related.get(item['id'],set()))==1 else '')
     allowed={r['id'] for r in nodes}
     refs=c.execute(edge_base.where(e.c.source.in_(selected),e.c.target.in_(selected)).order_by(e.c.kind,e.c.source,e.c.target).limit(MAX_EDGES+1)).mappings().all()
     truncated=truncated or len(refs)>MAX_EDGES
@@ -165,6 +201,56 @@ def attach(app,store,admin,log):
     @app.post('/v1/sales/graph/query')
     def query(body:GraphQuery,u=Depends(admin)):
         with s.transaction(store,u) as c:return graph(c,u,body)
+    @app.post('/v1/sales/graph/facets')
+    def facets(u=Depends(admin)):
+        with s.transaction(store,u) as c:
+            tags=set()
+            for (raw,) in c.execute(select(research.nodes.c.classification_json).where(research.nodes.c.version==current_version(),research.nodes.c.kind=='research_company',blocked(research.nodes.c.id))):
+                value=json.loads(raw)
+                tags.update(x for x in value.get('industries',[]) if isinstance(x,str) and len(x)<=120 and '|' not in x)
+            return {'industries':sorted(tags,key=str.casefold)}
+    @app.post('/v1/sales/graph/detail')
+    def detail(body:NodeDetail,u=Depends(admin)):
+        with s.transaction(store,u) as c:
+            p=eligible();n=catalog(u,p);ident=internal_ids(c,n,[body.id]).get(body.id)
+            item=c.execute(select(n).where(n.c.id==ident)).mappings().first() if ident else None
+            if not item:raise HTTPException(404,'Graph node unavailable')
+            result=insights.summary(c,ident,c.execute(select(current_version())).scalar_one())
+            # Published professional contact values are restricted to the same current,
+            # attributed, suppression-reconciled eligibility used by sales.
+            result['published']=[{'channel':row['channel'],'value':row['value'],'evidence':json.loads(row['evidence_json']).get('contact',{}),'expires_on':row['expires_on'],'approved':row['approved']} for row in c.execute(select(s.contacts).where(s.contacts.c.id.in_(select(p.c.id).where(p.c.person_id==ident))).order_by(s.contacts.c.channel,s.contacts.c.id).limit(40)).mappings()]
+            e=edge_catalog(p,n)
+            others=set()
+            timeline=[]
+            for row in c.execute(select(e).where(or_(e.c.source==ident,e.c.target==ident)).order_by(e.c.at.desc(),e.c.kind,e.c.claim_id).limit(251)).mappings():
+                item=edge(row)
+                if item['kind'] not in ('works_at','research_role','assigned_to','contacted_by','co_listed_leadership_with','co_engaged','shared_thread'):others.add(item['target'] if item['source']==body.id else item['source'])
+                timeline.append(item)
+            result.update(timeline=timeline[:250],timeline_truncated=len(timeline)>250,documented_neighbors=len(others),neighbor_count_bounded=len(timeline)>250)
+            return result
+    @app.post('/v1/sales/graph/path')
+    def path(body:PathQuery,u=Depends(admin)):
+        with s.transaction(store,u) as c:
+            p=eligible();n=catalog(u,p);ids=internal_ids(c,n,[body.source,body.target]);a=ids.get(body.source);b=ids.get(body.target)
+            if not a or not b or a==b:raise HTTPException(422,'Choose two different people')
+            valid=c.execute(select(n.c.id).where(n.c.id.in_([a,b]),n.c.kind=='person')).all()
+            if len(valid)!=2:raise HTTPException(404,'Graph person unavailable')
+            e=edge_catalog(p,n);allowed=('co_director_with','co_founded_with','co_leads_with','worked_with','transaction_counterpart_with','succeeded','research_reports_to','research_collaboration','referred_by','reports_to','collaborates_with')
+            seen={a};frontier={a:[]}
+            for _ in range(4):
+                if not frontier:break
+                rows=c.execute(select(e).where(e.c.kind.in_(allowed),e.c.source.in_(select(n.c.id).where(n.c.kind=='person')),e.c.target.in_(select(n.c.id).where(n.c.kind=='person')),or_(e.c.source.in_(frontier),e.c.target.in_(frontier))).order_by(e.c.source,e.c.target,e.c.kind,e.c.claim_id).limit(1001)).mappings().all()
+                if len(rows)>1000:return {'found':False,'bounded':True,'nodes':[],'edges':[]}
+                fresh={}
+                for row in rows:
+                    for x,y in [(row['source'],row['target']),(row['target'],row['source'])]:
+                        if x not in frontier or y in seen:continue
+                        seen.add(y);route=frontier[x]+[edge(row)];fresh[y]=route
+                        if y==b:
+                            wanted={k for link in route for k in (link['source'],link['target'])}
+                            return {'found':True,'bounded':False,'nodes':[node(k) for k in c.execute(select(n).where(n.c.id.in_(wanted))).mappings()],'edges':route}
+                frontier=fresh
+            return {'found':False,'bounded':False,'nodes':[],'edges':[]}
     @app.post('/v1/sales/graph/connection')
     def connection(body:Connection,u=Depends(admin)):
         with s.transaction(store,u,write=True) as c:

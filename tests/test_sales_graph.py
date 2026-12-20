@@ -98,6 +98,54 @@ def test_full_research_graph_owner_scope(app,auth,prod_store):
     edge=next(e for e in result['edges'] if e['kind']=='co_director_with')
     assert edge['provenance']['status']=='pending' and not edge['directed']
     assert 'guessed@example.org' not in q.text and 'synthetic@example.org' not in q.text
-    assert client.post('/v1/sales/graph/query',headers=headers(auth,'sales','rep-one'),json={}).status_code==403
+    rep=headers(auth,'sales','rep-one')
+    assert client.post('/v1/sales/graph/query',headers=rep,json={}).status_code==403
+    for route,body in [('detail',{'id':RP}),('facets',{}),('path',{'source':RP,'target':RQ})]:
+        assert client.post('/v1/sales/graph/'+route,headers=rep,json=body).status_code==403
+        assert client.post('/v1/sales/graph/'+route,json=body).status_code==401
+    assert client.post('/v1/sales/graph/facets',headers=h,json={}).json()['industries']==['Manufacturing']
+    filtered=client.post('/v1/sales/graph/query',headers=h,json={'industry':'Manufacturing','seed_kind':'company','types':[]}).json()
+    assert [n['id'] for n in filtered['nodes']]==[RA]
+    assert client.post('/v1/sales/graph/query',headers=h,json={'industry':'Not present'}).json()['nodes']==[]
+    assert client.post('/v1/sales/graph/query',headers=h,json={'min_employees':20,'seed_kind':'company'}).json()['nodes']==[]
+    detail=client.post('/v1/sales/graph/detail',headers=h,json={'id':RP})
+    assert detail.status_code==200,detail.text
+    assert detail.json()['hypotheses'][0]['address'] is None
+    assert detail.json()['historical_contact_claims']==1
+    assert detail.json()['roles'][0]['title']=='Finance Director'
+    assert 'guessed@example.org' not in detail.text
+    path=client.post('/v1/sales/graph/path',headers=h,json={'source':RP,'target':RQ}).json()
+    assert path['found'] and path['edges'][0]['kind']=='co_director_with'
     with prod_store.engine.begin() as c:c.execute(s.blocks.insert().values(id=RQ,kind='graph_suppression',at=date.today().isoformat()))
     assert client.post('/v1/sales/graph/query',headers=h,json={'focus':RQ,'hops':1}).status_code==404
+    assert client.post('/v1/sales/graph/detail',headers=h,json={'id':RQ}).status_code==404
+    assert client.post('/v1/sales/graph/path',headers=h,json={'source':RP,'target':RQ}).status_code==404
+
+
+@pytest.mark.e2e
+def test_owner_graph_intelligence_browser(browser_server,auth,prod_store):
+    from test_sales_drive_sync import full_sample,A as RA,P as RP
+    from lead_engine.market_research_import import parse,write,sha
+    from playwright.sync_api import sync_playwright,expect
+    b=full_sample()
+    with prod_store.engine.begin() as c:write(c,parse('kli-market-v34-'+sha(b)+'.zip',b),34,sha(b))
+    with sync_playwright() as pw:
+        opts={'headless':True,'args':['--no-sandbox']}
+        if os.environ.get('CHROMIUM_PATH'):opts['executable_path']=os.environ['CHROMIUM_PATH']
+        browser=pw.chromium.launch(**opts);page=browser.new_page(viewport={'width':1440,'height':900})
+        page.goto(browser_server);page.get_by_label('OIDC access token (memory only)').fill(auth['token']('owner'));page.get_by_role('button',name='Connect',exact=True).click()
+        page.get_by_role('button',name='Knowledge graph').click()
+        expect(page.locator('.kg-status')).to_contain_text('Research graph v34')
+        page.get_by_text('Market intelligence filters',exact=True).click()
+        page.get_by_label('Industry',exact=True).select_option('Manufacturing')
+        page.get_by_label('Explore',exact=True).select_option('company')
+        page.get_by_label('Cluster layout',exact=True).select_option('industry')
+        page.get_by_role('button',name='Apply filters').click()
+        expect(page.locator('.kg-cluster-label').first).to_be_visible()
+        page.locator('[data-node="'+RA+'"]').press('Enter')
+        expect(page.locator('.kg-inspector')).to_contain_text('Company intelligence')
+        page.get_by_role('button',name='Reset filters').click()
+        page.locator('[data-node="'+RP+'"]').press('Enter')
+        expect(page.locator('.kg-inspector')).to_contain_text('Email hypotheses')
+        expect(page.locator('.kg-inspector')).not_to_contain_text('guessed@example.org')
+        browser.close()
