@@ -1,5 +1,6 @@
 """Private Drive pull transport. No inbound port, no public API, dry-run by default."""
 import io
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -16,14 +17,34 @@ TOKEN_URL='https://oauth2.googleapis.com/token'
 API='https://www.googleapis.com/drive/v3'
 PROBE_SHA='8564e68dee7e63d603696f47272dbbe6e449d58612a128120d2183cda9a9d937'
 
+class SyncStageError(Exception):
+    """Fixed stage identifiers and safe exception class/status only."""
+    def __init__(self, stage, cause):
+        self.stage=stage
+        self.kind=type(cause).__name__
+        response=getattr(cause,'response',None)
+        status=getattr(response,'status_code',None)
+        self.status=status if type(status) is int and 100<=status<=599 else None
+
+@contextmanager
+def stage(name):
+    try:
+        yield
+    except SyncStageError:
+        raise
+    except Exception as exc:
+        raise SyncStageError(name,exc) from None
+
 def token(client, config):
-    import jwt
-    now=int(time.time())
-    assertion=jwt.encode({'iss':config['client_email'],'scope':'https://www.googleapis.com/auth/drive.readonly',
-                          'aud':TOKEN_URL,'iat':now,'exp':now+300},config['private_key'],algorithm='RS256')
-    r=client.post(TOKEN_URL,data={'grant_type':'urn:ietf:params:oauth:grant-type:jwt-bearer','assertion':assertion})
-    r.raise_for_status()
-    return r.json()['access_token']
+    with stage('service_account_signing'):
+        import jwt
+        now=int(time.time())
+        assertion=jwt.encode({'iss':config['client_email'],'scope':'https://www.googleapis.com/auth/drive.readonly',
+                              'aud':TOKEN_URL,'iat':now,'exp':now+300},config['private_key'],algorithm='RS256')
+    with stage('google_oauth_token'):
+        r=client.post(TOKEN_URL,data={'grant_type':'urn:ietf:params:oauth:grant-type:jwt-bearer','assertion':assertion})
+        r.raise_for_status()
+        return r.json()['access_token']
 
 def files(client,folder,headers):
     if not FOLDER_ID.fullmatch(folder):raise ValueError('Invalid folder')
@@ -68,16 +89,24 @@ def latest(rows):
     return sorted(candidates,key=lambda r:r['id'])[0]
 
 def run():
-    import httpx
-    config=json.loads(os.environ['KLI_DRIVE_SERVICE_ACCOUNT_JSON'])
-    folder=os.environ['KLI_DRIVE_FOLDER_ID']
+    with stage('configuration'):
+        import httpx
+        config=json.loads(os.environ['KLI_DRIVE_SERVICE_ACCOUNT_JSON'])
+        folder=os.environ['KLI_DRIVE_FOLDER_ID']
+        if not isinstance(config,dict) or config.get('type')!='service_account':
+            raise ValueError('Expected service account JSON')
     with httpx.Client(timeout=30,follow_redirects=False,trust_env=False) as client:
         headers={'Authorization':'Bearer '+token(client,config)}
-        rows=files(client,folder,headers)
+        with stage('drive_list'):
+            rows=files(client,folder,headers)
         if os.environ.get('KLI_DRIVE_PROBE_ONLY','1')=='1':
-            probes=[r for r in rows if r['name']=='kli-transfer-test.json']
-            if len(probes)!=1 or sha(download(client,probes[0],headers,4096))!=PROBE_SHA:
-                raise ValueError('Connection probe mismatch')
+            with stage('probe_selection'):
+                probes=[r for r in rows if r['name']=='kli-transfer-test.json']
+                if len(probes)!=1:raise ValueError('Expected one probe')
+            with stage('probe_download'):
+                probe=download(client,probes[0],headers,4096)
+            with stage('probe_checksum'):
+                if sha(probe)!=PROBE_SHA:raise ValueError('Connection probe mismatch')
             return {'state':'drive_probe_verified'}
         row=latest(rows)
         if row is None:return {'state':'no_transfer'}
@@ -110,6 +139,9 @@ def run():
 
 def main():
     try:print(json.dumps(run(),sort_keys=True))
+    except SyncStageError as exc:
+        print(json.dumps({'state':'blocked','stage':exc.stage,'error_kind':exc.kind,'http_status':exc.status},sort_keys=True),file=sys.stderr)
+        raise SystemExit(1) from None
     except Exception:
         # Never log inputs, source references, OAuth responses, credentials or contact data.
         print('KLI Drive sync blocked; check connection, version, checksum, suppression and import approval',file=sys.stderr)
