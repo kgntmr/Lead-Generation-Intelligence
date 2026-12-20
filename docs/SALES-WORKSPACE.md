@@ -217,3 +217,16 @@ person-to-person edges, excluding shared context, account assignment and
 contact activity; it is not referral permission or inferred personal access.
 Timeline ordering is by recorded/check date with original period retained;
 distinct neighbor counts are bounded and not a measure of real-world influence.
+
+### Progressive-disclosure explorer
+
+The owner graph opens in a people directory (40 starting records per page).
+Switch to Companies or search by name; choosing a result shows its direct
+connections and contact summary. The full market map and two-hop expansion
+are explicit actions. Advanced market filters, map settings, contact evidence,
+unverified email hypotheses, professional roles, relationship history and manual
+connection actions are collapsed until requested. Search remains global; market
+filters affect the directory and overview seeds, not a selected person's
+documented neighborhood. Closing the inspector restores the full map width.
+The existing graph endpoints, access checks, evidence labels and private import
+contract remain unchanged.
