@@ -146,3 +146,12 @@ def test_existing_apply_and_update_unchanged(tmp_path):
     assert apply(store,1,digest,a,c,b)['state']=='already_imported'
     assert apply(store,2,'a'*64,a,c,b)['contact_channels']==1
     with pytest.raises(ValueError):apply(store,3,'b'*64,a,c,b,reconcile_live=True)
+
+def test_safe_connection_diagnostic(monkeypatch,capsys):
+    from lead_engine.sales_drive_sync import main
+    monkeypatch.setenv('KLI_DRIVE_SERVICE_ACCOUNT_JSON','not-json-TEST-SECRET-DO-NOT-LOG')
+    monkeypatch.setenv('KLI_DRIVE_FOLDER_ID','synthetic-folder-id')
+    with pytest.raises(SystemExit):main()
+    msg=capsys.readouterr().err
+    assert json.loads(msg)=={'state':'blocked','stage':'configuration','error_kind':'JSONDecodeError','http_status':None}
+    assert 'TEST-SECRET' not in msg
