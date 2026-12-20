@@ -4,7 +4,7 @@ from datetime import date
 from sqlalchemy import and_,func,or_,select
 from . import market_research_store as r
 from . import sales_store as s
-from .sales_import import public_url,channel_value,BAD,ACTIVE
+from .sales_import import public_url,channel_value,BAD,ACTIVE,ID
 
 def evidence(row):
     raw=json.loads(row['payload_json'])
@@ -24,7 +24,12 @@ def hypothesis(row,raw,v):
     """Retain uncertain evidence, expose address only for explicitly current exact employer."""
     p=v.get('reported')
     if not isinstance(p,dict):return {'tier':'Unclassified','address':None,'evidence':source(raw,v)}
-    exact=p.get('domain_scope')=='current_exact' and p.get('identity_status')=='current' and p.get('employer_id')==row['object_id'] and p.get('target_id')==row['subject_id']
+    # The claim itself binds the stable person ID; older predictions store a
+    # prospect seed as target_id or omit it, not a second stable identity.
+    target=p.get('target_id')
+    exact=(p.get('domain_scope')=='current_exact' and p.get('identity_status') in ('probable','current') and p.get('employer_id')==row['object_id']
+           and (not ID.fullmatch(str(target)) or target==row['subject_id']))
+    if p.get('tier')=='P0.3B' and p.get('identity_status')!='current':exact=False
     safe=exact and p.get('tier') in ('P0.3B','P0.3C') and p.get('status')=='PREDICTED - NOT VERIFIED' and not BAD.search(str(p.get('caveats',''))+' '+str(v.get('caveat',''))) and raw.get('status') in (ACTIVE|{'inferred'})
     return {'address':channel_value('email',p.get('address')) if safe else None,
             'tier':text(p.get('tier'),32),'pattern':text(p.get('pattern'),120),'rank':p.get('rank') if type(p.get('rank')) is int else None,

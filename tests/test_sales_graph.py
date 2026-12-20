@@ -152,3 +152,14 @@ def test_owner_graph_intelligence_browser(browser_server,auth,prod_store):
         expect(page.locator('.kg-inspector')).to_contain_text('Email hypotheses')
         expect(page.locator('.kg-inspector')).not_to_contain_text('guessed@example.org')
         browser.close()
+
+
+def test_weak_hypotheses_require_exact_employer():
+    from lead_engine.market_graph_inspector import hypothesis
+    from test_sales_drive_sync import A as company,P as person
+    row={'object_id':company,'subject_id':person}
+    raw={'status':'inferred','locator':'https://example.org/staff'}
+    value={'basis':'predicted','reported':{'address':'synthetic@example.org','tier':'P0.3C','status':'PREDICTED - NOT VERIFIED','domain_scope':'current_exact','identity_status':'probable','employer_id':company}}
+    assert hypothesis(row,raw,value)['address']=='synthetic@example.org'
+    value['reported']['employer_id']='other'
+    assert hypothesis(row,raw,value)['address'] is None

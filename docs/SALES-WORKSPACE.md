@@ -207,8 +207,8 @@ not inferred seniority. Published contact filters use current sales eligibility;
 the hypothesis filter means an unverified claim exists, not a deliverable address.
 Industry clustering is a bounded SVG layout with a company/industry toggle.
 The owner-only detail endpoint displays current eligible named channels, separates
-unverified email hypotheses (address withheld unless explicitly current exact
-employer/identity), labels historical contact counts without exposing values,
+unverified email hypotheses (address withheld unless exact current employer and
+stable claim identity, with probable current affiliation labelled weak), labels historical contact counts without exposing values,
 and attributes historical role and technology evidence. Company front-desk
 context is explicitly separate. Suppressed identities and object contexts are
 excluded. Raw archives are never sent to the browser. Evidence links are HTTPS

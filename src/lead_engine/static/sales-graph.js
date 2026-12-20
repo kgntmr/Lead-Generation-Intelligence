@@ -90,7 +90,7 @@ window.OwnerGraph=(()=>{
     async function loadDetail(n,box){try{const r=await api('graph/detail',{id:n.id});if(!active()||!box.isConnected)return;box.replaceChildren();
       box.append(dom('p',r.documented_neighbors+' distinct documented neighbors'+(r.neighbor_count_bounded?' (bounded)':'')+' · not referral permission','kg-muted'));
       if(n.kind==='person'){box.append(dom('h3','Published business contacts'));if(!r.published.length)box.append(dom('p','No current attributable channel eligible.','kg-muted'));for(const x of r.published)row(box,x.channel+' · '+x.value,x.evidence);
-        box.append(dom('h3','Email hypotheses · unverified'));if(!r.hypotheses.length)box.append(dom('p','None recorded.','kg-muted'));for(const x of r.hypotheses)row(box,[x.address||'Address withheld: scope or identity unresolved',x.tier,x.pattern,x.mx].filter(Boolean).join(' · '),x.evidence);
+        box.append(dom('h3','Email hypotheses · unverified'));if(!r.hypotheses.length)box.append(dom('p','None recorded.','kg-muted'));for(const x of r.hypotheses)row(box,[x.address||'Address withheld: scope or identity unresolved',x.tier,x.identity&&'Identity: '+x.identity,x.pattern,x.mx].filter(Boolean).join(' · '),x.evidence);
         if(r.historical_contact_claims)box.append(dom('p',r.historical_contact_claims+' historical contact claims (values not shown)','kg-muted'));
         box.append(dom('h3','Professional roles'));for(const x of r.roles)row(box,x.title+(x.company?' · '+x.company:''),x.evidence);
         for(const x of r.profiles){let a=link(x.url,'Published LinkedIn profile');if(a){box.append(a);evidence(box,x.evidence)}}
