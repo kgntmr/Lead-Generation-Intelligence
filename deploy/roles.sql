@@ -383,15 +383,23 @@ DO $$ BEGIN IF to_regclass('public.sales_graph_connections') IS NOT NULL THEN
 END IF; END $$;
 
 -- Private graph: owner reads only, immutable binary archive not exposed.
-DO $$ DECLARE t text; BEGIN
+DO $$ BEGIN
     IF to_regclass('public.market_research_versions') IS NOT NULL THEN
-        FOREACH t IN ARRAY ARRAY['market_research_versions','market_research_nodes','market_research_claims'] LOOP
-            EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC,kw_sales_api',t);
-            EXECUTE format('GRANT SELECT ON public.%I TO kw_sales_api',t);
-            EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY',t);
-            EXECUTE format('DROP POLICY IF EXISTS kw_market_owner ON public.%I',t);
-            EXECUTE format('CREATE POLICY kw_market_owner ON public.%I FOR SELECT TO kw_sales_api USING (current_setting(''kw.sales_owner'',true)=''1'')',t);
-        END LOOP;
+        REVOKE ALL ON public.market_research_versions FROM PUBLIC,kw_sales_api;
+        GRANT SELECT ON public.market_research_versions TO kw_sales_api;
+        ALTER TABLE public.market_research_versions ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS kw_market_owner ON public.market_research_versions;
+        CREATE POLICY kw_market_owner ON public.market_research_versions FOR SELECT TO kw_sales_api USING (current_setting('kw.sales_owner',true)='1');
+        REVOKE ALL ON public.market_research_nodes FROM PUBLIC,kw_sales_api;
+        GRANT SELECT ON public.market_research_nodes TO kw_sales_api;
+        ALTER TABLE public.market_research_nodes ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS kw_market_owner ON public.market_research_nodes;
+        CREATE POLICY kw_market_owner ON public.market_research_nodes FOR SELECT TO kw_sales_api USING (current_setting('kw.sales_owner',true)='1');
+        REVOKE ALL ON public.market_research_claims FROM PUBLIC,kw_sales_api;
+        GRANT SELECT ON public.market_research_claims TO kw_sales_api;
+        ALTER TABLE public.market_research_claims ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS kw_market_owner ON public.market_research_claims;
+        CREATE POLICY kw_market_owner ON public.market_research_claims FOR SELECT TO kw_sales_api USING (current_setting('kw.sales_owner',true)='1');
         REVOKE ALL ON public.market_research_archives FROM PUBLIC,kw_sales_api;
         ALTER TABLE public.market_research_archives ENABLE ROW LEVEL SECURITY;
     END IF;

@@ -87,7 +87,9 @@ def test_restricted_import_role_and_live_suppression(monkeypatch,tmp_path):
     from alembic import command
     from alembic.config import Config
     from lead_engine.store import Store
-    from lead_engine.sales_import import apply
+    from lead_engine.sales_import import apply,ID
+    from lead_engine.store import suppressions
+    from sqlalchemy import select
     url=os.environ.get('KW_TEST_POSTGRES_URL')
     if not url:
         if os.environ.get('KW_REQUIRE_POSTGRES')=='1':pytest.fail('PostgreSQL required')
@@ -105,6 +107,7 @@ def test_restricted_import_role_and_live_suppression(monkeypatch,tmp_path):
     role_url=urlunsplit((parts.scheme,'kw_sales_import_login:'+password+'@'+host,parts.path,parts.query,parts.fragment))
     worker=Store(role_url,create_schema=False)
     try:
+        legacy=[]
         # A known live graph-ID suppression is reconciled in the same transaction.
         with admin.engine.begin() as c:
             c.execute(text("INSERT INTO entities(id,kind,label,name_key) VALUES (:id,'research_person','Synthetic','synthetic') ON CONFLICT DO NOTHING"),{'id':P})
@@ -113,8 +116,14 @@ def test_restricted_import_role_and_live_suppression(monkeypatch,tmp_path):
         digest,a,contacts,blocked=portable(p)
         with admin.engine.connect() as c:
             version=c.execute(text('SELECT coalesce(max(version),0)+1 FROM sales_imports')).scalar_one()
+            legacy=[dict(row) for row in c.execute(select(suppressions)).mappings() if not ID.fullmatch(row['entity_id'])]
         from lead_engine.market_research_import import parse
         graph=parse(f'kli-market-v{version}-{digest}.zip',p.read_bytes())
+        # Earlier integration tests leave non-graph synthetic IDs. Prove refusal,
+        # then isolate the fixture and restore those rows in teardown.
+        if legacy:
+            with pytest.raises(ValueError,match='Unmapped live suppression'):apply(worker,version,digest,a,contacts,blocked,reconcile_live=True,graph_snapshot=graph)
+            with admin.engine.begin() as c:c.execute(suppressions.delete().where(suppressions.c.entity_id.in_([r['entity_id'] for r in legacy])))
         assert apply(worker,version,digest,a,contacts,blocked,reconcile_live=True,graph_snapshot=graph)['contact_channels']==0
         with worker.engine.connect() as c:
             assert c.execute(text('SELECT 1 FROM sales_blocks WHERE id=:id'),{'id':P}).scalar_one()==1
@@ -129,6 +138,8 @@ def test_restricted_import_role_and_live_suppression(monkeypatch,tmp_path):
         # This test runs only on the dedicated integration database.
         with admin.engine.begin() as c:
             c.execute(text("DELETE FROM suppressions WHERE entity_id=:id"),{'id':P})
+            from sqlalchemy.dialects.postgresql import insert
+            for row in legacy:c.execute(insert(suppressions).values(**row).on_conflict_do_nothing())
             c.execute(text("DELETE FROM sales_blocks WHERE id IN (:p,:q)"),{'p':P,'q':Q})
             c.execute(text("DELETE FROM sales_contacts WHERE account_id=:a"),{'a':A})
             c.execute(text("DELETE FROM sales_accounts WHERE id=:a"),{'a':A})
