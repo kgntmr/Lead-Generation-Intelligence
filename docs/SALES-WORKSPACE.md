@@ -150,16 +150,18 @@ projection database for its workspace, not a shared multi-tenant graph: do not
 reuse this implementation for independently hosted tenants in one schema
 without a tenant key and corresponding RLS policies.
 
-Data sources: current active, non-suppressed accounts and named contact channels
-with valid role evidence, current team membership, account assignments, and
-recorded contact activity that names that exact contact. A person is keyed by
-`person_id`, not the contact channel. A `contacted_by` edge counts recorded
-contact attempts/events, not a proven personal relationship or buying intent.
-The graph does not read contact values, employee credentials, raw research
-claims or activity notes. Role evidence includes the source host/check date;
-open the account for the original attributed record. The full Library graph,
-predicted contact channels, historical or suppressed contacts, and Library-only
-person links are **not** silently imported. Companies are optional context.
+Data sources: the complete private Library research snapshot imported into
+PostgreSQL, plus sales records, current membership, assignments and recorded
+contact activity. Before the first full import, the view falls back to the
+sales projection. People and companies use the same stable IDs across both.
+The owner sees research-only identities and typed, attributed links even when
+no approved contact channel exists; pending/historical/shared-context evidence
+is labeled rather than represented as established personal connections.
+Suppressed endpoints are excluded. Employee access remains the approved sales
+subset only. Graph responses omit raw contact values, credentials, guessed
+addresses and raw research payloads. The complete archive, including provenance
+and journals, is retained privately as an immutable versioned backup in
+PostgreSQL; the graph view reads indexed entities and claims.
 
 POST `/v1/sales/graph/search`, `/query`, `/connection`, `/history` avoid names
 and context in request URLs. Full market view pages 40 seed people, with up to

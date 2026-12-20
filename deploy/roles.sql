@@ -381,3 +381,18 @@ DO $$ BEGIN IF to_regclass('public.sales_graph_connections') IS NOT NULL THEN
     DROP POLICY IF EXISTS kw_graph_owner ON public.sales_graph_connections;
     CREATE POLICY kw_graph_owner ON public.sales_graph_connections FOR ALL TO kw_sales_api USING (current_setting('kw.sales_owner',true)='1') WITH CHECK (current_setting('kw.sales_owner',true)='1');
 END IF; END $$;
+
+-- Private graph: owner reads only, immutable binary archive not exposed.
+DO $$ DECLARE t text; BEGIN
+    IF to_regclass('public.market_research_versions') IS NOT NULL THEN
+        FOREACH t IN ARRAY ARRAY['market_research_versions','market_research_nodes','market_research_claims'] LOOP
+            EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC,kw_sales_api',t);
+            EXECUTE format('GRANT SELECT ON public.%I TO kw_sales_api',t);
+            EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY',t);
+            EXECUTE format('DROP POLICY IF EXISTS kw_market_owner ON public.%I',t);
+            EXECUTE format('CREATE POLICY kw_market_owner ON public.%I FOR SELECT TO kw_sales_api USING (current_setting(''kw.sales_owner'',true)=''1'')',t);
+        END LOOP;
+        REVOKE ALL ON public.market_research_archives FROM PUBLIC,kw_sales_api;
+        ALTER TABLE public.market_research_archives ENABLE ROW LEVEL SECURITY;
+    END IF;
+END $$;

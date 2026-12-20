@@ -81,3 +81,23 @@ def test_graph_pagination_and_duplicate_channels(app,auth,prod_store):
     assert len({n['id'] for n in first['nodes']+second['nodes']})==47
     focused=client.post('/v1/sales/graph/query',headers=h,json={'focus':P,'hops':1}).json();assert len([n for n in focused['nodes'] if n['id']==P])==1
     assert len([e for e in focused['edges'] if e['source']==P])==1
+
+
+def test_full_research_graph_owner_scope(app,auth,prod_store):
+    from test_sales_drive_sync import full_sample,A as RA,P as RP,Q as RQ
+    from lead_engine.market_research_import import parse,write,sha
+    from lead_engine import market_research_store as research
+    b=full_sample();snap=parse('kli-market-v34-'+sha(b)+'.zip',b)
+    with prod_store.engine.begin() as c:write(c,snap,34,sha(b))
+    client=TestClient(app);h=headers(auth);enroll(client,h,'rep-one')
+    q=client.post('/v1/sales/graph/query',headers=h,json={'focus':RP,'hops':1})
+    assert q.status_code==200,q.text
+    result=q.json()
+    assert result['research_version']==34
+    assert {n['id'] for n in result['nodes']}=={RA,RP,RQ}
+    edge=next(e for e in result['edges'] if e['kind']=='co_director_with')
+    assert edge['provenance']['status']=='pending' and not edge['directed']
+    assert 'guessed@example.org' not in q.text and 'synthetic@example.org' not in q.text
+    assert client.post('/v1/sales/graph/query',headers=headers(auth,'sales','rep-one'),json={}).status_code==403
+    with prod_store.engine.begin() as c:c.execute(s.blocks.insert().values(id=RQ,kind='graph_suppression',at=date.today().isoformat()))
+    assert client.post('/v1/sales/graph/query',headers=h,json={'focus':RQ,'hops':1}).status_code==404

@@ -62,6 +62,7 @@ def graph_statements():
 
 
 def sql_statements():
+    from . import market_research_store as market
     yield """DO $$ BEGIN
       IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='kw_sales_api') THEN
         CREATE ROLE kw_sales_api NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
@@ -104,6 +105,7 @@ def sql_statements():
     yield from auth_statements()
     # Fresh bootstrap may provision after migrations; earlier revisions do not yet have this table.
     yield "DO $$ BEGIN IF to_regclass('public.sales_graph_connections') IS NOT NULL THEN " + "; ".join(graph_statements()) + "; END IF; END $$"
+    yield "DO $$ BEGIN IF to_regclass('public.market_research_versions') IS NOT NULL THEN " + "; ".join(market.owner_statements()) + "; END IF; END $$"
 
 def apply(c):
     for sql in sql_statements():

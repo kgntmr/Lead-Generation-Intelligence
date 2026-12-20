@@ -1,6 +1,6 @@
-"""Owner graph over the private, single-workspace sales projection.
+"""Owner graph over the private, single-workspace research graph and sales projection.
 
-No contact values, raw claim tables, guessed links or activity notes are read.
+No contact values, raw claim payloads, guessed links or activity notes are returned.
 Queries are bounded; search terms and IDs are POST bodies, never URLs.
 """
 from datetime import date, timedelta
@@ -13,9 +13,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, literal, or_, select, union_all
 from . import sales_store as s
 from .store import digest, now
+from . import market_research_store as research
+from .market_research_import import RELATIONS,UNDIRECTED
 
 MANUAL={'referred_by':True,'reports_to':True,'collaborates_with':False,'co_engaged':False,'shared_thread':False}
-TYPES=('works_at','assigned_to','contacted_by',*MANUAL)
+RESEARCH=tuple(dict.fromkeys(RELATIONS.values()))
+TYPES=('works_at','assigned_to','contacted_by',*MANUAL,*RESEARCH)
 MAX_NODES=150
 MAX_EDGES=300
 
@@ -28,7 +31,7 @@ class GraphQuery(Body):
     hops:Literal[1,2,'full']='full'
     offset:int=Field(default=0,ge=0,le=50000)
     companies:bool=True
-    types:list[Literal['works_at','assigned_to','contacted_by','referred_by','reports_to','collaborates_with','co_engaged','shared_thread']]=Field(default_factory=lambda:list(TYPES),max_length=len(TYPES))
+    types:list[Literal[TYPES]]=Field(default_factory=lambda:list(TYPES),max_length=len(TYPES))
 class Connection(Body):
     source:str=Field(max_length=100)
     target:str=Field(max_length=100)
@@ -52,14 +55,21 @@ def eligible():
         p.c.source_version.in_(select(s.imports.c.version).where(s.imports.c.reconciled_at >= (date.today()-timedelta(days=7)).isoformat())),
         blocked(a.c.id),blocked(p.c.id),blocked(p.c.person_id)).cte('graph_eligible')
 
+def current_version():return select(func.max(research.versions.c.version)).scalar_subquery()
+
 def catalog(u,p):
     a,m=s.accounts,s.members
     # One stable person ID per professional, regardless of number of channels.
-    people=select(p.c.person_id.label('id'),func.min(p.c.name).label('label'),literal('person').label('kind'),func.min(p.c.title).label('subtitle'),func.min(p.c.account_id).label('account_id')).group_by(p.c.person_id)
-    companies=select(a.c.id,a.c.label,literal('company'),a.c.stage,a.c.id).where(a.c.active.is_(True),blocked(a.c.id))
+    people=select(p.c.person_id.label('id'),func.min(p.c.name).label('label'),literal('person').label('kind'),func.min(p.c.title).label('subtitle'),func.min(p.c.account_id).label('account_id')).group_by(p.c.person_id).where(current_version().is_(None))
+    companies=select(a.c.id,a.c.label,literal('company'),a.c.stage,a.c.id).where(a.c.active.is_(True),blocked(a.c.id),current_version().is_(None))
+    rn,rc=research.nodes,research.claims
+    # Active sales account link when available, never fabricate a record.
+    account_link=select(func.min(rc.c.object_id)).select_from(rc).join(a,a.c.id==rc.c.object_id).where(rc.c.subject_id==rn.c.id,rc.c.version==current_version(),rc.c.relation_kind=='research_role',rc.c.basis.in_(('observed','corroborated')),a.c.active.is_(True),blocked(a.c.id)).correlate(rn).scalar_subquery()
+    market_people=select(rn.c.id,rn.c.label,literal('person'),rn.c.title,account_link).where(rn.c.kind=='research_person',rn.c.version==current_version(),blocked(rn.c.id))
+    market_companies=select(rn.c.id,rn.c.label,literal('company'),rn.c.title,a.c.id).select_from(rn).outerjoin(a,and_(a.c.id==rn.c.id,a.c.active.is_(True),blocked(a.c.id))).where(rn.c.kind=='research_company',rn.c.version==current_version(),blocked(rn.c.id))
     team=select((literal('member:')+m.c.subject),m.c.label,literal('stakeholder'),literal('Sales representative'),literal(None)).where(m.c.active.is_(True),m.c.subject!=u['sub'])
     owner=select(literal('member:'+u['sub']),literal('Workspace owner'),literal('stakeholder'),literal('Owner'),literal(None))
-    return union_all(people,companies,team,owner).cte('graph_nodes')
+    return union_all(people,companies,market_people,market_companies,team,owner).cte('graph_nodes')
 
 def latest_manual():
     t=s.graph_connections
@@ -75,9 +85,12 @@ def edge_catalog(p,n):
     activity=select(p.c.person_id,literal('member:')+act.c.actor,literal('contacted_by'),func.count(),literal('Recorded contact activity'),func.max(act.c.at),literal(''),literal(0)).join(act,and_(act.c.contact_id==p.c.id,act.c.account_id==p.c.account_id)).where(act.c.kind=='contact').group_by(p.c.person_id,act.c.actor)
     t=latest_manual()
     manual=select(t.c.source,t.c.target,t.c.kind,t.c.strength,t.c.provenance,t.c.at,t.c.id,t.c.version)
-    all_edges=union_all(work,assigned,activity,manual).cte('graph_edges')
+    r=research.claims
+    research_edges=select(r.c.subject_id,r.c.object_id,r.c.relation_kind,literal(1),r.c.source_host,func.coalesce(r.c.checked,''),literal(''),literal(0),r.c.id,r.c.basis,r.c.status,r.c.period,r.c.directed).where(r.c.version==current_version(),r.c.relation_kind.is_not(None))
+    blank=(literal('').label('claim_id'),literal('').label('basis'),literal('').label('status'),literal('').label('period'),literal(True).label('directed'))
+    all_edges=union_all(*(q.add_columns(*blank) for q in (work,assigned,activity,manual)),research_edges).cte('graph_edges')
     src=n.alias('source_node');dst=n.alias('target_node')
-    return select(all_edges).join(src,src.c.id==all_edges.c.source).join(dst,dst.c.id==all_edges.c.target).cte('graph_valid_edges')
+    return select(all_edges).select_from(all_edges).join(src,src.c.id==all_edges.c.source).join(dst,dst.c.id==all_edges.c.target).cte('graph_valid_edges')
 
 def internal_ids(c,n,ids):
     # Opaque stakeholder handles do not reveal identity-provider subject strings.
@@ -98,13 +111,17 @@ def edge(row):
             r=json.loads(proof).get('role',{});url=urlsplit(r.get('source',''))
             source={'kind':'published role evidence','detail':url.hostname or 'Role evidence recorded','checked':r.get('checked'),'period':r.get('period'),'basis':r.get('basis')}
         except (ValueError,TypeError,AttributeError):source={'kind':'sales projection','detail':'Attributed employer record'}
-    return {'id':row['manual_id'] or digest([row['source'],row['target'],kind])[:32], 'source':public_id(row['source']),'target':public_id(row['target']),'kind':kind,'directed':MANUAL.get(kind,True),'weight':row['weight'],'provenance':source,'at':row['at'] or None,'manual':bool(row['manual_id']),'version':row['version']}
+    if row['claim_id']:
+        source={'kind':'research evidence (not adjudicated)' if row['status']=='pending' else 'research evidence','detail':proof,'checked':row['at'],'period':row['period'],'basis':row['basis'],'status':row['status']}
+    return {'id':row['manual_id'] or row['claim_id'] or digest([row['source'],row['target'],kind])[:32], 'source':public_id(row['source']),'target':public_id(row['target']),'kind':kind,'directed':bool(row['directed']) if row['claim_id'] else MANUAL.get(kind,True),'weight':row['weight'],'provenance':source,'at':row['at'] or None,'manual':bool(row['manual_id']),'version':row['version']}
 
 def graph(c,u,body):
     p=eligible();n=catalog(u,p);e=edge_catalog(p,n)
     base=select(n).where(n.c.kind!='company' if not body.companies else literal(True))
     edge_base=select(e).where(e.c.kind.in_(body.types))
-    if not body.companies:edge_base=edge_base.where(~e.c.kind.in_(('works_at','assigned_to')))
+    if not body.companies:
+        people_only=select(n.c.id).where(n.c.kind!='company')
+        edge_base=edge_base.where(e.c.source.in_(people_only),e.c.target.in_(people_only))
     focus=internal_ids(c,n,[body.focus]).get(body.focus) if body.focus else None
     if body.focus and (not focus or not c.execute(base.where(n.c.id==focus)).first()):raise HTTPException(404,'Graph node unavailable')
     next_offset=None
@@ -136,7 +153,7 @@ def graph(c,u,body):
     refs=c.execute(edge_base.where(e.c.source.in_(selected),e.c.target.in_(selected)).order_by(e.c.kind,e.c.source,e.c.target).limit(MAX_EDGES+1)).mappings().all()
     truncated=truncated or len(refs)>MAX_EDGES
     edges=[edge(r) for r in refs[:MAX_EDGES] if public_id(r['source']) in allowed and public_id(r['target']) in allowed]
-    return {'nodes':nodes,'edges':edges,'next':next_offset,'truncated':truncated,'offset':body.offset,'focus':body.focus}
+    return {'nodes':nodes,'edges':edges,'next':next_offset,'truncated':truncated,'offset':body.offset,'focus':body.focus,'research_version':c.execute(select(current_version())).scalar_one()}
 
 def attach(app,store,admin,log):
     @app.post('/v1/sales/graph/search')

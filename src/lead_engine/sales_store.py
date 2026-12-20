@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import (Table, Column, String, Text, Integer, Boolean, ForeignKey,
                         Index, CheckConstraint, select, update, text)
 from .store import m, Store, now
+from . import market_research_store as market
 
 members = Table('sales_members', m,
     Column('subject', String(200), primary_key=True),
@@ -185,6 +186,9 @@ def check_sales_principal(store, core):
         names={r[0] for r in c.execute(text("SELECT relname FROM pg_class JOIN pg_namespace n ON n.oid=relnamespace WHERE n.nspname='public' AND relrowsecurity AND relname LIKE 'sales_%'"))}
         if names != {t.name for t in TABLES + ACTIVITY_TABLES + AUTH_TABLES + GRAPH_TABLES}:
             raise RuntimeError('Sales row-level security missing')
+        for table in market.READ_TABLES:
+            if not c.execute(text("SELECT has_table_privilege(current_user,:name,'SELECT') AND NOT has_table_privilege(current_user,:name,'INSERT') AND NOT has_table_privilege(current_user,:name,'UPDATE') AND NOT has_table_privilege(current_user,:name,'DELETE') AND (SELECT relrowsecurity FROM pg_class WHERE oid=to_regclass(:name))"),{'name':'public.'+table.name}).scalar_one():raise RuntimeError('Unsafe market research grant')
+        if c.execute(text("SELECT has_table_privilege(current_user,'public.market_research_archives','SELECT')")).scalar_one():raise RuntimeError('Unsafe archive access')
         if not c.execute(text("""SELECT has_table_privilege(current_user,'public.sales_employee_credentials','SELECT')
             AND has_table_privilege(current_user,'public.sales_employee_credentials','INSERT')
             AND has_table_privilege(current_user,'public.sales_employee_credentials','UPDATE')
