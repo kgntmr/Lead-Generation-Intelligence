@@ -14,7 +14,7 @@ from lead_engine import agent_research as research
 from lead_engine import agent_studio
 from lead_engine import agent_web as web
 from lead_engine import studio_model
-from lead_engine.acquisition import HTTPStatusError
+from lead_engine.acquisition import AccessDenied, HTTPStatusError
 from lead_engine.search_manager import Batch
 
 APPROVAL = {'approved_by': 'owner', 'permission_ref': 'synthetic-test', 'expires_at': '2099-01-01T00:00:00+00:00',
@@ -341,7 +341,7 @@ def test_fetcher_honours_robots_and_paces_each_host(approval):
     assert f.get(SITE).raw is not None and f.get(SITE + 'about-us/').raw is not None
     assert sleeps and all(s > 0 for s in sleeps)
     g = web.Fetcher(approval, deadline=1e9, transport=fetch_factory({}), clock=tick, sleep=lambda s: None)
-    assert g.get('https://unreachable.example.ie/').failure in ('robots_unavailable_or_restrictive', 'http_404')
+    assert g.get('https://unreachable.example.ie/').failure == 'http_404'
 
 
 # --------------------------------------------------------------------------- W04/W09/W10
@@ -632,3 +632,99 @@ def test_old_company_page_date_is_unknown_but_old_article_is_historical():
     ('Example Foods runs on Sage 200', 'live')])
 def test_replaced_needs_explicit_move_away_wording(text, status):
     assert _validated(text, field='erp_system', product='Sage 200')[0]['status'] == status
+
+
+def _scripted_fetch(script, log):
+    """URL -> list of outcomes (bytes or exception), consumed in order; the last one repeats."""
+    def fetch(p, runtime, max_bytes=None, deadline=None, timeout=None):
+        log.append((p['url'], timeout))
+        steps = script.get(p['url'], [HTTPStatusError(404)])
+        step = steps.pop(0) if len(steps) > 1 else steps[0]
+        if isinstance(step, Exception):
+            raise step
+        return (step, {}) if isinstance(step, bytes) else (None, {'redirect_target': step})
+    return fetch
+
+
+ROBOTS, HOME = SITE + 'robots.txt', PAGES[SITE]
+WWW = 'https://www.examplefoods.ie/'
+ALLOW = b'User-agent: *\nAllow: /\n'
+
+
+@pytest.mark.parametrize('first,failure,requests', [
+    ([TimeoutError(), ALLOW], None, 2), ([OSError('unreachable'), ALLOW], None, 2), ([HTTPStatusError(503), ALLOW], None, 2),
+    ([TimeoutError()], 'robots_timeout', 2), ([HTTPStatusError(503)], 'robots_server_error', 2),
+    ([AccessDenied(403)], 'robots_denied', 1), ([AccessDenied(429)], 'robots_denied', 1),
+    ([HTTPStatusError(202)], 'robots_challenge', 1), ([ValueError('Compressed payload rejected')], 'robots_unreadable', 1),
+    (['https://other.example.org/robots.txt'], 'robots_redirect', 1)])
+def test_robots_retry_once_only_when_unreachable_and_reports_the_cause(approval, first, failure, requests):
+    log = []
+    f = web.Fetcher(approval, deadline=1e9, transport=_scripted_fetch({ROBOTS: first, SITE: [HOME]}, log), sleep=lambda s: None)
+    result = f.get(SITE)
+    robots = [t for u, t in log if u == ROBOTS]
+    assert result.failure == failure and robots == [None, 25][:requests]
+    assert (SITE in [u for u, _ in log]) is (failure is None)   # an unread robots file still means no crawl
+    assert f.budget.used == len(log)
+    assert f.closed(SITE + 'other') == failure
+
+
+def test_unreachable_company_host_tries_its_www_twin_with_the_twins_own_robots(approval):
+    log = []
+    script = {ROBOTS: [OSError()], WWW + 'robots.txt': [b'User-agent: *\nDisallow: /private\n'], WWW: [HOME]}
+    f = web.Fetcher(approval, deadline=1e9, transport=_scripted_fetch(script, log), sleep=lambda s: None,
+                    company_host='examplefoods.ie')
+    result = f.get(SITE)
+    assert result.raw == HOME and result.url == WWW and f.get(SITE + 'private/x').failure == 'robots_disallowed'
+    # Not for other publishers, and never after a refusal.
+    for host, step in (('', OSError()), ('examplefoods.ie', AccessDenied(403))):
+        log.clear()
+        g = web.Fetcher(approval, deadline=1e9, transport=_scripted_fetch({ROBOTS: [step]}, log), sleep=lambda s: None,
+                        company_host=host)
+        assert g.get(SITE).raw is None and not any(u.startswith(WWW) for u, _ in log)
+
+
+def test_two_denials_close_a_host_without_spending_more_pages(approval):
+    log, base = [], 'https://filings.example.org/'
+    script = {base + 'robots.txt': [ALLOW], **{base + f'd{i}': [AccessDenied(403)] for i in range(4)}}
+    agent = make_agent(approval, [])
+    fetcher = web.Fetcher(approval, deadline=1e9, transport=_scripted_fetch(script, log), sleep=lambda s: None)
+    inv, frontier = research.Investigation(COMPANY), web.Frontier('examplefoods.ie', approval)
+    sources = [frontier.add(base + f'd{i}', 'search')[0] for i in range(4)]
+    results = [agent._open(inv, s, frontier, {}, fetcher, 1e9, []) for s in sources]
+    assert [r['detail'] for r in results] == ['access_denied_403'] * 2 + ['host_closed'] * 2
+    assert inv.pages == 2 and not frontier.pending() and len([u for u, _ in log if u[-2] == 'd']) == 2
+
+
+def test_dual_stack_hosts_use_ipv4_first_and_every_address_must_be_public():
+    from lead_engine.acquisition import public_ips
+    answer = lambda *ips: lambda *a, **k: [(0, 0, 0, '', (ip, 443)) for ip in ips]
+    assert public_ips('x.example', answer('2a01:4f8::1', '46.22.1.1'))[0] == '46.22.1.1'
+    assert public_ips('x.example', answer('2a01:4f8::1')) == ['2a01:4f8::1']
+    with pytest.raises(PermissionError):
+        public_ips('x.example', answer('46.22.1.1', 'fd00::1'))
+
+
+def test_menu_footer_and_nested_links_are_candidates():
+    page = b"""<html><body><header><nav class="menu"><ul><li><a href="/about-us/">About</a><ul><li>
+      <a href="/about-us/history/">History</a></li></ul></li><li><a href="/careers/">Careers</a></li></ul></nav></header>
+      <main><p>Food manufacturer in County Cork supplying retailers.</p></main>
+      <footer><a href="/reports/annual-report.pdf">Annual report</a></footer></body></html>"""
+    doc = content.prepare_html(page, SITE)
+    assert {l['url'].removeprefix(SITE) for l in doc.links} == {'about-us/', 'about-us/history/', 'careers/',
+                                                               'reports/annual-report.pdf'}
+
+
+def test_access_check_reads_only_robots_and_homepages(monkeypatch, approval, capsys):
+    raw = json.dumps([{'case': 'A1', 'company': 'Example Foods Ltd', 'website': SITE}])
+    monkeypatch.setenv('KLI_PILOT_COHORT', raw)
+    monkeypatch.setenv('KLI_PILOT_COHORT_SHA', hashlib.sha256(raw.encode()).hexdigest())
+    monkeypatch.delenv('KLI_PILOT_SECTORS', raising=False)
+    log = []
+    monkeypatch.setattr(web.acquisition, 'fetch', _scripted_fetch({ROBOTS: [ALLOW], SITE: [HOME]}, log))
+    monkeypatch.setattr(web.acquisition, 'public_ips', lambda host: ['46.22.1.1', '2a01:4f8::1'])
+    monkeypatch.setattr(bench.time, 'sleep', lambda s: None)
+    bench.main(['access-check'])
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    first = next(r for r in rows if r.get('case') == 'A1')
+    assert first['outcome'] == 'opened' and first['addresses'] == {'ipv4': 1, 'ipv6': 1, 'old_order_was_ipv6': True}
+    assert {httpx.URL(u).path for u, _ in log} == {'/robots.txt', '/'}

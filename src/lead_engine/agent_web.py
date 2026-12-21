@@ -30,7 +30,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from . import acquisition
 from . import agent_content as content
-from .acquisition import HTTPStatusError, checked_url
+from .acquisition import AccessDenied, HTTPStatusError, checked_url
 from .discovery_scope import BLOCKED_SEGMENTS
 from .site_resolution import Approval, Budget, BudgetExhausted, SiteRobots, get_page, robots_rules
 
@@ -42,6 +42,9 @@ OUTCOMES = ('provider_unavailable', 'auth_failure', 'quota_exhausted', 'empty', 
 MAX_HTML = 2_000_000
 MAX_DOCUMENT = 8_000_000
 MAX_SITEMAP_FETCHES = 3
+ROBOTS_RETRY = ('robots_timeout', 'robots_network_error', 'robots_server_error')
+ROBOTS_RETRY_TIMEOUT = 25
+MAX_DENIALS = 2  # access refusals after which a host is not asked again for this company
 SOCIAL = {'linkedin.com', 'facebook.com', 'instagram.com', 'x.com', 'twitter.com', 'tiktok.com', 'youtube.com',
           'reddit.com', 'pinterest.com', 'threads.net', 'glassdoor.com', 'glassdoor.ie', 'glassdoor.co.uk'}
 PEOPLE_SEARCH = {'rocketreach.co', 'contactout.com', 'lusha.com', 'apollo.io', 'signalhire.com', 'hunter.io',
@@ -307,17 +310,35 @@ class Fetched:
     robots: str | None = None      # outcome of the robots.txt step
 
 
+class _Robots(SiteRobots):
+    """Per-host permission whose www/apex alias lookups use the fetcher's retry and reporting."""
+    def __init__(self, domain, host, initial, approval, budget, fetcher, owner):
+        super().__init__(domain, host, initial, approval, budget, fetcher)
+        self.owner = owner
+
+    def can_fetch(self, url, user_agent):
+        host = urlsplit(url).hostname or ''
+        if family(host) == self.domain and host not in self.rules:
+            self.rules[host] = self.owner.load_robots(host)
+        return super().can_fetch(url, user_agent)
+
+
 class Fetcher:
     """Pinned, robots-aware, paced HTTP for one company investigation."""
 
     def __init__(self, approval: AgentApproval, *, deadline: float, max_requests: int = 70,
-                 transport=None, guard=lambda: True, clock=time.monotonic, sleep=time.sleep):
+                 transport=None, guard=lambda: True, clock=time.monotonic, sleep=time.sleep, company_host: str = ''):
         self.approval = approval
         self.deadline = deadline
+        self.company_host = company_host
         self.budget = Budget(max_requests)
         self.transport = transport or acquisition.fetch
         self.guard, self.clock, self.sleep = guard, clock, sleep
         self.robots: dict[str, SiteRobots | None] = {}
+        self.reports: dict[str, dict] = {}     # exact host -> why its robots step ended as it did
+        self.twins: dict[str, str] = {}        # unreachable company host -> working www/apex twin
+        self.denials: dict[str, int] = {}
+        self.timeout = None
         self.sitemaps: dict[str, list] = {}
         self.delays: dict[str, float] = {}
         self.last: dict[str, float] = {}
@@ -338,40 +359,76 @@ class Fetcher:
         self.last[host] = self.clock()
         self.requests += 1
         policy = {**p, 'purpose': PURPOSE, 'allowed_fields': json.dumps(['company_name', 'description'])}
+        extra = {} if self.timeout is None else {'timeout': self.timeout}
         return self.transport(policy, acquisition.RuntimePolicy(live=True), max_bytes=self.max_bytes,
-                              deadline=self.deadline)
+                              deadline=self.deadline, **extra)
+
+    def load_robots(self, hostname: str, *, attempts=(None, ROBOTS_RETRY_TIMEOUT)):
+        """Robots rules of one exact host. One slower retry, only when the host could not be reached."""
+        initial, report = None, {}
+        for timeout in attempts:
+            report = {}
+            self.max_bytes, self.timeout = MAX_HTML, timeout
+            try:
+                initial = robots_rules(hostname, self.approval.approval, self.budget, self._fetch, report)
+            finally:
+                self.timeout = None
+            if initial is not None or report.get('outcome') not in ROBOTS_RETRY or self.clock() >= self.deadline:
+                break
+        if initial is not None:
+            delay = initial.crawl_delay(USER_AGENT)
+            if delay is not None and delay > 30:
+                initial, report = None, {'outcome': 'robots_crawl_delay', 'status': 200, 'detail': str(delay)}
+            elif delay is not None:
+                self.delays[family(hostname)] = max(1.0, float(delay))
+        self.reports[hostname] = report
+        return initial
 
     def rules(self, hostname: str):
         key = family(hostname)
         if key not in self.robots:
-            self.max_bytes = MAX_HTML
-            try:
-                initial = robots_rules(hostname, self.approval.approval, self.budget, self._fetch)
-            except BudgetExhausted:
-                raise
-            if initial is None:
-                self.robots[key] = None
-            else:
-                delay = initial.crawl_delay(USER_AGENT)
-                if delay is not None and delay > 30:
-                    self.robots[key] = None
-                else:
-                    if delay is not None:
-                        self.delays[key] = max(1.0, float(delay))
-                    self.robots[key] = SiteRobots(key, hostname, initial, self.approval.approval, self.budget, self._fetch)
-                    self.sitemaps[key] = [u for u in list(initial.sitemaps)[:5] if isinstance(u, str)]
+            used, initial = hostname, self.load_robots(hostname)
+            twin = key if hostname != key else 'www.' + key
+            if initial is None and key == self.company_host and \
+                    self.reports[hostname]['outcome'] in ('robots_timeout', 'robots_network_error'):
+                # The company site may answer on only one of example.ie / www.example.ie.
+                other = self.load_robots(twin, attempts=(None,))
+                if other is not None:
+                    used, initial = twin, other
+                    self.twins[hostname] = twin
+            self.robots[key] = None if initial is None else \
+                _Robots(key, used, initial, self.approval.approval, self.budget, self._fetch, self)
+            if initial is not None:
+                self.sitemaps[key] = [u for u in list(initial.sitemaps)[:5] if isinstance(u, str)]
         return self.robots[key]
 
+    def closed(self, url: str) -> str | None:
+        """Why this host cannot be read any more in this investigation; None while it may be tried."""
+        host = urlsplit(url).hostname or ''
+        key = family(host)
+        if key in self.robots and self.robots[key] is None:
+            return self.reports.get(host, {}).get('outcome') or 'robots_unavailable'
+        return 'host_closed' if self.denials.get(key, 0) >= MAX_DENIALS else None
+
     def get(self, url: str, *, document: bool = False) -> Fetched:
+        result = self._get(url, document)
+        result.robots = self.reports.get(urlsplit(result.url).hostname or '', {}).get('outcome')
+        return result
+
+    def _get(self, url: str, document: bool) -> Fetched:
         if self.clock() >= self.deadline:
             return Fetched(url, failure='deadline')
+        host = urlsplit(url).hostname
         try:
-            host = urlsplit(url).hostname
             rules = self.rules(host)
             if rules is None:
-                return Fetched(url, failure='robots_unavailable_or_restrictive')
+                report = self.reports.get(host, {})
+                return Fetched(url, failure=report.get('outcome') or 'robots_unavailable', status=report.get('status'))
+            if host in self.twins:
+                host = self.twins[host]
+                url = urlunsplit(urlsplit(url)._replace(netloc=host))
             if not rules.can_fetch(url, USER_AGENT):
-                return Fetched(url, failure='robots_disallowed')
+                return Fetched(url, failure=self._refusal(rules, host))
             self.max_bytes = MAX_DOCUMENT if document else MAX_HTML
             redirects = []
             raw, final = get_page(url, self.approval.approval, self.budget, self._fetch, rules=rules,
@@ -379,31 +436,41 @@ class Fetcher:
             if raw is None:
                 if redirects:
                     return Fetched(final, failure='cross_site_redirect', redirect=redirects[0][1])
-                return Fetched(final, failure='not_retrieved')
-            return Fetched(final, raw=raw)
+                target = urlsplit(final).hostname
+                return Fetched(final, failure=self._refusal(rules, target) if target != host else 'not_retrieved')
+            return Fetched(final, raw=raw, status=200)
         except BudgetExhausted:
             return Fetched(url, failure='request_budget_exhausted')
         except HTTPStatusError as exc:
-            return Fetched(url, failure=f'http_{exc.status}')
+            return Fetched(url, failure=f'http_{exc.status}', status=exc.status)
         except TimeoutError:
             return Fetched(url, failure='timeout')
+        except AccessDenied as exc:
+            key = family(host)
+            self.denials[key] = self.denials.get(key, 0) + 1
+            return Fetched(url, failure=f'access_denied_{exc.status}', status=exc.status)
         except PermissionError as exc:
             text = str(exc).casefold()
             reason = ('non_public_destination' if 'non-public' in text else
-                      'scope_changed' if 'scope' in text or 'approval' in text else
-                      'access_denied_or_redirect')
+                      'scope_changed' if 'scope' in text or 'approval' in text else 'invalid_redirect')
             return Fetched(url, failure=reason)
         except ValueError as exc:
             return Fetched(url, failure='payload_too_large' if 'limit' in str(exc).casefold() else 'invalid_response')
         except OSError:
             return Fetched(url, failure='network_error')
 
+    def _refusal(self, rules, host) -> str:
+        """Tell a real robots refusal from a robots file that could not be read."""
+        if rules.rules.get(host) is not None:
+            return 'robots_disallowed'
+        return self.reports.get(host, {}).get('outcome') or 'robots_unavailable'
+
     def sitemap(self, hostname: str) -> tuple[list[str], str | None]:
         """Page URLs from a host's sitemaps (robots-listed first, then /sitemap.xml)."""
         key = family(hostname)
         try:
             if self.rules(hostname) is None:
-                return [], 'robots_unavailable_or_restrictive'
+                return [], self.closed(f'https://{hostname}/')
         except BudgetExhausted:
             return [], 'request_budget_exhausted'
         candidates = [u for u in self.sitemaps.get(key, []) if family(urlsplit(u).hostname) == key]

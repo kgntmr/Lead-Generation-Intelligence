@@ -529,7 +529,8 @@ class Agent:
         begin = self.clock()
         deadline = begin + max(0.0, self.limits.seconds - inv.elapsed)
         fetcher = web.Fetcher(self.approval, deadline=deadline, max_requests=self.limits.http_requests,
-                              transport=self.fetch_transport, guard=guard, clock=self.clock, sleep=self.sleep)
+                              transport=self.fetch_transport, guard=guard, clock=self.clock, sleep=self.sleep,
+                              company_host=company_host)
         search = None
         ctx = evidence.Context(inv.company['company'], tuple(inv.company.get('aliases') or ()), company_host,
                                documents, frontier.items, self.today)
@@ -728,6 +729,12 @@ class Agent:
                 'note': 'Snippets are locators only; open a source to obtain citable passages.',
                 '_progress': bool(found)}
 
+    @staticmethod
+    def _close_host(frontier, host, reason):
+        for s in frontier.items.values():
+            if s.host == host and s.status == 'pending':
+                s.status, s.detail = 'failed', reason
+
     def _open(self, inv, source, frontier, documents, fetcher, deadline, gaps_open):
         if inv.pages >= self.limits.pages:
             return {'outcome': 'page_limit_reached', 'source': source.sid}
@@ -737,6 +744,12 @@ class Agent:
                     'note': 'Use inspect_evidence to read more of this source.'}
         if source.status == 'failed':
             return {'outcome': 'retrieval_failed', 'source': source.sid, 'detail': source.detail}
+        refusal = fetcher.closed(source.url)
+        if refusal:
+            # The host already refused this investigation: no request, no page spent, nothing left to offer.
+            self._close_host(frontier, source.host, refusal)
+            return {'outcome': 'retrieval_failed', 'source': source.sid, 'detail': refusal,
+                    'note': 'this site cannot be read for this company; use another publisher'}
         inv.pages += 1
         result = fetcher.get(source.url, document=source.document)
         doc, failure = (None, result.failure) if result.raw is None else web.prepare(result.raw, source.url)
@@ -747,6 +760,8 @@ class Agent:
             source.status, source.detail = 'failed', result.failure
             inv.fetch_failures[result.failure] = inv.fetch_failures.get(result.failure, 0) + 1
             obs = {'outcome': 'retrieval_failed', 'source': source.sid, 'detail': result.failure}
+            if refusal := fetcher.closed(source.url):
+                self._close_host(frontier, source.host, refusal)
             if result.redirect:
                 item, status = frontier.add(result.redirect, 'redirect', 'redirect target of ' + source.sid,
                                             parent=source.sid, depth=source.depth)
@@ -758,6 +773,8 @@ class Agent:
             inv.fetch_failures[failure] = inv.fetch_failures.get(failure, 0) + 1
             return {'outcome': 'retrieval_failed', 'source': source.sid, 'detail': failure}
         source.status = 'opened'
+        if frontier.key(result.url) == frontier.key(source.url):
+            source.url = result.url  # cite the www/apex address that actually answered
         source.document = source.document or doc.kind in ('pdf', 'office_xml')
         documents[source.sid] = doc
         added = []

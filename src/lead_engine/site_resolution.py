@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit, urljoin
 import hashlib, json, os, re
 from sqlalchemy import select
-from .acquisition import HTTPStatusError, RuntimePolicy, fetch as default_fetch
+from .acquisition import AccessDenied, HTTPStatusError, RuntimePolicy, fetch as default_fetch
 from .production_store import utcnow, aware
 from .store import claims, entities, key, legal_name, sources, snapshots, runs
 from .site_identity import candidate_domains, verify_site, record_website
@@ -131,24 +131,52 @@ def get_page(url, approval, budget, fetcher, *, rules=None, redirect_candidates=
     return None, url
 
 
-def robots_rules(domain, approval, budget, fetcher):
+def robots_rules(domain, approval, budget, fetcher, report=None):
     """RFC 9309: a 4xx (other than auth) robots response means no restrictions;
-    an unreachable or erroring robots file means do not crawl."""
+    an unreachable or erroring robots file means do not crawl.
+
+    ``report`` (optional dict) receives why: outcome, status and a short detail."""
     from protego import Protego
+
+    def note(outcome, status=None, detail=None):
+        if report is not None:
+            report.update(outcome=outcome, status=status, detail=detail)
     try:
         raw, _ = get_page(f'https://{domain}/robots.txt', approval, budget, fetcher)
     except HTTPStatusError as exc:
         if 400 <= exc.status < 500 and exc.status not in {401, 403, 429}:
+            note('robots_absent', exc.status)
             return Protego.parse('')
+        note('robots_challenge' if exc.status == 202 else 'robots_server_error' if exc.status >= 500 else
+             'robots_unreadable', exc.status)
         return None
-    except (PermissionError, OSError, ValueError, TimeoutError):
+    except AccessDenied as exc:
+        note('robots_denied', exc.status)
         return None
-    if raw is None or len(raw) > 500000:
+    except PermissionError as exc:
+        note('robots_redirect' if 'redirect' in str(exc) else 'robots_refused_by_policy', None, str(exc)[:80])
+        return None
+    except TimeoutError as exc:
+        note('robots_timeout', None, str(exc)[:80])
+        return None
+    except OSError as exc:
+        note('robots_network_error', None, f'{type(exc).__name__}: {exc}'[:120])
+        return None
+    except ValueError as exc:
+        note('robots_unreadable', None, str(exc)[:80])
+        return None
+    if raw is None:
+        note('robots_redirect', None, 'cross-site redirect')
+        return None
+    if len(raw) > 500000:
+        note('robots_unreadable', 200, 'too large')
         return None
     try:
         text = raw.decode('utf-8-sig')
     except UnicodeError:
+        note('robots_unreadable', 200, 'not utf-8')
         return None
+    note('robots_read', 200)
     if '<html' in text[:500].casefold() or '\x00' in text:
         return Protego.parse('')
     return Protego.parse(text)

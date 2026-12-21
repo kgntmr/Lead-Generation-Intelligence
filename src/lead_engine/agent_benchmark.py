@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 import httpx
 
 from . import agent_discipline as discipline
+from . import acquisition
 from . import agent_research as research
 from . import agent_web as web
 from . import studio_model
@@ -263,6 +264,43 @@ def preflight():
          cases=[r['case'] for r in rows])
 
 
+ACCESS_HOSTS = ('https://core.cro.ie/', 'https://leap.epa.ie/')
+
+
+def access_check():
+    """Robots and homepage only, once per site: why a site can or cannot be read. No model or search calls."""
+    approval = web.configured()
+    if approval is None:
+        raise SystemExit(json.dumps({'event': 'approval_missing'}))
+    rows, digest, _ = cohort()
+    targets = [(r['case'], r['website']) for r in rows] + [('PUBLIC', u) for u in ACCESS_HOSTS]
+    emit('access_check_start', sites=len(targets), cohort_sha256_prefix=digest[:8])
+    outcomes = {}
+    for case, url in targets:
+        if not url:
+            emit('access_check', case=case, outcome='no_website')
+            continue
+        host = httpx.URL(url).host
+        try:
+            ips = acquisition.public_ips(host)
+            addresses = {'ipv4': sum(':' not in ip for ip in ips), 'ipv6': sum(':' in ip for ip in ips)}
+            # Before IPv4-first ordering the fetcher used the first address in plain text order.
+            addresses['old_order_was_ipv6'] = ':' in sorted(ips)[0]
+        except (OSError, PermissionError) as exc:
+            addresses = {'failure': f'{type(exc).__name__}: {exc}'[:120]}
+        fetcher = web.Fetcher(approval, deadline=time.monotonic() + 150, max_requests=12, company_host=web.family(host))
+        began = time.monotonic()
+        result = fetcher.get(url)
+        doc, failure = (None, result.failure) if result.raw is None else web.prepare(result.raw, result.url)
+        outcome = failure or 'opened'
+        outcomes[outcome] = outcomes.get(outcome, 0) + 1
+        emit('access_check', case=case, url=url, final_url=result.url, outcome=outcome, status=result.status,
+             robots=fetcher.reports, twin=fetcher.twins or None, addresses=addresses, requests=fetcher.requests,
+             bytes=len(result.raw or b''), passages=len(doc.passages) if doc else 0, links=len(doc.links) if doc else 0,
+             seconds=round(time.monotonic() - began, 1))
+    emit('access_check_summary', outcomes=outcomes)
+
+
 def company_share(remaining: float, left: int, cap: float, headroom: float) -> float:
     """Spendable even share of what is left, plus one worst-case call reservation of headroom.
 
@@ -440,8 +478,10 @@ def main(argv=None):
         run()
     elif command == 'smoke':
         smoke()
+    elif command == 'access-check':
+        access_check()
     else:
-        raise SystemExit('usage: python -m lead_engine.agent_benchmark preflight|smoke|run')
+        raise SystemExit('usage: python -m lead_engine.agent_benchmark preflight|access-check|smoke|run')
 
 
 if __name__ == '__main__':
