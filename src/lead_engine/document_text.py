@@ -46,6 +46,24 @@ def extract(raw):
     if sum(len(x[1]) for x in result)>200000:raise ValueError('PDF text limit')
     return result
 
+def extract_partial(raw,max_pages=40,max_text=195000,cpu_seconds=4.5):
+    """First pages of a long or slightly malformed PDF, plus a final ['pages', 'read/total'] row.
+
+    Used only by the research agent. Encrypted files stay rejected; no OCR.
+    """
+    import time
+    from pypdf import PdfReader
+    if len(raw)>10_000_000 or not raw.startswith(b'%PDF-'):raise ValueError('PDF limit')
+    reader=PdfReader(io.BytesIO(raw),strict=False)
+    if reader.is_encrypted:raise ValueError('PDF encrypted')
+    total=len(reader.pages);result=[];size=0
+    for i in range(min(total,max_pages)):
+        if result and time.process_time()>cpu_seconds:break
+        content=reader.pages[i].extract_text() or ''
+        if size+len(content)>max_text:break
+        size+=len(content);result.append([f'page {i+1}',content])
+    return result+[['pages',f'{len(result)}/{total}']]
+
 def main():
     import resource
     resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))
@@ -55,6 +73,7 @@ def main():
     raw=sys.stdin.buffer.read(10_000_001)
     kind=sys.argv[1] if len(sys.argv)==2 else 'pdf'
     if kind=='pdf':result=extract(raw)
+    elif kind=='pdf_partial':result=extract_partial(raw)
     elif kind=='office_xml':
         from .public_document import office_blocks
         result=office_blocks(raw)

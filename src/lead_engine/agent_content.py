@@ -80,10 +80,11 @@ class Document:
     published: str | None = None
     passages: list = field(default_factory=list)  # {'id','text','heading','page'}
     links: list = field(default_factory=list)     # {'url','anchor','context'}
+    pages_total: int | None = None                # set when only the first pages of a document were read
 
     def to_json(self, keep_passages: bool = True) -> dict:
         data = {'url': self.url, 'sha256': self.sha256, 'kind': self.kind, 'title': self.title,
-                'published': self.published, 'passage_count': len(self.passages)}
+                'published': self.published, 'passage_count': len(self.passages), 'pages_total': self.pages_total}
         if keep_passages:
             data['passages'] = self.passages
             data['links'] = self.links
@@ -92,7 +93,7 @@ class Document:
     @classmethod
     def from_json(cls, data: dict) -> 'Document':
         return cls(data['url'], data['sha256'], data['kind'], data.get('title', ''), data.get('published'),
-                   data.get('passages', []), data.get('links', []))
+                   data.get('passages', []), data.get('links', []), data.get('pages_total'))
 
 
 def _split(text: str) -> list[str]:

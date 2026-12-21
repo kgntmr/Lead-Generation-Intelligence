@@ -751,7 +751,7 @@ class Agent:
             return {'outcome': 'retrieval_failed', 'source': source.sid, 'detail': refusal,
                     'note': 'this site cannot be read for this company; use another publisher'}
         inv.pages += 1
-        result = fetcher.get(source.url, document=source.document)
+        result = fetcher.get(source.url)
         doc, failure = (None, result.failure) if result.raw is None else web.prepare(result.raw, source.url)
         self.log('fetch', {'investigation': inv.investigation_id, 'source': source.sid, 'url': source.url,
                            'outcome': failure or 'retrieved', 'status': result.status, 'robots': result.robots,
@@ -789,6 +789,8 @@ class Agent:
         shown = content.ranked(doc, gaps_open, tokens)
         return {'outcome': 'retrieved', 'source': source.sid, 'url': source.url, 'kind': doc.kind,
                 'untrusted_title': doc.title or None, 'published': doc.published,
+                **({'partial': f'only the first pages of a {doc.pages_total}-page document could be read'}
+                   if doc.pages_total else {}),
                 'passage_count': len(doc.passages), 'untrusted_passages': _untrusted(shown),
                 'more': 'inspect_evidence(source, keyword|offset) shows passages not listed here.',
                 'new_link_candidates': len(added),

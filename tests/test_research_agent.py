@@ -728,3 +728,55 @@ def test_access_check_reads_only_robots_and_homepages(monkeypatch, approval, cap
     first = next(r for r in rows if r.get('case') == 'A1')
     assert first['outcome'] == 'opened' and first['addresses'] == {'ipv4': 1, 'ipv6': 1, 'old_order_was_ipv6': True}
     assert {httpx.URL(u).path for u, _ in log} == {'/robots.txt', '/'}
+
+
+def _pdf(pages, filler=0):
+    """Small valid PDF with one line of text per page."""
+    objs = ['<< /Type /Catalog /Pages 2 0 R >>',
+            f'<< /Type /Pages /Kids [{" ".join(f"{4 + 2 * i} 0 R" for i in range(pages))}] /Count {pages} >>',
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+    for i in range(pages):
+        text = f'BT /F1 12 Tf 72 720 Td (Page {i + 1}: Example Foods annual report statement number {i + 1}.) Tj ET'
+        objs += [f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {5 + 2 * i} 0 R '
+                 '/Resources << /Font << /F1 3 0 R >> >> >>', f'<< /Length {len(text)} >>\nstream\n{text}\nendstream']
+    out, offsets = b'%PDF-1.4\n' + b'%' + b'x' * filler + b'\n', []
+    for n, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f'{n} 0 obj\n{body}\nendobj\n'.encode()
+    xref = len(out)
+    out += f'xref\n0 {len(objs) + 1}\n0000000000 65535 f \n'.encode() + b''.join(f'{o:010d} 00000 n \n'.encode() for o in offsets)
+    return out + f'trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode()
+
+
+def test_long_pdf_is_read_in_part_for_the_agent_and_still_rejected_elsewhere():
+    from lead_engine.document_sandbox import parse_document
+    doc, failure = web.prepare(_pdf(60), SITE + 'report')
+    assert failure is None and doc.pages_total == 60 and doc.passages[-1]['page'] == 'page 40'
+    assert content.Document.from_json(doc.to_json()).pages_total == 60
+    assert web.prepare(_pdf(3), SITE + 'report')[0].pages_total is None
+    with pytest.raises(ValueError):
+        parse_document(_pdf(60), 'pdf')
+    broken = _pdf(3).replace(b'startxref\n', b'startxref\n9')
+    assert len(web.prepare(broken, SITE + 'report')[0].passages) == 3
+
+
+def test_download_type_is_judged_by_content_not_by_the_address(approval):
+    url, big = SITE + 'download?id=7', _pdf(2, filler=3_000_000)
+    html = b'<html><body><p>' + b'Example Foods makes food. ' * 90_000 + b'</p></body></html>'
+    limits = []
+
+    def fetch(p, runtime, max_bytes=None, deadline=None):
+        limits.append(max_bytes)
+        return {ROBOTS: ALLOW, url: big, SITE: html}[p['url']], {}
+    f = web.Fetcher(approval, deadline=1e9, transport=fetch, sleep=lambda s: None)
+    assert web.prepare(f.get(url).raw, url)[0].kind == 'pdf'
+    assert web.prepare(f.get(SITE).raw, SITE) == (None, 'payload_too_large')
+    assert limits == [web.MAX_HTML, 10_000_000, 10_000_000]
+
+
+def test_partial_document_is_announced_to_the_model(approval):
+    agent, inv, frontier = make_agent(approval, []), research.Investigation(COMPANY), web.Frontier('examplefoods.ie', approval)
+    source, _ = frontier.add(SITE + 'report.pdf', 'link')
+    fetcher = web.Fetcher(approval, deadline=1e9, sleep=lambda s: None,
+                          transport=_scripted_fetch({ROBOTS: [ALLOW], SITE + 'report.pdf': [_pdf(60)]}, []))
+    assert '60-page' in agent._open(inv, source, frontier, {}, fetcher, 1e9, [])['partial']

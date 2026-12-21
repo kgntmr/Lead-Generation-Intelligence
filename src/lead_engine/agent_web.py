@@ -40,7 +40,7 @@ PROVIDERS = ('parallel', 'you', 'mwmbl')
 OUTCOMES = ('provider_unavailable', 'auth_failure', 'quota_exhausted', 'empty', 'policy_excluded',
             'duplicate', 'locators_found', 'retrieval_failed', 'evidence_recovered')
 MAX_HTML = 2_000_000
-MAX_DOCUMENT = 8_000_000
+MAX_DOCUMENT = 10_000_000  # any download; HTML and text above MAX_HTML are refused once the type is known
 MAX_SITEMAP_FETCHES = 3
 ROBOTS_RETRY = ('robots_timeout', 'robots_network_error', 'robots_server_error')
 ROBOTS_RETRY_TIMEOUT = 25
@@ -410,12 +410,12 @@ class Fetcher:
             return self.reports.get(host, {}).get('outcome') or 'robots_unavailable'
         return 'host_closed' if self.denials.get(key, 0) >= MAX_DENIALS else None
 
-    def get(self, url: str, *, document: bool = False) -> Fetched:
-        result = self._get(url, document)
+    def get(self, url: str) -> Fetched:
+        result = self._get(url)
         result.robots = self.reports.get(urlsplit(result.url).hostname or '', {}).get('outcome')
         return result
 
-    def _get(self, url: str, document: bool) -> Fetched:
+    def _get(self, url: str) -> Fetched:
         if self.clock() >= self.deadline:
             return Fetched(url, failure='deadline')
         host = urlsplit(url).hostname
@@ -429,7 +429,7 @@ class Fetcher:
                 url = urlunsplit(urlsplit(url)._replace(netloc=host))
             if not rules.can_fetch(url, USER_AGENT):
                 return Fetched(url, failure=self._refusal(rules, host))
-            self.max_bytes = MAX_DOCUMENT if document else MAX_HTML
+            self.max_bytes = MAX_DOCUMENT  # a PDF address need not end in .pdf, so the type is judged after download
             redirects = []
             raw, final = get_page(url, self.approval.approval, self.budget, self._fetch, rules=rules,
                                   redirect_candidates=redirects)
@@ -500,9 +500,9 @@ class Fetcher:
 
 def read_document(raw: bytes, url: str, kind: str):
     """Parse a PDF/Office document in the network-isolated sandbox into passages."""
-    from .document_sandbox import parse_document
+    from .document_sandbox import parse_document, parse_partial_pdf
     try:
-        pages = parse_document(raw, kind)
+        pages, total = parse_partial_pdf(raw) if kind == 'pdf' else (parse_document(raw, kind), None)
     except (ValueError, RuntimeError, OSError) as exc:
         text = str(exc).casefold()
         reason = ('document_timeout' if 'timed out' in text else
@@ -510,6 +510,7 @@ def read_document(raw: bytes, url: str, kind: str):
                   'document_rejected')
         return None, reason
     doc = content.prepare_pages(pages, raw, url, kind)
+    doc.pages_total = total if total is not None and total > len(pages) else None
     return (doc, None) if doc.passages else (None, 'document_without_text')
 
 
@@ -518,6 +519,8 @@ def prepare(raw: bytes, url: str):
     kind = content.sniff(raw)
     if kind in ('pdf', 'office_xml'):
         return read_document(raw, url, kind)
+    if len(raw) > MAX_HTML:
+        return None, 'payload_too_large'
     if kind == 'html':
         doc = content.prepare_html(raw, url)
     elif kind == 'text':

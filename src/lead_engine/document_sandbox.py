@@ -75,8 +75,16 @@ def isolate_network():
         lib.seccomp_release(ctx)
 
 
+def parse_partial_pdf(raw):
+    """(pages, total page count): the first 40 pages of a longer PDF instead of a rejection."""
+    rows = parse_document(raw, 'pdf_partial')
+    if not rows or rows[-1][0] != 'pages':
+        raise ValueError('Invalid document extraction result')
+    return rows[:-1], int(rows[-1][1].split('/')[1])
+
+
 def parse_document(raw, kind):
-    if kind not in {'pdf', 'office_xml'} or len(raw) > MAX_INPUT:
+    if kind not in {'pdf', 'pdf_partial', 'office_xml'} or len(raw) > MAX_INPUT:
         raise ValueError('Document input limit')
     ocr = kind == 'pdf' and os.environ.get('KW_PDF_OCR_ENABLED') == '1'
     with tempfile.TemporaryDirectory(prefix='kw-document-') as scratch:
