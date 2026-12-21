@@ -383,6 +383,14 @@ async function studioView(current){
             details.append(el('p','Numeric target fit: '+label(ctx.numeric_fit)+' (not buying intent)','small muted'));
             details.append(el('p',ctx.observed_role_people+' observed role identities · '+ctx.pending_role_people+' pending · '+ctx.conflicting_role_people+' conflicting · '+ctx.historical_role_people+' historical','small muted'));
             const ch=ctx.eligible_direct_people_by_channel;details.append(el('p','Eligible existing direct channels: '+ch.mobile+' mobile · '+ch.email+' email · '+ch.office+' office (distinct people per type)','small muted'));
+            if(ctx.contact_evidence_coverage){
+              const contacts=el('details');contacts.append(el('summary','Contact evidence freshness'));
+              for(const [kind,v] of Object.entries(ctx.contact_evidence_coverage)){
+                contacts.append(el('p',label(kind)+': '+v.current_projected+' current projected · '+v.review_required+' needs review · '+v.stale+' stale · '+v.historical+' historical · '+v.unresolved+' unresolved','small muted'));
+              }
+              contacts.append(el('p','Distinct people per category; categories may overlap. Mailbox status is not inferred. Separate authorised Reacher history is reviewed privately using the portable Studio command.','small muted'));
+              details.append(contacts);
+            }
             details.append(el('p',ctx.existing_company_relationship_claims+' company relationship claims · Company fallbacks: '+(ctx.company_fallback_types.map(label).join(', ')||'None recorded'),'small muted'));
             if(ctx.professional_evidence_action)details.append(el('p',label(ctx.professional_evidence_action)+' · Existing evidence only; no new contact collection.','small muted'));
             if(ctx.account_review_available)details.append(btn('Review existing account evidence',()=>openAccount(company.company_id).catch(e=>toast(e.message,true))));

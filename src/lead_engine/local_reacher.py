@@ -1,6 +1,6 @@
 """One reviewed work address per invocation, sent to loopback Reacher only."""
 import argparse
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 import os
 from types import SimpleNamespace
@@ -11,7 +11,7 @@ from sqlalchemy import select, text
 from .email_patterns import business_email
 from .independent import eligible
 from .mail_routing import check
-from .production_store import utcnow, verification_results
+from .production_store import utcnow, aware, verification_results
 from .reacher_evidence import interpret
 from .store import key, Store
 
@@ -107,13 +107,45 @@ def assess(store, claim_id, secret, *, resolver=None, transport=None):
         raise RuntimeError('Local check incomplete, review before retrying') from None
 
 
+def history(store,claim_id):
+    """Read existing receipts for one currently eligible reviewed claim.
+
+    Uses the verifier's existing access, never crosses into sales graph IDs
+    and never dispatches, resolves DNS, exports an address or changes a row.
+    """
+    from .studio_p3 import history_report
+    scope=SimpleNamespace(controlled_only=False,business_claim_ids=(claim_id,))
+    with store.engine.connect() as c:
+        eligible(store,c,claim_id,scope)
+        rows=c.execute(select(verification_results).where(
+            verification_results.c.candidate_claim==claim_id,
+            verification_results.c.provider.in_((PROVIDER,PROVIDER+'-fixture'))
+        ).order_by(verification_results.c.checked_at.desc(),verification_results.c.id).limit(101)).mappings().all()
+        receipts=[]
+        for r in rows[:100]:
+            v=json.loads(r['result'])
+            if v.get('provider')!=r['provider'] or datetime.fromisoformat(v['checked_at'])!=aware(r['checked_at']) or datetime.fromisoformat(v['expires_at'])!=aware(r['expires_at']):
+                raise ValueError('Conflicting receipt metadata')
+            receipts.append({k:v[k] for k in ('provider','mode','mailbox','independent','checked_at','expires_at')})
+        eligible(store,c,claim_id,scope)
+    return history_report(receipts,truncated=len(rows)>100)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--claim-id',required=True)
-    parser.add_argument('--live',action='store_true',required=True,
-                        help='Allow Reacher to contact the employer mail server')
-    args = parser.parse_args()
-    print(json.dumps(assess(Store(create_schema=False),args.claim_id,os.getenv('KW_REACHER_SECRET'))))
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--live',action='store_true',help='Allow Reacher to contact the employer mail server')
+    mode.add_argument('--history',action='store_true',help='Read existing receipts only, never dispatch')
+    parser.add_argument('--output',help='Private new history file')
+    args=parser.parse_args()
+    if args.history:
+        if not args.output:parser.error('--history requires --output')
+        from .contact_benchmark import write_private
+        write_private(args.output, history(Store(create_schema=False),args.claim_id))
+    else:
+        if args.output:parser.error('--output is for --history only')
+        print(json.dumps(assess(Store(create_schema=False),args.claim_id,os.getenv('KW_REACHER_SECRET'))))
 
 
 if __name__=='__main__':

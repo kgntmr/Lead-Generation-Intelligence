@@ -117,7 +117,9 @@ def graph_context(c,ident,version):
         or_(rc.c.subject_id==ident,rc.c.object_id==ident),rc.c.relation_kind.in_(COMPANY_RELATIONS),
         rc.c.status.in_(ACTIVE),rc.c.basis.in_(('observed','corroborated')),~rc.c.subject_id.in_(blocks),~rc.c.object_id.in_(blocks),rc.c.subject_id.in_(companies),rc.c.object_id.in_(companies))).scalar_one()
     account_review_available=c.execute(select(s.accounts.c.id).where(s.accounts.c.id==ident,s.accounts.c.active.is_(True))).first() is not None
-    return {'account_review_available':account_review_available,'graph_version':version,'observed_role_people':len(observed),'pending_role_people':len(pending),'historical_role_people':len(historical),
+    from .studio_p3 import coverage
+    contact_coverage=coverage(c,ident,version,attributable,conflicting)
+    return {'contact_evidence_coverage':contact_coverage,'account_review_available':account_review_available,'graph_version':version,'observed_role_people':len(observed),'pending_role_people':len(pending),'historical_role_people':len(historical),
             'conflicting_role_people':len(conflicting),'eligible_direct_people_by_channel':{k:channels.get(k,0) for k in ('mobile','email','office')},
             'company_fallback_types':sorted(fallbacks),'existing_company_relationship_claims':relationship_count,
             'new_contact_discovery':False,

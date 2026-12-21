@@ -319,3 +319,42 @@ not retained. Suppressions apply on review and subsequent reads. Accepted
 evidence appears in the company inspector as a supplemental relationship
 proposal, never an automatic canonical edge or change to the imported graph.
 No additional network requests or sources are introduced.
+
+## P3 — existing contact evidence and separate verification history
+
+The existing owner company evidence panel adds distinct-person coverage for
+published email and attributed mobile claim records: current eligible projected
+evidence, review required, stale, historical and unresolved. Counts may overlap
+across categories (a person can have both old and current observations).
+Current projected evidence requires the exact employer, a non-conflicting role
+and an eligible current-version sales contact bound to that claim. Other
+published observations are not promoted. Restricted/shared evidence remains
+excluded, suppression is reapplied on every read, and historical or stale
+observations never become eligible channels. The existing 30-day contact
+freshness ceiling and source review_due are retained. The existing front-desk,
+email pattern and DNS/MX workflows are unchanged. Studio exposes no contact
+values in its research summary and sends none to a model.
+
+For a **separately approved existing legacy claim**, the operator can use the
+same verifier-role database connection and existing local workflow to export
+already-recorded Reacher history without making a network request:
+
+```powershell
+kw-reacher --claim-id REVIEWED_CLAIM_ID --history --output history.json
+docker compose -f deploy/studio.compose.yml run --rm studio reacher-history /work/history.json /work/history-reviewed.json
+```
+
+Place the private history file in the existing studio-private mount first.
+Use unique output filenames; files are not overwritten. The history export
+requires the existing claim's eligibility and emits no contact address,
+provider secret or claim identifier. The portable review validates receipt
+shape, recalculates expiry, separates synthetic from live local results and
+retains up to 100 receipts (reports truncation). It is an operator-supplied
+receipt, not independently authenticated external evidence. Stale, catch-all,
+reported invalid or inconclusive results require review; provider-reported
+valid is not delivery or ownership confirmation. No automatic repeat checks,
+model calls, imports or live SMTP checks are triggered. The legacy verifier
+and portable market graph have different claim-ID namespaces, so no automatic
+association or cross-database read is attempted; a graph contact remains
+mailbox-unverified by this Studio flow. This preserves current database roles
+and immutable research graph history; no schema or deployment changes.

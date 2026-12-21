@@ -34,9 +34,18 @@ def main():
     pdf.add_argument('source')
     pdf.add_argument('company')
     pdf.add_argument('output',type=Path)
+    history=commands.add_parser('reacher-history')
+    history.add_argument('input',type=Path)
+    history.add_argument('output',type=Path)
     args=parser.parse_args()
     try:
-        if args.command=='domain':
+        if args.command=='reacher-history':
+            from .studio_p3 import history_report
+            if args.input.stat().st_size>65536:raise ValueError('History limit')
+            prior=json.loads(args.input.read_text())
+            receipt=history_report([{k:v for k,v in row.items() if k!='freshness'} for row in prior['receipts']],truncated=prior['truncated'])
+            receipt['source']='operator_supplied_local_history'
+        elif args.command=='domain':
             from .mail_routing import check, valid_domain
             if not valid_domain(args.domain):raise ValueError('Valid business domain required')
             receipt=check(args.domain,enabled=True,retries=0)|{'mailbox':'NOT_CHECKED'}
