@@ -24,6 +24,9 @@ MAX_FETCHES=18
 MAX_PAGE=1_000_000
 MAX_FACTS=12
 PAGE_PATH=re.compile(r'/(?:[^/]+/){0,2}(?:about(?:-us)?|company|our-company|who-we-are|company-profile|facts(?:-and-figures)?|annual-report|financial-results|sustainability)(?:/|\.html?)?$',re.I)
+# Only conventional corporate document filenames; linked PDFs are not
+# permission to open contact lists, staff directories or arbitrary downloads.
+PDF_PATH=re.compile(r'/(?:[^/]+/){0,6}(?:[a-z0-9_-]*[-_])?(?:annual[-_ ]report|financial[-_ ]results|company[-_ ]profile|sustainability[-_ ]report)(?:[-_ ][a-z0-9_-]+)?\.pdf$',re.I)
 ORG_TYPES={'Organization','Corporation','LocalBusiness','ManufacturingBusiness','WholesaleStore'}
 STAFF=re.compile(r'\b(?:we(?: currently)? employ|our workforce consists of)\s+(\d{1,3}(?:,\d{3})*|\d{1,6})\s+(?:employees|people|staff)\b',re.I)
 REVENUE=re.compile(r'\bour annual (?:turnover|revenue)\s+(?:is|was|of)\s+€\s*(\d{1,6}(?:\.\d{1,2})?)\s*(million|billion)\b',re.I)
@@ -89,7 +92,10 @@ def orgs(soup):
             if not isinstance(item,dict):continue
             graph=item.get('@graph',[])
             pool=[item]+(graph[:50] if isinstance(graph,list) else [])
-            for obj in pool:
+            for obj in list(pool):
+                if isinstance(obj,dict) and obj.get('@type')=='ItemList' and isinstance(obj.get('itemListElement'),list):
+                    pool.extend(e.get('item') for e in obj['itemListElement'][:50] if isinstance(e,dict) and e.get('@type')=='ListItem')
+            for obj in pool[:100]:
                 if not isinstance(obj,dict):continue
                 kind=obj.get('@type')
                 if isinstance(kind,str) and kind in ORG_TYPES or isinstance(kind,list) and any(isinstance(k,str) and k in ORG_TYPES for k in kind):
@@ -113,7 +119,7 @@ def numbers(value,cap):
         if type(lo) is int and type(hi) is int and 0<lo<=hi<=cap:return lo,hi
     return None
 
-def extract(raw,url,company):
+def extract(raw,url,company,*,include_pdf=False):
     if len(raw)>MAX_PAGE:return [],[]
     soup=BeautifulSoup(raw,'html.parser')
     digest=hashlib.sha256(raw).hexdigest()
@@ -149,14 +155,16 @@ def extract(raw,url,company):
     for a in soup.select('a[href]')[:300]:
         try:
             dest=clean_url(urljoin(url,a['href']))
-            if origin(dest)==origin(url) and PAGE_PATH.fullmatch(urlsplit(dest).path):links.add(dest)
+            path=urlsplit(dest).path
+            if origin(dest)==origin(url) and (PAGE_PATH.fullmatch(path) or include_pdf and not urlsplit(dest).query and PDF_PATH.fullmatch(path)):
+                links.add(dest)
         except (ValueError,TypeError,PermissionError):continue
-    return facts,sorted(links)[:5]
+    return facts,([x for x in sorted(links) if PDF_PATH.fullmatch(urlsplit(x).path)][:1]+[x for x in sorted(links) if not PDF_PATH.fullmatch(urlsplit(x).path)][:4])
 
 def extract_pdf(raw,url,company,*,parser=None):
     """Company-only statements from a reviewed source document.
     
-    Use only from the isolated portable runner, without provider/database credentials.
+    Use only from the isolated document service or portable runner, without provider/database credentials.
     Document identity is not inferred from a title; proposals require review.
     """
     if len(raw)>MAX_PAGE or not raw.startswith(b'%PDF-'):return []
@@ -167,7 +175,9 @@ def extract_pdf(raw,url,company,*,parser=None):
     facts=[]
     for page,body in parser(raw,'pdf'):
         # Require the supplied company name on the same page; never store the text.
-        if not name_key(company) or name_key(company) not in name_key(body):continue
+        tokens=lambda value:re.findall(r'[a-z0-9]+',value.casefold())
+        identity=tokens(company)
+        if not identity or not re.search(r'(?<![a-z0-9])' + r'\s+'.join(map(re.escape,identity)) + r'(?![a-z0-9])',' '.join(tokens(body))):continue
         for line in body.splitlines()[:200]:
             if len(line)>500:continue
             entries=[]
@@ -204,8 +214,11 @@ def directory_candidates(raw,url):
     return out
 
 class WebRun:
-    def __init__(self,approval,fetcher=None,*,recent_hosts=()):
+    def __init__(self,approval,fetcher=None,*,recent_hosts=(),pdf_config=None):
         self.approval=approval
+        self.pdf_config=pdf_config
+        self.pdf_attempts=0
+        self.pdf_extracted=0
         self.fetcher=fetcher or acquisition.fetch
         self.budget=Budget(MAX_FETCHES)
         self.started=time.monotonic()
@@ -245,21 +258,49 @@ class WebRun:
         if raw is not None:self.pages+=1
         return raw,final
     def company(self,row,eligible):
-        result={'company_id':row['company_id'],'company':row['company'],'state':'no_eligible_website','facts':[]}
+        result={'company_id':row['company_id'],'company':row['company'],'state':'no_eligible_website','facts':[],'sources':[]}
         site=row.get('website')
         if not site or not eligible(row):return result
         if origin(site) in self.recent_hosts or origin(site) in self.attempted_hosts:
             result['state']='recently_checked';return result
-        queue=[site];seen=set();self.guard=lambda:eligible(row)
+        queue=[site];seen=set();document_attempted=False;self.guard=lambda:eligible(row)
         try:
             while queue and len(seen)<3 and eligible(row):
                 url=queue.pop(0)
                 if url in seen:continue
+                is_pdf=bool(PDF_PATH.fullmatch(urlsplit(url).path))
+                if is_pdf:
+                    if document_attempted or self.pdf_config is None:continue
+                    document_attempted=True;self.pdf_attempts+=1
                 seen.add(url)
+                receipt={'source':url,'kind':'pdf' if is_pdf else 'html','state':'unavailable'}
+                result['sources'].append(receipt)
                 try:raw,final=self.page(url)
                 except (OSError,ValueError,PermissionError):continue
                 if raw is None:continue
-                facts,links=extract(raw,final,row['company'])
+                receipt['source']=final
+                path=urlsplit(final).path
+                if origin(final)!=origin(site) or not (path=='/' or PAGE_PATH.fullmatch(path) or is_pdf and PDF_PATH.fullmatch(path)):
+                    receipt['state']='out_of_scope_redirect';continue
+                if not eligible(row):break
+                if raw.startswith(b'%PDF-'):
+                    if not is_pdf or not PDF_PATH.fullmatch(urlsplit(final).path):
+                        receipt['state']='unsupported_document';continue
+                    from . import studio_pdf
+                    remaining=120-(time.monotonic()-self.started)
+                    if remaining<1:raise BudgetExhausted()
+                    if configured()!=self.approval:raise BudgetExhausted()
+                    try:facts=studio_pdf.extract(self.pdf_config,raw,final,row['company'],timeout=min(30,remaining))
+                    except (ValueError,OSError,studio_pdf.httpx.HTTPError):
+                        receipt['state']='document_failed';continue
+                    self.pdf_extracted+=1;links=[]
+                elif is_pdf:
+                    receipt['state']='unsupported_document';continue
+                else:
+                    facts,links=extract(raw,final,row['company'],include_pdf=self.pdf_config is not None)
+                receipt['state']='evidence_found' if facts else 'no_supported_evidence'
+                receipt['facts']=len(facts)
+                receipt['sha256']=hashlib.sha256(raw).hexdigest()
                 for f in facts:
                     if f not in result['facts'] and len(result['facts'])<MAX_FACTS:result['facts'].append(f)
                 queue.extend(x for x in links if x not in seen and x not in queue)
@@ -275,17 +316,26 @@ class WebRun:
                 bounds=existing.get(f['field'])
                 f['differs_from_graph']=bool(bounds and any(v is not None for v in bounds) and bounds!=[f['low'],f['high']])
         result['next_action']='review_evidence' if result['facts'] else 'seek_alternate_approved_source'
+        result['missing_evidence']=[field for field in ('employees','revenue_eur','erp_product') if not any(f['field']==field and not f['conflict'] for f in result['facts']) and not any(v is not None for v in row.get('existing',{}).get(field,[]))]
         return result
-    def run(self,rows,eligible):
+    def run(self,rows,eligible,*,run_guard=lambda:True):
         companies=[self.company(r,eligible) for r in rows]
-        candidates=[]
+        candidates=[];directory_receipts=[]
+        self.guard=run_guard
+        company_hosts=set(self.attempted_hosts)
         for url in self.approval.directories:
-            if origin(url) in self.recent_hosts or origin(url) in self.attempted_hosts:continue
+            if origin(url) in self.recent_hosts or origin(url) in company_hosts:continue
             try:
+                if not run_guard():break
                 raw,final=self.page(url)
-                if raw is not None:candidates.extend(directory_candidates(raw,final))
-            except (OSError,ValueError,PermissionError,BudgetExhausted):continue
+                if raw is not None:
+                    found=directory_candidates(raw,final)
+                    candidates.extend(found)
+                    directory_receipts.append({'source':final,'state':'retrieved','candidates':len(found),'sha256':hashlib.sha256(raw).hexdigest()})
+                else:directory_receipts.append({'source':url,'state':'unavailable'})
+            except (OSError,ValueError,PermissionError,BudgetExhausted):
+                directory_receipts.append({'source':url,'state':'unavailable'});continue
         distinct={}
         for candidate in candidates:
             distinct.setdefault((name_key(candidate['company']),origin(candidate['website'])),candidate)
-        return {'companies':companies,'discovery_candidates':list(distinct.values())[:30],'fetches':self.budget.used,'pages':self.pages,'attempted_hosts':sorted(self.attempted_hosts)}
+        return {'companies':companies,'discovery_candidates':list(distinct.values())[:30],'fetches':self.budget.used,'pages':self.pages,'attempted_hosts':sorted(self.attempted_hosts),'directory_sources':directory_receipts,'pdf_attempts':self.pdf_attempts,'pdf_extracted':self.pdf_extracted}

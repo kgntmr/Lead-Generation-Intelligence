@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi import BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update, func
-from . import sales_store as s, market_research_store as market, studio_model as model, studio_web as web, studio_discipline as discipline
+from . import sales_store as s, market_research_store as market, studio_model as model, studio_web as web, studio_discipline as discipline, studio_pdf
 
 def stamp():return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
@@ -47,7 +47,7 @@ def config(store,u):
             'auto_available':auto is not None,'discipline':discipline.VERSION,'method_yields':yields,
             'max_companies':model.MAX_COMPANIES,'daily_limit':10,
             'web_enabled':approval is not None,'web_max_companies':web.MAX_COMPANIES,'web_max_fetches':web.MAX_FETCHES,
-            'web_directories':len(approval.directories) if approval else 0}
+            'web_directories':len(approval.directories) if approval else 0,'web_pdf_enabled':approval is not None and studio_pdf.configured() is not None}
 
 def listing(store,u):
     check(store,u)
@@ -112,7 +112,11 @@ def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts
             def eligible(row):
                 with s.transaction(store,u) as c:
                     return current(c)==version and company_available(c,row['company_id'],version) and web.website(c,row['company_id'],version)==row.get('website') and c.execute(select(t.c.id).where(t.c.id==ident,t.c.actor==u['sub'],t.c.state=='running')).first() is not None
-            result=web.WebRun(approval,recent_hosts=recent_hosts).run(rows,eligible)
+            pdf_config=studio_pdf.configured()
+            def running():
+                with s.transaction(store,u) as c:
+                    return current(c)==version and c.execute(select(t.c.id).where(t.c.id==ident,t.c.actor==u['sub'],t.c.state=='running')).first() is not None
+            result=web.WebRun(approval,recent_hosts=recent_hosts,pdf_config=pdf_config).run(rows,eligible,run_guard=running)
             for x in result['companies']:
                 for f in x['facts']:
                     f['id']=hashlib.sha256(json.dumps([ident,x['company_id'],f],sort_keys=True).encode()).hexdigest()
@@ -132,14 +136,20 @@ def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts
         result={'reason':'Public web research unavailable' if job.mode=='web' else 'Model unavailable or response did not match contract'};state='failed'
     with s.transaction(store,u,write=True) as c:
         # A concurrent graph import invalidates the run's candidate identity scope.
-        if job.mode=='web' and (current(c)!=version or web.configured()!=approval):
+        if job.mode=='web' and (current(c)!=version or web.configured()!=approval or (state=='completed' and studio_pdf.configured()!=pdf_config)):
             result={'reason':'Graph version or source approval changed during run'};state='interrupted'
         if job.mode=='web' and state=='completed':
             # Suppressed or already-known exact company names never count as discovery.
             candidates=result.get('discovery_candidates',[])
-            labels={d['company'].casefold() for d in candidates}
-            existing=set(c.execute(select(func.lower(market.nodes.c.label)).where(market.nodes.c.version==version,market.nodes.c.kind=='research_company',func.lower(market.nodes.c.label).in_(labels))).scalars()) if labels else set()
-            result['discovery_candidates']=[d for d in candidates if d['company'].casefold() not in existing]
+            # Include blocked companies in deduplication (never rediscover them).
+            # The imported market graph, not the registry population, is queried.
+            existing={web.name_key(label) for label in c.execute(select(market.nodes.c.label).where(
+                market.nodes.c.version==version,market.nodes.c.kind=='research_company')).scalars()} if candidates else set()
+            domains={web.origin(d['website']) for d in candidates}
+            hosts=domains|{'www.'+d for d in domains}
+            known_hosts={h.removeprefix('www.') for h in c.execute(select(market.claims.c.source_host).where(
+                market.claims.c.version==version,market.claims.c.predicate=='website',market.claims.c.source_host.in_(hosts))).scalars() if h} if hosts else set()
+            result['discovery_candidates']=[d for d in candidates if web.name_key(d['company']) not in existing and web.origin(d['website']) not in known_hosts]
         c.execute(update(t).where(t.c.id==ident,t.c.actor==u['sub'],t.c.state=='running').values(state=state,completed=stamp(),result_json=json.dumps(result)))
         return public(c.execute(select(t).where(t.c.id==ident)).mappings().one(),c)
 

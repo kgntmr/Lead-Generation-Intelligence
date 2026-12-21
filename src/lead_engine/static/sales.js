@@ -375,12 +375,12 @@ async function studioView(current){
         }
       }
       if(r.mode==='web'&&r.state==='completed'){
-        card.append(el('p',(r.result.pages||0)+' retrieved pages · '+(r.result.fetches||0)+' network attempts','small muted'));
+        card.append(el('p',(r.result.pages||0)+' retrieved pages · '+(r.result.fetches||0)+' network attempts'+(r.result.pdf_attempts?' · '+r.result.pdf_extracted+'/'+r.result.pdf_attempts+' PDFs processed':''),'small muted'));
         for(const company of r.result.companies||[]){
           const item=el('div',null,'studio-decision');item.append(el('strong',company.company),el('p',label(company.state)+(company.next_action?' · '+label(company.next_action):''),'small muted'));
           for(const fact of company.facts){
             const entry=el('div',null,'studio-fact');
-            entry.append(el('p',(fact.field==='erp_product'?'Technology: '+fact.value:(fact.field==='employees'?'Employees':'Annual revenue (€)')+': '+fact.low+' – '+fact.high)+' · '+label(fact.review)),el('p',label(fact.method)+(fact.conflict?' · Conflicting observations':'')+(fact.differs_from_graph?' · Differs from imported evidence':'')+' · Measurement period unknown','small muted'),safeLink(fact.source,'Review public source'));
+            entry.append(el('p',(fact.field==='erp_product'?'Technology: '+fact.value:(fact.field==='employees'?'Employees':'Annual revenue (€)')+': '+fact.low+' – '+fact.high)+' · '+label(fact.review)),el('p',label(fact.method)+(fact.page?' · '+fact.page:'')+(fact.conflict?' · Conflicting observations':'')+(fact.differs_from_graph?' · Differs from imported evidence':'')+' · Measurement period unknown','small muted'),safeLink(fact.source,'Review public source'));
             if(fact.reviewable){
               const actions=el('div',null,'studio-review-actions');
               for(const [decision,caption] of [['approved','Accept as supplemental evidence'],['rejected','Reject']]){
@@ -392,7 +392,10 @@ async function studioView(current){
               }entry.append(actions);
             }else entry.append(el('p','Graph changed; rerun before reviewing.','small muted'));
             item.append(entry);
-          }card.append(item);
+          }
+          if(company.missing_evidence?.length)item.append(el('p','Still missing: '+company.missing_evidence.map(label).join(', '),'small muted'));
+          if(company.sources?.length){const attempts=el('details');attempts.append(el('summary','Source attempts ('+company.sources.length+')'));for(const a of company.sources){const line=el('p',label(a.kind)+' · '+label(a.state)+' · ');line.append(safeLink(a.source,'Source'));attempts.append(line)}item.append(attempts)}
+          card.append(item);
         }
         const candidates=r.result.discovery_candidates||[];
         if(candidates.length){const d=el('details');d.append(el('summary','Unresolved directory companies ('+candidates.length+')'));

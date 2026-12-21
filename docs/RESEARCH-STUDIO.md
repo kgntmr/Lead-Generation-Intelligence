@@ -110,8 +110,8 @@ ranges, narrowly stated first-party staff/annual revenue figures, and a closed l
 numeric values, source URL, content hash, retrieval time and extraction method.
 Measurement periods are unknown unless independently validated; conflicting
 or differing figures remain separate. No contact extraction or personal-data
-collection is performed. JavaScript-only pages, PDFs and arbitrary prose are
-not parsed by this pilot, and absent facts remain unresolved.
+collection is performed. JavaScript-only pages and arbitrary prose are not parsed. PDF extraction is
+available through the optional isolated P2 document service below; absent facts remain unresolved.
 
 The owner may accept/reject each proposed observation in run history. The
 review creates an owner-scoped supplemental evidence record visible in the
@@ -130,7 +130,7 @@ unique request key; poll `studio_runs`. Review remains in the owner UI.
 ## Pilot boundaries / follow-ons
 
 Open-ended search engine discovery, automatic new-company graph insertion,
-scheduled unattended runs, PDF extraction, local-to-cloud graph sync, and
+scheduled unattended runs, local-to-cloud graph sync, and
 independently labelled accuracy evaluation remain follow-ons. Existing KLI
 approved-source research and import pipelines remain separate and available.
 No automatic outreach, personal contact enrichment, mailbox verification,
@@ -189,8 +189,8 @@ takes a privately supplied, owner-reviewed source document (1 MB max) and
 source URL, uses the existing resource-limited parser in a no-network,
 no-credential container, and outputs page-attributed company statements
 only. All are pending review; the supplied URL is provenance, not proof of
-download or ownership. The live owner crawler remains HTML-only; no automatic
-PDF fetch or graph merge. The domain command returns routing diagnostics only,
+download or ownership. The owner crawler can process bounded corporate PDFs when its isolated
+P2 document service is configured; there is no automatic graph merge. The domain command returns routing diagnostics only,
 not mailbox deliverability. Existing reviewed employer patterns/syntax
 and authorised separate local Reacher workflows remain unchanged
 (`email_patterns`, `mail_routing`, `local_reacher`, `deploy/reacher.compose.yml`).
@@ -202,3 +202,64 @@ services, schedules, model compatibility or independently adjudicated results
 are implied by package tests. Open-ended search, autonomous contact
 enrichment, automated local receipt import, and genuine market benchmarking
 are not implemented by this scoped completion.
+
+## P2 integrated document research
+
+The frozen P2 increment is implemented in the same owner-only Studio web run.
+One explicitly configured private document service processes at most one
+linked corporate PDF per company, within the existing three retrieved
+pages/document attempts per company, 18 network requests and two-minute
+acquisition deadline. It shares the existing HTTPS pinning, robots checks,
+host pacing, graph version and suppression checks. Only conventional
+same-site annual report, financial results, company profile and sustainability
+report PDF paths are eligible. Cross-site files, team directories, arbitrary
+download links, password-protected/oversized documents and unsupported content
+are skipped. The parser limits pages/text, CPU, memory, process duration and
+network access. Its receipt includes page locator, exact received source URL,
+SHA-256, company-only typed facts and unknown measurement period.
+No document text or personal contact fields are persisted.
+
+Discovery accepts typed Organization records in JSON-LD, microdata and
+typed ItemList records at exact owner-approved directory URLs. A directory can
+have multiple explicitly approved pages on the same host; no unauthorised
+pagination or candidate-site fetch occurs. Normalized known company names and
+known website hosts, including suppressed graph companies, are filtered.
+Candidates remain unresolved, not automatically inserted. Source attempts,
+failure outcomes, PDF counts and still-missing evidence are shown in run
+history. The existing owner acceptance flow applies equally to PDF facts;
+graph base and P3 remain untouched.
+
+### Optional private parser deployment
+
+Use the existing pinned image for a dedicated service named
+`studio-document` (Railway private hostname
+`studio-document.railway.internal`) with start command:
+
+```sh
+uvicorn lead_engine.studio_pdf:create_app --factory --host 0.0.0.0 --port 8000 --no-access-log --limit-concurrency 4
+```
+
+Set `KW_STUDIO_PDF_SECRET` to an independently generated 32–128-character
+base64url-style random secret in the API and parser services only. Give the
+parser **no database credentials, AI keys, shared disk, public domain or
+public TCP proxy**. On Railway use private networking; on local Compose the
+overlay creates an internal-only parser network and limits memory/processes.
+Configure the API `KW_STUDIO_PDF_ENDPOINT` with
+`http://studio-document.railway.internal:8000` or the Compose equivalent
+`http://studio-document:8000`. The client accepts only these exact internal
+destinations, refuses redirects/proxies, uses authenticated bounded requests,
+validates typed parser responses and recomputes document hashes. No parser
+credentials or document bytes are returned to the browser. The service
+remains disabled unless configured; HTML research is still available.
+
+Local command (with existing private pilot environment configured):
+
+```sh
+docker compose -f deploy/compose.yml -f deploy/studio-pdf.compose.yml --profile pilot up -d --build
+```
+
+The parser's child network isolation is defense in depth, not a general
+filesystem sandbox. Keep the dedicated service free of other service secrets.
+The standalone no-network PDF command remains supported. Verify authenticated
+/health and real owner-approved PDF research in the deployment environment
+before activation. No live source or service provisioning is performed by tests.
