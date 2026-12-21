@@ -217,7 +217,8 @@ def directory_candidates(raw,url):
     return out
 
 class WebRun:
-    def __init__(self,approval,fetcher=None,*,recent_hosts=(),pdf_config=None,source_history=()):
+    def __init__(self,approval,fetcher=None,*,recent_hosts=(),pdf_config=None,source_history=(),planner=None):
+        self.planner=planner
         self.approval=approval
         self.pdf_config=pdf_config
         self.source_history=source_history
@@ -270,7 +271,16 @@ class WebRun:
         queue=[site];seen=set();document_attempted=False;self.guard=lambda:eligible(row)
         try:
             while queue and len(seen)<3 and eligible(row):
-                url=queue.pop(0)
+                if seen and self.planner:
+                    # Only already discovered, eligible links may be selected.
+                    queue=[url for url in queue if url not in seen and
+                           (not PDF_PATH.fullmatch(urlsplit(url).path) or not document_attempted and self.pdf_config is not None)]
+                    if not queue:break
+                    choice=self.planner.choose(row,result,queue,self.started+120,lambda:configured()==self.approval and self.guard())
+                    if choice==0:
+                        result['adaptive_deferred']=True;break
+                    url=queue.pop(choice-1)
+                else:url=queue.pop(0)
                 if url in seen:continue
                 is_pdf=bool(PDF_PATH.fullmatch(urlsplit(url).path))
                 if is_pdf:

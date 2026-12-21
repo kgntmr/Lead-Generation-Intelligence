@@ -62,6 +62,7 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
                     if name=='studio_run':
                         from .studio_model import Job
                         job=Job.model_validate(args)
+                        if job.mode=='adaptive_web':raise ValueError('Adaptive research requires owner Studio UI')
                         flag='KW_STUDIO_MCP_WEB' if job.mode=='web' else 'KW_STUDIO_MCP_EXECUTE'
                         if os.environ.get(flag)!='1':return rpc_error(ident,-32602,'Unknown tool')
                         data=studio[2](u,job,background)

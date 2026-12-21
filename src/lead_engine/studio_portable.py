@@ -37,9 +37,20 @@ def main():
     history=commands.add_parser('reacher-history')
     history.add_argument('input',type=Path)
     history.add_argument('output',type=Path)
+    comparison=commands.add_parser('adaptive-compare')
+    comparison.add_argument('labels',type=Path)
+    comparison.add_argument('first',type=Path)
+    comparison.add_argument('second',type=Path)
+    comparison.add_argument('output',type=Path)
     args=parser.parse_args()
     try:
-        if args.command=='reacher-history':
+        if args.command=='adaptive-compare':
+            from .studio_adaptive_benchmark import compare
+            files=(args.labels,args.first,args.second)
+            if any(f.stat().st_size>2*1024*1024 for f in files):raise ValueError('Comparison input limit')
+            labels,first,second=(json.loads(f.read_text()) for f in files)
+            receipt=compare(labels,[first,second])
+        elif args.command=='reacher-history':
             from .studio_p3 import history_report
             if args.input.stat().st_size>65536:raise ValueError('History limit')
             prior=json.loads(args.input.read_text())
