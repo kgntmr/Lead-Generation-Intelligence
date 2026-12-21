@@ -571,3 +571,64 @@ def test_receipts_rebuild_what_the_model_saw_and_what_code_changed(approval):
     fetches = [d for e, d in events if e == 'fetch']
     assert [f['outcome'] for f in fetches] == ['retrieved'] * 3 and all(f['url'] and f['kind'] == 'html' for f in fetches)
     assert 'jane.doe' not in json.dumps(events) and '555 0123' not in json.dumps(events)
+
+
+def _validated(text, source_type='first_party', published=None, **proposal):
+    ctx = _ctx(text, source_type=source_type)
+    ctx.documents['S1'].published = published
+    return evidence.validate(claim(quote=text, **proposal), ctx)
+
+
+@pytest.mark.parametrize('text', [
+    'Example Foods expects turnover in 2027 to reach €15 million', 'Example Foods is on track for turnover of €15m',
+    'Example Foods is forecasting revenues of €15m', 'Example Foods predicts turnover of €15m',
+    'Example Foods aims for turnover of €15m', 'Turnover at Example Foods could reach €15m',
+    'Turnover at Example Foods should exceed €15m', 'Example Foods had expected sales of €15m for next year'])
+def test_forecast_figures_are_never_achieved_figures(text):
+    rec, rej = _validated(text, field='revenue', value=15e6, classification='historical')
+    assert rec is None and rej['reason'] == 'forecast_or_plan_not_achieved_figure'
+
+
+@pytest.mark.parametrize('text', ['Example Foods reported better than expected turnover of €15m in 2025',
+                                  'As expected, Example Foods had turnover of €15m in 2025'])
+def test_beating_expectations_is_an_achieved_figure(text):
+    rec, rej = _validated(text, field='revenue', value=15e6)
+    assert rej is None and rec['value'] == 15e6 and rec['classification'] == 'current'
+
+
+def test_a_claim_the_model_calls_a_forecast_is_never_upgraded():
+    rec, rej = _validated('Turnover of €15m in 2025 at Example Foods', field='revenue', value=15e6, classification='forecast')
+    assert rec is None and rej['reason'] == 'forecast_or_plan_not_achieved_figure'
+
+
+def test_period_keeps_the_model_year_only_when_the_quote_states_it():
+    q = 'In 2021 turnover at Example Foods was €9m, against €8m in 2020'
+    assert _validated(q, field='revenue', value=9e6, period='2021')[0]['period'] == '2021'
+    q = 'For 2024, up from the 2023 level, turnover at Example Foods was €9m'
+    assert _validated(q, field='revenue', value=9e6, period='2024')[0]['period'] == '2024'   # nearest would be 2023
+    assert _validated(q, field='revenue', value=9e6, period='2019')[0]['period'] == '2023'   # not in the quote
+
+
+def test_present_wording_in_an_undated_source_keeps_current():
+    rec, _ = _validated('Example Foods now employs 53 people', field='employees', value=53, classification='current')
+    assert rec['classification'] == 'current' and rec['period_source'] == 'retrieval_date' and not rec['corrections']
+    rec, _ = _validated('Example Foods employs 53 people', field='employees', value=53, classification='current')
+    assert rec['classification'] == 'unknown'
+    rec, _ = _validated('Example Foods now employs 53 people', 'news', '2019-01-01', field='employees', value=53,
+                        classification='current')
+    assert rec['classification'] == 'historical'
+
+
+def test_old_company_page_date_is_unknown_but_old_article_is_historical():
+    q = 'Example Foods employs 53 people'
+    assert _validated(q, published='2013-05-31', field='employees', value=53)[0]['classification'] == 'unknown'
+    assert _validated(q, 'news', '2013-05-31', field='employees', value=53)[0]['classification'] == 'historical'
+    assert _validated(q, published='2026-09-15', field='employees', value=53)[0]['classification'] == 'current'
+
+
+@pytest.mark.parametrize('text,status', [
+    ('Example Foods replaced its Sage 200 system', 'replaced'), ('Example Foods is moving off Sage 200', 'replaced'),
+    ('Example Foods has a ten year old Sage 200 system', 'mentioned'), ('A legacy Sage 200 database at Example Foods', 'mentioned'),
+    ('Example Foods runs on Sage 200', 'live')])
+def test_replaced_needs_explicit_move_away_wording(text, status):
+    assert _validated(text, field='erp_system', product='Sage 200')[0]['status'] == status

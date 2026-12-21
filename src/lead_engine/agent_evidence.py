@@ -36,7 +36,8 @@ APPROX = re.compile(r'(?:about|approximately|approx\.?|around|circa|c\.|nearly|a
 BETWEEN = re.compile(r'between\s*$', re.I)
 RANGE_AFTER = re.compile(r'^\s*(?:-|–|—|to|and)\s*(' + NUM + r')', re.I)
 JOB_CREATION = re.compile(r'\b(?:creat\w*|new|additional|extra|announc\w*|add(?:ing|ed|s)?|recruit\w*|hire|hiring)\b', re.I)
-FORECAST = re.compile(r'\b(?:will|plans? to|planned|expects? to|expected to|aims? to|target(?:s|ed|ing)?|is set to|are set to|forecast|projected|anticipat\w*|hopes? to|intends? to|over the next|by the end of|scheduled to|due to (?:be|open|create))\b', re.I)
+FORECAST = re.compile(r'\b(?:will|plans? to|planned|expects? to|expected to|aims? to|target(?:s|ed|ing)?|is set to|are set to|forecast|projected|anticipat\w*|hopes? to|intends? to|over the next|by the end of|scheduled to|due to (?:be|open|create)|expects?|expecting|forecasts|forecasting|predicts?|predicting|aims? for|aiming (?:for|to)|on track (?:for|to)|(?<!than )(?<!as )expected (?:\w+ ){0,4}(?:of|to)|(?:could|should|may|might|would) (?:\w+ )?(?:reach|exceed|hit|top|surpass|rise to|grow to))\b', re.I)
+PRESENT = re.compile(r'\b(?:now|currently|today|at present|presently)\b', re.I)
 CURRENCY = {'€': 'EUR', 'eur': 'EUR', 'euro': 'EUR', 'euros': 'EUR', '£': 'GBP', 'gbp': 'GBP', 'stg': 'GBP',
             'sterling': 'GBP', '$': 'USD', 'usd': 'USD', 'us$': 'USD', 'dollars': 'USD'}
 MULT = {'k': 1e3, 'thousand': 1e3, 'm': 1e6, 'mn': 1e6, 'mln': 1e6, 'million': 1e6, 'bn': 1e9, 'billion': 1e9}
@@ -81,7 +82,9 @@ REPORTING_CATALOGUE = [
 ]
 _ERP = [(n, re.compile(p, re.I)) for n, p in ERP_CATALOGUE]
 _REPORTING = [(n, re.compile(p, re.I)) for n, p in REPORTING_CATALOGUE]
-REPLACED_BEFORE = re.compile(r'(?:\b(?:migrat\w*|mov\w*|switch\w*|upgrad\w*|transition\w*|went|chang\w*)\s+(?:\w+\s+){0,2}from|replac\w*|legacy|previous(?:ly)?|old|outdated|retir\w*|sunset\w*|moving off|away from)\b[^.;]{0,40}$', re.I)
+REPLACED_BEFORE = re.compile(r'(?:\b(?:migrat\w*|mov\w*|switch\w*|upgrad\w*|transition\w*|went|chang\w*)\s+(?:\w+\s+){0,2}from|replac\w*|retir\w*|sunset\w*|decommission\w*|moving off|away from)\b[^.;]{0,40}$', re.I)
+# Suggests an earlier system without saying the company moved off it.
+UNCLEAR_BEFORE = re.compile(r'\b(?:legacy|previous(?:ly)?|former(?:ly)?|old|outdated)\b[^.;]{0,40}$', re.I)
 STATUS_CUES = {
     'implementing': re.compile(r'\bimplementing\b|is (?:being )?(?:rolled out|implemented|deployed)|rolling out|migration (?:is )?(?:underway|in progress)|currently migrating|in the process of|project (?:is )?underway', re.I),
     'live': re.compile(r'went live|go[- ]live|gone live|is (?:now )?live|now live|live on|runs? on|running|\buses\b|\busing\b|use of|utilis\w+|utiliz\w+|operat(?:es|ing) (?:on|with)|implemented|deployed|rolled out|powered by|relies on|(?:upgraded|migrated|moved|switched|transitioned) (?:\w+ ){0,4}to|standardised on|standardized on|in place|our (?:erp|system|reporting)', re.I),
@@ -232,7 +235,7 @@ def money_figures(quote: str):
     return out
 
 
-def _period(quote: str, near: int | None, published: str | None):
+def _period(quote: str, near: int | None, published: str | None, proposed=None):
     # A year that dates the company itself ("since 1983", "founded in 2003") is not the figure's period.
     years = [(m.start(), m.group(1), m.group(2)) for m in YEAR.finditer(quote)
              if not ANCHOR_YEAR.search(quote[max(0, m.start() - 24):m.start()])]
@@ -240,6 +243,8 @@ def _period(quote: str, near: int | None, published: str | None):
         y = m.group(1)
         years.append((m.start(), y if len(y) == 4 else '20' + y, None))
     if years:
+        # A year the model chose and the quote states stands; otherwise take the year nearest the figure.
+        years = [t for t in years if proposed and t[1] == str(proposed)[:4]] or years
         pos, y, second = min(years, key=lambda t: abs(t[0] - (near or 0)))
         period = y if not second else f'{y}/{second[-2:]}'
         year = int(y) if not second else int(y[:2] + second[-2:]) if len(second) == 2 else int(second)
@@ -249,11 +254,15 @@ def _period(quote: str, near: int | None, published: str | None):
     return None, None, None
 
 
-def _classification(quote: str, year: int | None, today: date) -> str:
-    if FORECAST.search(quote):
+def _classification(quote: str, year: int | None, today: date, *, source: str | None = None, proposed=None,
+                    first_party: bool = False) -> str:
+    """Only ever more cautious than the model, unless the quote itself settles the matter."""
+    if proposed == 'forecast' or FORECAST.search(quote):
         return 'forecast'
     if year is None:
-        return 'unknown'
+        return 'current' if proposed == 'current' and PRESENT.search(quote) else 'unknown'
+    if source == 'document_date' and first_party and year <= today.year - 2:
+        return 'unknown'  # a company page keeps its creation date while its content is updated
     return 'historical' if year <= today.year - 2 else 'current'
 
 
@@ -285,9 +294,11 @@ def _product(catalogue, proposed: str | None, quote: str):
 
 def _status(quote: str, match) -> str:
     if match is not None:
-        cue = REPLACED_BEFORE.search(quote[max(0, match.start() - 60):match.start()])
-        if cue and not re.search(r'\b(?:to|with|by|onto|into)\b', cue.group()[4:]):
-            return 'replaced'
+        before = quote[max(0, match.start() - 60):match.start()]
+        for cues, status in ((REPLACED_BEFORE, 'replaced'), (UNCLEAR_BEFORE, 'mentioned')):
+            cue = cues.search(before)
+            if cue and not re.search(r'\b(?:to|with|by|onto|into)\b', cue.group()[3:]):
+                return status
     if STATUS_CUES['implementing'].search(quote):
         return 'implementing'
     future = FORECAST.search(quote)
@@ -441,9 +452,12 @@ def validate(claim: dict, ctx: Context):
             proposed_text, text = text, (claim.get('quote') or '').strip()[:240]
             corrections.append(_correction('text_from_quote', 'text', proposed_text, text))
         rec['text'] = text
-    period, year, period_source = _period(quote, near, document.published)
+    period, year, period_source = _period(quote, near, document.published, claim.get('period'))
+    rec['classification'] = _classification(quote, year, ctx.today, source=period_source,
+                                            proposed=claim.get('classification'), first_party=first_party)
+    if year is None and rec['classification'] == 'current':
+        period_source = 'retrieval_date'
     rec['period'], rec['period_source'] = period, period_source
-    rec['classification'] = _classification(quote, year, ctx.today)
     if field_name in ('employees', 'revenue') and rec['classification'] == 'forecast':
         return _reject(claim, 'forecast_or_plan_not_achieved_figure', 'propose as historical_change instead')
     if field_name in ('employees', 'revenue'):
