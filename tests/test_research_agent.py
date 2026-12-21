@@ -479,6 +479,16 @@ def test_benchmark_cohort_verified_and_only_identity_fields_passed(monkeypatch):
         bench.cohort()
 
 
+def test_benchmark_smoke_needs_a_company_and_only_tightens_limits(monkeypatch, approval):
+    monkeypatch.setattr(bench, 'provider', provider)
+    monkeypatch.setenv('KW_RESEARCH_PRICING_VERIFIED', '2026-12-21:example pricing page')
+    monkeypatch.delenv('KW_RESEARCH_SMOKE_COMPANY', raising=False)
+    with pytest.raises(SystemExit, match='smoke_company_missing'):
+        bench.smoke()
+    limits = bench._tighten(research.Limits(), {'model_calls': 4, 'pages': 99, 'searches': True, 'unknown': 1})
+    assert (limits.model_calls, limits.pages, limits.searches) == (4, 30, 10)
+
+
 def test_benchmark_probe_pdf_is_valid():
     from pypdf import PdfReader
     import io

@@ -13,6 +13,7 @@ must match ``KLI_PILOT_COHORT_SHA`` before anything runs.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -229,17 +230,7 @@ def run():
         except ValueError:
             child = None
         inv = agent.investigate(company, existing={}, spend=child)
-        m = research.metrics(inv)
-        claims = [{'claim': c['cid'], 'field': c['field'], 'summary': research.evidence.describe(c),
-                   'classification': c['classification'], 'estimate': c['estimate'], 'conflicts': c['conflicts'],
-                   'corrections': c['corrections'], 'corroborations': len(c['corroborations']),
-                   'provenance': {k: c['provenance'][k] for k in ('url', 'source_type', 'origin', 'passage', 'page',
-                                                                  'quote', 'document_sha256', 'published')}}
-                  for c in inv.ledger['claims']]
-        emit('company_result', case=row['case'], metrics=m, claims=claims,
-             journal=[{k: e[k] for k in ('turn', 'action', 'rationale', 'args', 'outcome')} for e in inv.journal],
-             searches=[{k: r[k] for k in ('qid', 'query', 'purpose', 'outcome', 'attempts', 'evidence')}
-                       for r in inv.searches], strategy=inv.strategy)
+        m = _report('company_result', row['case'], inv)
         results[row['case']] = m
         return m
 
@@ -250,6 +241,66 @@ def run():
     summary.update(duration_s=round(time.monotonic() - started, 1), spent_usd=round(spend.spent, 6),
                    model_calls=spend.calls, journal_end=journal.lessons(12))
     emit('run_summary', **summary)
+
+
+def _report(event: str, case: str, inv) -> dict:
+    m = research.metrics(inv)
+    claims = [{'claim': c['cid'], 'field': c['field'], 'summary': research.evidence.describe(c),
+               'classification': c['classification'], 'estimate': c['estimate'], 'conflicts': c['conflicts'],
+               'corrections': c['corrections'], 'corroborations': len(c['corroborations']),
+               'provenance': {k: c['provenance'][k] for k in ('url', 'source_type', 'origin', 'passage', 'page',
+                                                              'quote', 'document_sha256', 'published')}}
+              for c in inv.ledger['claims']]
+    emit(event, case=case, metrics=m, claims=claims,
+         journal=[{k: e[k] for k in ('turn', 'action', 'rationale', 'args', 'outcome')} for e in inv.journal],
+         searches=[{k: r[k] for k in ('qid', 'query', 'purpose', 'outcome', 'attempts', 'evidence')}
+                   for r in inv.searches], strategy=inv.strategy)
+    return m
+
+
+def smoke():
+    """Pre-launch check that the live loop receives observations and continues (brief, Step 4).
+
+    One company that is NOT part of the cohort, given in ``KW_RESEARCH_SMOKE_COMPANY``
+    ({"company","website","sector"}), with tight limits from ``KW_RESEARCH_SMOKE_LIMITS``
+    and its own small budget (``KW_RESEARCH_SMOKE_BUDGET_USD``, default 0.10, never above the
+    run budget). The cohort is not read.
+    """
+    p = provider()
+    approval = web.configured()
+    if approval is None:
+        raise SystemExit(json.dumps({'event': 'approval_missing'}))
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}:[a-z0-9_.:/ -]{3,120}', os.environ.get('KW_RESEARCH_PRICING_VERIFIED', '')):
+        raise SystemExit(json.dumps({'event': 'pricing_not_verified'}))
+    try:
+        target = json.loads(os.environ.get('KW_RESEARCH_SMOKE_COMPANY', ''))
+        company = {'company_id': 'SMOKE', 'company': target['company'].strip(), 'website': target.get('website'),
+                   'sector': target.get('sector') or ''}
+    except (ValueError, KeyError, AttributeError, TypeError):
+        raise SystemExit(json.dumps({'event': 'smoke_company_missing'}))
+    budget = min(float(os.environ.get('KW_RESEARCH_SMOKE_BUDGET_USD', '0.10')),
+                 float(os.environ['KW_RESEARCH_RUN_BUDGET_USD']))
+    limits = _tighten(research.Limits.from_env(p), json.loads(os.environ.get('KW_RESEARCH_SMOKE_LIMITS') or '{}'))
+    spend = research.SpendGuard(budget, path=os.environ.get('KW_RESEARCH_SPEND_LEDGER'))
+    agent = research.Agent(p, approval, spend, limits=limits, journal=research.MethodJournal(None),
+                           log=lambda event, data: emit(event, **data))
+    emit('smoke_start', engine=research.ENGINE_VERSION, model=p.model, budget_usd=budget, limits=limits.__dict__,
+         discipline=agent.discipline.receipt())
+    started = time.monotonic()
+    inv = agent.investigate(company, existing={})
+    m = _report('smoke_result', 'SMOKE', inv)
+    emit('smoke_summary', duration_s=round(time.monotonic() - started, 1), spent_usd=round(spend.spent, 6),
+         model_calls=spend.calls, turns=inv.turn, termination=inv.termination,
+         actions_after_first_turn=sum(1 for e in inv.journal if e.get('turn', 0) > 1),
+         loop_continued=inv.turn > 1, metrics=m)
+
+
+def _tighten(limits, overrides: dict):
+    """Apply smoke overrides that only lower a limit; anything else is ignored."""
+    lower = {key: value for key, value in (overrides if isinstance(overrides, dict) else {}).items()
+             if key in limits.__dataclass_fields__ and isinstance(value, int) and not isinstance(value, bool)
+             and 0 < value <= getattr(limits, key)}
+    return dataclasses.replace(limits, **lower)
 
 
 def summarise(results: dict) -> dict:
@@ -295,8 +346,10 @@ def main(argv=None):
         preflight()
     elif command == 'run':
         run()
+    elif command == 'smoke':
+        smoke()
     else:
-        raise SystemExit('usage: python -m lead_engine.agent_benchmark preflight|run')
+        raise SystemExit('usage: python -m lead_engine.agent_benchmark preflight|smoke|run')
 
 
 if __name__ == '__main__':
