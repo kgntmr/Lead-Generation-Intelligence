@@ -378,9 +378,17 @@ async function studioView(current){
         card.append(el('p',(r.result.pages||0)+' retrieved pages · '+(r.result.fetches||0)+' network attempts'+(r.result.pdf_attempts?' · '+r.result.pdf_extracted+'/'+r.result.pdf_attempts+' PDFs processed':''),'small muted'));
         for(const company of r.result.companies||[]){
           const item=el('div',null,'studio-decision');item.append(el('strong',company.company),el('p',label(company.state)+(company.next_action?' · '+label(company.next_action):''),'small muted'));
+          const ctx=company.graph_context;
+          if(ctx){const details=el('details');details.append(el('summary','Existing graph evidence'));
+            details.append(el('p','Numeric target fit: '+label(ctx.numeric_fit)+' (not buying intent)','small muted'));
+            details.append(el('p',ctx.observed_role_people+' observed role identities · '+ctx.pending_role_people+' pending · '+ctx.conflicting_role_people+' conflicting · '+ctx.historical_role_people+' historical','small muted'));
+            const ch=ctx.eligible_direct_people_by_channel;details.append(el('p','Eligible existing direct channels: '+ch.mobile+' mobile · '+ch.email+' email · '+ch.office+' office (distinct people per type)','small muted'));
+            details.append(el('p',ctx.existing_company_relationship_claims+' company relationship claims · Company fallbacks: '+(ctx.company_fallback_types.map(label).join(', ')||'None recorded'),'small muted'));
+            item.append(details);
+          }
           for(const fact of company.facts){
             const entry=el('div',null,'studio-fact');
-            entry.append(el('p',(fact.field==='erp_product'?'Technology: '+fact.value:(fact.field==='employees'?'Employees':'Annual revenue (€)')+': '+fact.low+' – '+fact.high)+' · '+label(fact.review)),el('p',label(fact.method)+(fact.page?' · '+fact.page:'')+(fact.conflict?' · Conflicting observations':'')+(fact.differs_from_graph?' · Differs from imported evidence':'')+' · Measurement period unknown','small muted'),safeLink(fact.source,'Review public source'));
+            entry.append(el('p',(fact.field==='erp_product'?'Technology: '+fact.value:(fact.field==='employees'?'Employees':'Annual revenue (€)')+': '+fact.low+' – '+fact.high)+' · '+label(fact.review)),el('p',label(fact.method)+(fact.page?' · '+fact.page:'')+(fact.historical_context?' · Dated publication '+fact.published+' (context only)':'')+(fact.conflict?' · Conflicting observations':'')+(fact.differs_from_graph?' · Differs from imported evidence':'')+' · Measurement period unknown','small muted'),safeLink(fact.source,'Review public source'));
             if(fact.reviewable){
               const actions=el('div',null,'studio-review-actions');
               for(const [decision,caption] of [['approved','Accept as supplemental evidence'],['rejected','Reject']]){

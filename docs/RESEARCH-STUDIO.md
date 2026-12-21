@@ -263,3 +263,39 @@ filesystem sandbox. Keep the dedicated service free of other service secrets.
 The standalone no-network PDF command remains supported. Verify authenticated
 /health and real owner-approved PDF research in the deployment environment
 before activation. No live source or service provisioning is performed by tests.
+
+### Remaining P2 integration inside the frozen source policy
+
+The same exact approved directory/publication URLs now support dated,
+typed Article/NewsArticle/Report company subjects (`about` Organization).
+New company candidates remain unresolved. When a dated publication matches
+both the name and website family of a selected graph company, typed numeric
+observations are offered for contextual evidence review. The date of the
+publication is retained; the measurement period remains unknown. Publication
+context cannot fill current staff/turnover bounds even after owner approval.
+No author/person extraction, free-text mining, open-ended provider search,
+unapproved source fetch or automatic new-company insertion is introduced.
+
+Existing graph role evidence is surfaced as owner-only aggregate observed,
+pending, historical and conflicting identity counts. Eligible direct phone
+and email counts reuse the sales graph's existing suppression, expiry and
+import-recency checks, restricted to the current graph version. Company
+fallback types remain separate. Existing company-to-company relationship
+claim count and numeric fit are shown alongside ERP and staff/revenue
+research. These are existing evidence inventories, not new contact findings
+or verified identity/relationship accuracy. The read-time summary recomputes
+after suppression; values and individual identifiers do not enter model
+prompts or run receipts.
+
+The company research rotation examines a bounded window (three times the
+existing selected-company limit), prefers a currently usable unvisited
+site and missing qualification evidence, and incorporates owner-approved
+current bounds without rewriting the graph. Exact approved publisher URLs
+are tried in an adaptive order: untried sources first, then recorded
+candidate yield per request over the latest 30 completed owner web runs.
+Current host cooldown, three-company limit, 18 requests, approval expiry and
+two-minute deadline remain unchanged. Candidate yield is not verified lead
+accuracy. The existing separate professional research pipeline is preserved;
+Studio does not automatically invoke new contact discovery or mailbox
+verification. Independently labelled live quality and the P3 integration
+remain separate acceptance work.

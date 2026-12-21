@@ -214,9 +214,10 @@ def directory_candidates(raw,url):
     return out
 
 class WebRun:
-    def __init__(self,approval,fetcher=None,*,recent_hosts=(),pdf_config=None):
+    def __init__(self,approval,fetcher=None,*,recent_hosts=(),pdf_config=None,source_history=()):
         self.approval=approval
         self.pdf_config=pdf_config
+        self.source_history=source_history
         self.pdf_attempts=0
         self.pdf_extracted=0
         self.fetcher=fetcher or acquisition.fetch
@@ -323,19 +324,34 @@ class WebRun:
         candidates=[];directory_receipts=[]
         self.guard=run_guard
         company_hosts=set(self.attempted_hosts)
-        for url in self.approval.directories:
+        from . import studio_p2
+        for url in studio_p2.source_order(self.approval.directories,self.source_history):
             if origin(url) in self.recent_hosts or origin(url) in company_hosts:continue
+            before=self.budget.used
             try:
                 if not run_guard():break
                 raw,final=self.page(url)
                 if raw is not None:
                     found=directory_candidates(raw,final)
+                    from . import studio_p2
+                    dated=studio_p2.publications(raw,final)
+                    # Attach dated contextual company facts only to an exact graph
+                    # name AND website family already selected by the owner run.
+                    for candidate in dated:
+                        for row,result in zip(rows,companies):
+                            if (row.get('website') and eligible(row) and name_key(row['company'])==name_key(candidate['company']) and
+                                origin(row['website'])==origin(candidate['website'])):
+                                for fact in candidate['context_facts']:
+                                    if fact not in result['facts'] and len(result['facts'])<MAX_FACTS:result['facts'].append(fact)
+                                if result['facts']:result['state']='review_required';result['next_action']='review_evidence'
+                    found.extend(dated)
                     candidates.extend(found)
-                    directory_receipts.append({'source':final,'state':'retrieved','candidates':len(found),'sha256':hashlib.sha256(raw).hexdigest()})
-                else:directory_receipts.append({'source':url,'state':'unavailable'})
+                    directory_receipts.append({'source':final,'requested_source':url,'state':'retrieved','candidates':len(found),'fetches':self.budget.used-before,'sha256':hashlib.sha256(raw).hexdigest()})
+                else:directory_receipts.append({'source':url,'requested_source':url,'state':'unavailable','fetches':self.budget.used-before})
             except (OSError,ValueError,PermissionError,BudgetExhausted):
-                directory_receipts.append({'source':url,'state':'unavailable'});continue
+                directory_receipts.append({'source':url,'requested_source':url,'state':'unavailable','fetches':self.budget.used-before});continue
         distinct={}
         for candidate in candidates:
-            distinct.setdefault((name_key(candidate['company']),origin(candidate['website'])),candidate)
+            key=(name_key(candidate['company']),origin(candidate['website']))
+            if key not in distinct or candidate.get('published') and not distinct[key].get('published'):distinct[key]=candidate
         return {'companies':companies,'discovery_candidates':list(distinct.values())[:30],'fetches':self.budget.used,'pages':self.pages,'attempted_hosts':sorted(self.attempted_hosts),'directory_sources':directory_receipts,'pdf_attempts':self.pdf_attempts,'pdf_extracted':self.pdf_extracted}

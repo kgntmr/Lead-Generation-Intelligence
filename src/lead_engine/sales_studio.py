@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi import BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update, func
-from . import sales_store as s, market_research_store as market, studio_model as model, studio_web as web, studio_discipline as discipline, studio_pdf
+from . import sales_store as s, market_research_store as market, studio_model as model, studio_web as web, studio_discipline as discipline, studio_pdf, studio_p2
 
 def stamp():return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
@@ -75,6 +75,12 @@ def public(r,c=None):
         reviews={row['id']:row for row in c.execute(select(s.studio_evidence).where(s.studio_evidence.c.run_id==r['id'],s.studio_evidence.c.actor==r['actor'])).mappings()}
         result['companies']=[x for x in result.get('companies',[]) if company_available(c,x['company_id'],version)]
         for x in result['companies']:
+            x['graph_context']=studio_p2.graph_context(c,x['company_id'],version)
+            n=market.nodes
+            fit=dict(c.execute(select(n.c.employees_low,n.c.employees_high,n.c.revenue_low,n.c.revenue_high).where(
+                n.c.id==x['company_id'],n.c.version==version)).mappings().one())
+            apply_missing(c,{'sub':r['actor']},fit,x['company_id'],version)
+            x['graph_context']['numeric_fit']=model.expected(fit)
             for f in x['facts']:
                 review=reviews.get(f['id'])
                 f['review']=review['decision'] if review else 'pending'
@@ -100,12 +106,12 @@ def apply_missing(c,u,row,company_id,version):
     """Only unambiguous current-version reviewed bounds fill missing fields."""
     approved=overlay(c,u,company_id,version)
     for field,prefix in [('employees','employees'),('revenue_eur','revenue')]:
-        relevant=[x for x in approved if x['field']==field and x['current_version']]
+        relevant=[x for x in approved if x['field']==field and x['current_version'] and not x.get('historical_context')]
         options={(x['low'],x['high']) for x in relevant}
         if not any(x['conflict'] for x in relevant) and len(options)==1 and row[prefix+'_low'] is None and row[prefix+'_high'] is None:
             row[prefix+'_low'],row[prefix+'_high']=next(iter(options))
 
-def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts):
+def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts,source_history=()):
     t=s.studio_runs
     try:
         if job.mode=='web':
@@ -116,7 +122,7 @@ def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts
             def running():
                 with s.transaction(store,u) as c:
                     return current(c)==version and c.execute(select(t.c.id).where(t.c.id==ident,t.c.actor==u['sub'],t.c.state=='running')).first() is not None
-            result=web.WebRun(approval,recent_hosts=recent_hosts,pdf_config=pdf_config).run(rows,eligible,run_guard=running)
+            result=web.WebRun(approval,recent_hosts=recent_hosts,pdf_config=pdf_config,source_history=source_history).run(rows,eligible,run_guard=running)
             for x in result['companies']:
                 for f in x['facts']:
                     f['id']=hashlib.sha256(json.dumps([ident,x['company_id'],f],sort_keys=True).encode()).hexdigest()
@@ -162,7 +168,7 @@ def run(store,u,job,background=None):
         if old:
             if old['request_json']!=job.model_dump_json():raise HTTPException(409,'Request key already used')
             return public(old,c)
-        provider=None;approval=None;recent_hosts=set()
+        provider=None;approval=None;recent_hosts=set();source_history=[]
         if job.mode=='web':
             approval=web.configured()
             if approval is None:raise HTTPException(409,'Configure current public web source approval first')
@@ -179,6 +185,8 @@ def run(store,u,job,background=None):
         day=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat(timespec='seconds')
         if c.execute(select(func.count()).select_from(t).where(t.c.actor==u['sub'],t.c.created>=day)).scalar_one()>=10:raise HTTPException(429,'Daily research run limit reached')
         if job.mode=='web':
+            source_history=[json.loads(r) for r in c.execute(select(t.c.result_json).where(
+                t.c.actor==u['sub'],t.c.mode=='web',t.c.state=='completed').order_by(t.c.created.desc(),t.c.id.desc()).limit(30)).scalars()]
             previous_web=c.execute(select(t.c.result_json).where(t.c.actor==u['sub'],t.c.mode=='web',t.c.created>=day,t.c.state=='completed')).scalars()
             for receipt in previous_web:
                 recent_hosts.update(json.loads(receipt).get('attempted_hosts',[]))
@@ -191,26 +199,30 @@ def run(store,u,job,background=None):
             query=select(n.c.id,n.c.label,n.c.employees_low,n.c.employees_high,n.c.revenue_low,n.c.revenue_high).where(*criteria)
             previous=c.execute(select(t.c.result_json).where(t.c.actor==u['sub'],t.c.mode==job.mode,t.c.sector==job.sector,t.c.state=='completed',t.c.graph_version==version).order_by(t.c.created.desc(),t.c.id.desc()).limit(1)).scalar()
             last=json.loads(previous).get('next_cursor','') if previous else ''
-            candidates=c.execute(query.where(n.c.id>last).order_by(n.c.id).limit(job.limit)).mappings().all()
-            if len(candidates)<job.limit and last:
-                candidates+=c.execute(query.where(n.c.id<=last).order_by(n.c.id).limit(job.limit-len(candidates))).mappings().all()
+            window=job.limit*3 if job.mode=='web' else job.limit
+            candidates=c.execute(query.where(n.c.id>last).order_by(n.c.id).limit(window)).mappings().all()
+            if len(candidates)<window and last:
+                candidates+=c.execute(query.where(n.c.id<=last).order_by(n.c.id).limit(window-len(candidates))).mappings().all()
             rows=[]
             for i,r in enumerate(candidates):
                 if job.mode=='web':
+                    bounds={k:r[k] for k in ('employees_low','employees_high','revenue_low','revenue_high')}
+                    apply_missing(c,u,bounds,r['id'],version)
                     rows.append({'company_id':r['id'],'company':r['label'],'website':web.website(c,r['id'],version),
-                                 'existing':{'employees':[r['employees_low'],r['employees_high']],'revenue_eur':[r['revenue_low'],r['revenue_high']]}})
+                                 'existing':{'employees':[bounds['employees_low'],bounds['employees_high']],'revenue_eur':[bounds['revenue_low'],bounds['revenue_high']]}})
                 else:
                     cid=f'C{i+1}'
                     local[cid]={'company_id':r['id'],'company':r['label']}
                     row={'candidate':cid,**{k:r[k] for k in ('employees_low','employees_high','revenue_low','revenue_high')}}
                     apply_missing(c,u,row,r['id'],version)
                     rows.append(row)
+            if job.mode=='web':rows=studio_p2.prioritize(rows,recent_hosts,job.limit)
         ident=uuid4().hex;created=stamp()
         work=bool(rows) or bool(approval and approval.directories)
         v={'id':ident,'actor':u['sub'],'request_key':job.request_key,'request_json':job.model_dump_json(),'provider':job.provider,'mode':job.mode,'objective':job.objective,'sector':job.sector,'state':'running' if work else 'empty','created':created,'completed':None if work else created,'graph_version':version,'result_json':'{}'}
         c.execute(t.insert().values(**v))
         if not work:return public(v,c)
-    args=(store,u,ident,job,provider,rows,local,version,approval,recent_hosts)
+    args=(store,u,ident,job,provider,rows,local,version,approval,recent_hosts,source_history)
     if job.mode=='web' and background is not None:
         background.add_task(complete,*args)
         return public(v)
