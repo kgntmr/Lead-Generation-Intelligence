@@ -131,6 +131,23 @@ graph_connections = Table('sales_graph_connections', m,
 Index('ix_sales_graph_source', graph_connections.c.source)
 Index('ix_sales_graph_target', graph_connections.c.target)
 GRAPH_TABLES = (graph_connections,)
+studio_runs = Table('sales_studio_runs', m,
+    Column('id', String(32), primary_key=True),
+    Column('actor', String(200), nullable=False),
+    Column('request_key', String(80), nullable=False),
+    Column('request_json', Text, nullable=False),
+    Column('provider', String(40), nullable=False),
+    Column('mode', String(20), nullable=False),
+    Column('objective', String(30), nullable=False),
+    Column('sector', String(30), nullable=False),
+    Column('state', String(20), nullable=False),
+    Column('created', String(40), nullable=False),
+    Column('completed', String(40)),
+    Column('graph_version', Integer),
+    Column('result_json', Text, nullable=False),
+    CheckConstraint("state IN ('running','completed','failed','empty','interrupted')",name='ck_studio_state'))
+Index('ix_studio_actor_key',studio_runs.c.actor,studio_runs.c.request_key,unique=True)
+STUDIO_TABLES = (studio_runs,)
 
 
 def today():
@@ -184,7 +201,7 @@ def check_sales_principal(store, core):
             FROM pg_roles WHERE rolname=current_user""")).scalar_one():
             raise RuntimeError('Unsafe sales runtime role')
         names={r[0] for r in c.execute(text("SELECT relname FROM pg_class JOIN pg_namespace n ON n.oid=relnamespace WHERE n.nspname='public' AND relrowsecurity AND relname LIKE 'sales_%'"))}
-        if names != {t.name for t in TABLES + ACTIVITY_TABLES + AUTH_TABLES + GRAPH_TABLES}:
+        if names != {t.name for t in TABLES + ACTIVITY_TABLES + AUTH_TABLES + GRAPH_TABLES + STUDIO_TABLES}:
             raise RuntimeError('Sales row-level security missing')
         for table in market.READ_TABLES:
             if not c.execute(text("SELECT has_table_privilege(current_user,:name,'SELECT') AND NOT has_table_privilege(current_user,:name,'INSERT') AND NOT has_table_privilege(current_user,:name,'UPDATE') AND NOT has_table_privilege(current_user,:name,'DELETE') AND (SELECT relrowsecurity FROM pg_class WHERE oid=to_regclass(:name))"),{'name':'public.'+table.name}).scalar_one():raise RuntimeError('Unsafe market research grant')
@@ -194,6 +211,11 @@ def check_sales_principal(store, core):
             AND has_table_privilege(current_user,'public.sales_employee_credentials','UPDATE')
             AND NOT has_table_privilege(current_user,'public.sales_employee_credentials','DELETE')""")).scalar_one():
             raise RuntimeError('Unsafe sales credential grant')
+        if not c.execute(text("""SELECT has_table_privilege(current_user,'public.sales_studio_runs','SELECT')
+            AND has_table_privilege(current_user,'public.sales_studio_runs','INSERT')
+            AND has_table_privilege(current_user,'public.sales_studio_runs','UPDATE')
+            AND NOT has_table_privilege(current_user,'public.sales_studio_runs','DELETE')""")).scalar_one():
+            raise RuntimeError('Unsafe studio grant')
         for table in ACTIVITY_TABLES + GRAPH_TABLES:
             if not c.execute(text("""SELECT has_table_privilege(current_user,:name,'SELECT')
                 AND has_table_privilege(current_user,:name,'INSERT')

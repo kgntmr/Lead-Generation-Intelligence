@@ -18,7 +18,7 @@ const activityLabels={call:'Phone call',email:'Email',meeting:'Meeting',other:'O
 const reportLabel=v=>activityLabels[v]||label(v);
 const validNote=v=>{let t=v.trim();return t.length>=3&&/[\p{L}\p{N}]/u.test(t)&&!['done','n/a','none','called','sent','test','nil','na'].includes(t.toLowerCase().replace(/[.!]+$/,''))};
 
-const routesOwner=[['overview','Overview','◫'],['market','Market','▤'],['people','Decision-makers','◎'],['graph','Knowledge graph','✣'],['review','Review & assign','✓'],['pipeline','Pipeline','▥'],['tasks','Follow-ups','◷'],['activity','Team activity','◷'],['team','Team','◉'],['corrections','Corrections','◇']];
+const routesOwner=[['overview','Overview','◫'],['market','Market','▤'],['people','Decision-makers','◎'],['graph','Knowledge graph','✣'],['studio','Research Studio','⌕'],['review','Review & assign','✓'],['pipeline','Pipeline','▥'],['tasks','Follow-ups','◷'],['activity','Team activity','◷'],['team','Team','◉'],['corrections','Corrections','◇']];
 const routesRep=[['overview','Today','◫'],['market','My accounts','▤'],['tasks','Follow-ups','◷'],['pipeline','My pipeline','▥'],['activity','My activity','◷']];
 let mode='',employeeAccounts=false,loginChoice='owner',setupToken='',token='',csrf='',session=null,epoch=0,pageEpoch=0,detailEpoch=0,route='overview',filter={q:'',stage:'',offset:0},activityFilter={period:'7d',employee:'',method:'',unread:false,offset:0},toastTimer,working=false;
 function status(message,error=false){$('login-status').textContent=message;$('login-status').className='notice'+(error?' error':'')}
@@ -93,7 +93,7 @@ function issue(){return crypto.randomUUID()}
 function closeDetail(){detailEpoch++;$('detail').hidden=true;$('detail').replaceChildren()}
 async function navigate(next,keep=false){
   if(window.OwnerGraph)window.OwnerGraph.dispose();
-  if(next==='graph'&&!isOwner())next='overview';
+  if(['graph','studio'].includes(next)&&!isOwner())next='overview';
   let current=++pageEpoch;route=next;if(!keep)filter={q:'',stage:'',offset:0};closeDetail();renderNavigation();$('navigation').classList.remove('open');$('mobile-nav').setAttribute('aria-expanded','false');
   $('breadcrumb').textContent=(isOwner()?routesOwner:routesRep).find(x=>x[0]===next)?.[1]||'Workspace';
   $('screen').replaceChildren(el('p','Loading…','muted'));
@@ -120,6 +120,8 @@ async function navigate(next,keep=false){
     const root=el('section',null,'kg-root');
     $('screen').replaceChildren(head('Knowledge graph','Explore documented relationships across your market.'),root);
     window.OwnerGraph.mount(root,{api,openAccount,live:()=>current===pageEpoch&&isOwner(),toast});return;
+  }else if(next==='studio'){
+    await studioView(current);return;
   }else if(next==='activity'){
     nodes=await activityView(current);
   }else if(next==='overview'||next==='performance'||next==='pipeline'){
@@ -315,3 +317,52 @@ async function activityView(current){
   return nodes;
 }
 boot();
+
+async function studioView(current){
+  const [config,history]=await Promise.all([api('studio/config'),api('studio/runs')]);
+  if(current!==pageEpoch||!isOwner())return;
+  const screen=$('screen'),root=el('section',null,'studio-layout');
+  screen.replaceChildren(head('Research Studio','Assess existing market evidence and compare AI models. Draft results never change the knowledge graph.'),root);
+  const recent=el('section',null,'studio-history');
+  const model=choose(config.providers.map(p=>[p.id,p.label+' · '+p.model]),config.providers[0]?.id||''),sector=choose([['manufacturing','Manufacturing'],['wholesale','Wholesale'],['distribution','Distribution']],'manufacturing'),objective=choose([['qualification','Company qualification'],['evidence_gaps','Evidence gaps']],'qualification');
+  const mode=choose([['research','Assess existing companies'],['benchmark','Synthetic model benchmark']],'research');
+  const limit=el('input');limit.type='number';limit.min='1';limit.max=String(config.max_companies);limit.value='5';limit.required=true;
+  const note=el('p','','muted');note.setAttribute('role','status');
+  const submit=el('button','Run assessment','primary');submit.type='submit';submit.disabled=!config.providers.length;
+  const form=el('form',null,'studio-form'),scope=el('div',null,'studio-fields');
+  add(scope,field('Industry',sector),field('Objective',objective),field('Company limit',limit));
+  add(form,field('Model',model),field('Mode',mode),scope,el('p','One explicit model call per run. Only numeric company evidence and opaque IDs are sent to the model. Maximum '+config.daily_limit+' calls per 24 hours.','small muted'),submit,note);
+  if(!config.providers.length)note.textContent='No model configured. Ask the deployment owner to configure a provider.';
+  mode.addEventListener('change',()=>{scope.hidden=mode.value==='benchmark';submit.textContent=mode.value==='benchmark'?'Run benchmark':'Run assessment'});
+  function show(items){
+    recent.replaceChildren(el('h2','Recent runs'));
+    if(!items.length)recent.append(el('p','No runs yet.','muted'));
+    for(const r of items){
+      const card=el('details',null,'studio-run');card.append(el('summary',label(r.mode)+' · '+label(r.state)+' · '+formatDate(r.created)));
+      card.append(el('p',r.provider+' · '+label(r.sector)+(r.graph_version?' · Graph v'+r.graph_version:'')+' · '+label(r.objective),'small muted'));
+      if(r.result.reason)card.append(el('p',r.result.reason));
+      if(r.state==='empty')card.append(el('p','No eligible company evidence for this sector.'));
+      if(r.result.decisions){
+        card.append(el('p',r.result.agreement+'/'+r.result.total+' agreement with deterministic qualification rules · '+r.result.elapsed_ms+' ms. Not independent accuracy.'));
+        for(const d of r.result.decisions){
+          const item=el('div',null,'studio-decision');
+          item.append(el('strong',d.company||d.candidate),el('p','Model: '+label(d.fit)+' · Rule: '+label(d.rule_fit)+' · Next: '+label(d.next_action)));
+          const e=d.evidence;item.append(el('p','Staff: '+(e.employees_low??'Unknown')+' – '+(e.employees_high??'Unknown')+' · Revenue (€): '+(e.revenue_low??'Unknown')+' – '+(e.revenue_high??'Unknown'),'small muted'));
+          card.append(item);
+        }
+      }recent.append(card);
+    }
+  }
+  show(history.items);add(root,form,recent);
+  let pending=null;
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();submit.disabled=true;
+    const body={provider:model.value,mode:mode.value,objective:objective.value,sector:sector.value,limit:Number(limit.value)};
+    const fingerprint=JSON.stringify(body);
+    if(!pending||pending.fingerprint!==fingerprint)pending={fingerprint,key:crypto.randomUUID()};
+    note.textContent='Running model assessment…';
+    try{const r=await api('studio/runs',{...body,request_key:pending.key});pending=null;if(current!==pageEpoch||!isOwner())return;note.textContent='Run '+label(r.state)+'.';show((await api('studio/runs')).items)}
+    catch(err){if(current===pageEpoch)note.textContent=err.message}
+    finally{submit.disabled=false}
+  });
+}

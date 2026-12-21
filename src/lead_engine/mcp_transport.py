@@ -4,7 +4,7 @@ Protocol revisions supported: 2025-03-26, 2025-06-18, 2025-11-25.
 No external URL, arbitrary SQL, contact approval, or provider bypass tool.
 All operations call the existing authenticated route/service functions.
 """
-import json,re
+import json,re,os
 from fastapi import Depends,HTTPException,Request
 from fastapi.responses import JSONResponse,Response
 from pydantic import ValidationError
@@ -16,7 +16,7 @@ ORIGIN='https://leads.komodoworks.com'
 ID_SCHEMA={'type':'object','properties':{'request_id':{'type':'string','pattern':'^lead_request:[a-f0-9]{32}$'}},'required':['request_id'],'additionalProperties':False}
 CONTACT_SCHEMA={**ID_SCHEMA,'properties':{**ID_SCHEMA['properties'],'offset':{'type':'integer','minimum':0,'maximum':600},'limit':{'type':'integer','minimum':1,'maximum':5}}}
 
-def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,titles,list_requests,title_enabled=lambda:False):
+def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,titles,list_requests,title_enabled=lambda:False,studio=None):
     tools=[
         {'name':'list_lead_requests','description':'Recover your own recent lead request IDs and selection parameters without creating or changing requests. Newest creation first; limit 1-10, default 5. Match the intended request before resuming; never guess an ID.','inputSchema':{'type':'object','properties':{'limit':{'type':'integer','minimum':1,'maximum':10}},'additionalProperties':False}},
         {'name':'generate_leads','description':'Create a user-scoped lead request and advance existing-graph company selection. Supply a unique request_key (8-80 letters/digits/_/-), count (1-100), sectors (manufacturing, wholesale, distribution) and curated title_ids from list_titles. Use query only for additional company keywords; omit generic sector/country phrasing. Free approved sources only.','inputSchema':LeadRequest.model_json_schema()},
@@ -44,12 +44,28 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
                 generator['description']=('For named contacts set identity_v2=true. Put titles in priority order, custom titles first. Inspect research.title_research via lead_status. Pending research appears separately in the workbook. '+generator['description'])
             else:
                 generator['inputSchema']['properties'].pop('identity_v2',None)
+            if studio is not None and 'owner' in u['roles']:
+                from .studio_model import Job
+                advertised.extend([
+                    {'name':'studio_config','description':'List configured Research Studio model providers. Owner only.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}},
+                    {'name':'studio_runs','description':'List your recent company research assessments and benchmarks. Owner only.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}},
+                    {'name':'studio_run','description':'Run bounded company qualification against existing graph evidence, or synthetic benchmark. Requires explicit owner approval for one model call; no browsing or graph writes. Reuse exact request_key for retries.','inputSchema':Job.model_json_schema()}])
+            if os.environ.get('KW_STUDIO_MCP_EXECUTE')!='1':advertised=[t for t in advertised if t['name']!='studio_run']
             result={'tools':advertised}
         elif method=='tools/call':
             name=params.get('name');args=params.get('arguments',{})
             if not isinstance(args,dict):return rpc_error(ident,-32602,'Invalid tool arguments')
             try:
-                if name=='generate_leads':
+                if name in {'studio_config','studio_runs','studio_run'}:
+                    if studio is None or 'owner' not in u['roles']:return rpc_error(ident,-32602,'Unknown tool')
+                    if name=='studio_run':
+                        if os.environ.get('KW_STUDIO_MCP_EXECUTE')!='1':return rpc_error(ident,-32602,'Unknown tool')
+                        from .studio_model import Job
+                        data=studio[2](u,Job.model_validate(args))
+                    else:
+                        if args:return rpc_error(ident,-32602,'Unexpected arguments')
+                        data=studio[0 if name=='studio_config' else 1](u)
+                elif name=='generate_leads':
                     body=LeadRequest.model_validate(args)
                     rid=create(body,u)['id'];data=advance(rid,u)
                 elif name=='list_lead_requests':
