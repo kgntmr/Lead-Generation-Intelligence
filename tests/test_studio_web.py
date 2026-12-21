@@ -61,6 +61,9 @@ def test_web_source_policy_extraction_and_review(app,auth,prod_store,monkeypatch
     before=len(calls)
     assert client.post('/v1/sales/studio/runs',headers=h,json=body).json()['id']==item['id']
     assert len(calls)==before
+    second=client.post('/v1/sales/studio/runs',headers=h,json=body|{'request_key':'web-test-02'})
+    assert second.status_code==200
+    assert len(calls)==before # same domains deferred for 24 hours
     fact=facts[0]
     payload={'run_id':item['id'],'fact_id':fact['id'],'decision':'approved','expected_revision':0}
     assert client.post('/v1/sales/studio/review',headers=rep,json=payload).status_code==403
@@ -68,6 +71,9 @@ def test_web_source_policy_extraction_and_review(app,auth,prod_store,monkeypatch
     assert client.post('/v1/sales/studio/review',headers=other,json=payload).status_code==404
     assert client.post('/v1/sales/studio/review',headers=h,json=payload).json()['revision']==1
     assert client.post('/v1/sales/studio/review',headers=h,json=payload).status_code==409
+    detail=client.post('/v1/sales/graph/detail',headers=h,json={'id':'company-a'})
+    assert detail.status_code==200,detail.text
+    assert detail.json()['studio_evidence'][0]['id']==fact['id']
     with s.transaction(prod_store,{'sub':'operator','roles':['owner']}) as c:
         rows=sales_studio.overlay(c,{'sub':'operator','roles':['owner']},'company-a',34)
         assert len(rows)==1 and rows[0]['field']==fact['field']
@@ -77,7 +83,7 @@ def test_web_source_policy_extraction_and_review(app,auth,prod_store,monkeypatch
         assert c.execute(select(market.nodes.c.employees_low).where(market.nodes.c.id=='company-a')).scalar_one() is None
     with prod_store.engine.begin() as c:c.execute(s.blocks.insert().values(id='company-a',kind='graph_suppression',at='2026-12-01'))
     assert client.post('/v1/sales/studio/review',headers=h,json=payload|{'expected_revision':1}).status_code==404
-    assert all(x['company_id']!='company-a' for x in client.get('/v1/sales/studio/runs',headers=h).json()['items'][0]['result']['companies'])
+    assert all(x['company_id']!='company-a' for run in client.get('/v1/sales/studio/runs',headers=h).json()['items'] for x in run['result']['companies'])
 
 def test_web_disabled_and_limits(app,auth,prod_store,monkeypatch):
     monkeypatch.delenv('KW_STUDIO_WEB_APPROVAL',raising=False)
@@ -128,7 +134,7 @@ def test_web_studio_browser(browser_server,auth,prod_store,monkeypatch):
         page.get_by_label('OIDC access token (memory only)').fill(auth['token']('owner',sub='operator'))
         page.get_by_role('button',name='Connect',exact=True).click()
         page.get_by_role('button',name='Research Studio').click()
-        page.get_by_label('Mode').select_option('web')
+        page.get_by_label('Mode',exact=True).select_option('web')
         page.get_by_label('Company limit').fill('1')
         page.get_by_role('button',name='Research public websites').click()
         expect(page.get_by_text('Research finished.',exact=False)).to_be_visible(timeout=15000)

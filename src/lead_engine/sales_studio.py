@@ -79,18 +79,19 @@ def apply_missing(c,u,row,company_id,version):
     """Only unambiguous current-version reviewed bounds fill missing fields."""
     approved=overlay(c,u,company_id,version)
     for field,prefix in [('employees','employees'),('revenue_eur','revenue')]:
-        options={(x['low'],x['high']) for x in approved if x['field']==field and x['current_version'] and not x['conflict']}
-        if len(options)==1 and row[prefix+'_low'] is None and row[prefix+'_high'] is None:
+        relevant=[x for x in approved if x['field']==field and x['current_version']]
+        options={(x['low'],x['high']) for x in relevant}
+        if not any(x['conflict'] for x in relevant) and len(options)==1 and row[prefix+'_low'] is None and row[prefix+'_high'] is None:
             row[prefix+'_low'],row[prefix+'_high']=next(iter(options))
 
-def complete(store,u,ident,job,provider,rows,local,version,approval):
+def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts):
     t=s.studio_runs
     try:
         if job.mode=='web':
             def eligible(row):
                 with s.transaction(store,u) as c:
                     return current(c)==version and company_available(c,row['company_id'],version) and web.website(c,row['company_id'],version)==row.get('website') and c.execute(select(t.c.id).where(t.c.id==ident,t.c.actor==u['sub'],t.c.state=='running')).first() is not None
-            result=web.WebRun(approval).run(rows,eligible)
+            result=web.WebRun(approval,recent_hosts=recent_hosts).run(rows,eligible)
             for x in result['companies']:
                 for f in x['facts']:
                     f['id']=hashlib.sha256(json.dumps([ident,x['company_id'],f],sort_keys=True).encode()).hexdigest()
@@ -129,7 +130,7 @@ def run(store,u,job,background=None):
         if old:
             if old['request_json']!=job.model_dump_json():raise HTTPException(409,'Request key already used')
             return public(old,c)
-        provider=None;approval=None
+        provider=None;approval=None;recent_hosts=set()
         if job.mode=='web':
             approval=web.configured()
             if approval is None:raise HTTPException(409,'Configure current public web source approval first')
@@ -140,6 +141,10 @@ def run(store,u,job,background=None):
         if c.execute(select(t.c.id).where(t.c.actor==u['sub'],t.c.state=='running')).first():raise HTTPException(409,'Another research run is active')
         day=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat(timespec='seconds')
         if c.execute(select(func.count()).select_from(t).where(t.c.actor==u['sub'],t.c.created>=day)).scalar_one()>=10:raise HTTPException(429,'Daily research run limit reached')
+        if job.mode=='web':
+            previous_web=c.execute(select(t.c.result_json).where(t.c.actor==u['sub'],t.c.mode=='web',t.c.created>=day,t.c.state=='completed')).scalars()
+            for receipt in previous_web:
+                recent_hosts.update(json.loads(receipt).get('attempted_hosts',[]))
         version=None;local={}
         if job.mode=='benchmark':rows=model.benchmark()
         else:
@@ -168,7 +173,7 @@ def run(store,u,job,background=None):
         v={'id':ident,'actor':u['sub'],'request_key':job.request_key,'request_json':job.model_dump_json(),'provider':job.provider,'mode':job.mode,'objective':job.objective,'sector':job.sector,'state':'running' if work else 'empty','created':created,'completed':None if work else created,'graph_version':version,'result_json':'{}'}
         c.execute(t.insert().values(**v))
         if not work:return public(v,c)
-    args=(store,u,ident,job,provider,rows,local,version,approval)
+    args=(store,u,ident,job,provider,rows,local,version,approval,recent_hosts)
     if job.mode=='web' and background is not None:
         background.add_task(complete,*args)
         return public(v)

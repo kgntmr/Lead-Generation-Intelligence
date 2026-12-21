@@ -170,7 +170,7 @@ def directory_candidates(raw,url):
     return out
 
 class WebRun:
-    def __init__(self,approval,fetcher=None):
+    def __init__(self,approval,fetcher=None,*,recent_hosts=()):
         self.approval=approval
         self.fetcher=fetcher or acquisition.fetch
         self.budget=Budget(MAX_FETCHES)
@@ -178,17 +178,34 @@ class WebRun:
         self.pages=0
         self.robots={}
         self.guard=lambda:True
+        self.recent_hosts=set(recent_hosts)
+        self.attempted_hosts=set()
+        self.last_request={}
+        self.delays={}
     def fetch(self,p,runtime):
         # Revalidate approval and deadline before every request, including robots.
         if configured()!=self.approval or time.monotonic()-self.started>120:raise BudgetExhausted()
         if not self.guard():raise PermissionError('Company scope changed')
+        domain=origin(p['url'])
+        delay=max(1,self.delays.get(domain,1))-(time.monotonic()-self.last_request.get(domain,0))
+        if delay>0:
+            if time.monotonic()+delay-self.started>120:raise BudgetExhausted()
+            time.sleep(delay)
+        if configured()!=self.approval or not self.guard():raise PermissionError('Company scope changed')
+        self.attempted_hosts.add(domain);self.last_request[domain]=time.monotonic()
         return self.fetcher({**p,'purpose':'public company market intelligence','allowed_fields':json.dumps(['company_name','description'])},runtime,max_bytes=MAX_PAGE,deadline=self.started+120)
     def page(self,url):
         """One pinned HTTP request, no redirect following except a separately checked www alias."""
         from .site_resolution import get_page
         host=urlsplit(url).hostname
         if host not in self.robots:
-            self.robots[host]=SiteRobots(origin(url),host,robots_rules(host,self.approval.approval,self.budget,self.fetch),self.approval.approval,self.budget,self.fetch)
+            initial=robots_rules(host,self.approval.approval,self.budget,self.fetch)
+            if initial is not None:
+                delay=initial.crawl_delay('KomodoWorks-Research')
+                if delay is not None:
+                    if delay>30:return None,url
+                    self.delays[origin(url)]=max(1,delay)
+            self.robots[host]=SiteRobots(origin(url),host,initial,self.approval.approval,self.budget,self.fetch)
         rules=self.robots[host]
         raw,final=get_page(url,self.approval.approval,self.budget,self.fetch,rules=rules)
         if raw is not None:self.pages+=1
@@ -197,6 +214,8 @@ class WebRun:
         result={'company_id':row['company_id'],'company':row['company'],'state':'no_eligible_website','facts':[]}
         site=row.get('website')
         if not site or not eligible(row):return result
+        if origin(site) in self.recent_hosts or origin(site) in self.attempted_hosts:
+            result['state']='recently_checked';return result
         queue=[site];seen=set();self.guard=lambda:eligible(row)
         try:
             while queue and len(seen)<3 and eligible(row):
@@ -227,6 +246,7 @@ class WebRun:
         companies=[self.company(r,eligible) for r in rows]
         candidates=[]
         for url in self.approval.directories:
+            if origin(url) in self.recent_hosts or origin(url) in self.attempted_hosts:continue
             try:
                 raw,final=self.page(url)
                 if raw is not None:candidates.extend(directory_candidates(raw,final))
@@ -234,4 +254,4 @@ class WebRun:
         distinct={}
         for candidate in candidates:
             distinct.setdefault((name_key(candidate['company']),origin(candidate['website'])),candidate)
-        return {'companies':companies,'discovery_candidates':list(distinct.values())[:30],'fetches':self.budget.used,'pages':self.pages}
+        return {'companies':companies,'discovery_candidates':list(distinct.values())[:30],'fetches':self.budget.used,'pages':self.pages,'attempted_hosts':sorted(self.attempted_hosts)}

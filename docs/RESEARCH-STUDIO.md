@@ -96,7 +96,7 @@ not treated as verified ownership. All extracted values remain proposals.
 Choose "Discover and enrich company evidence". The API reserves the run, then
 a background task rotates up to three companies in the selected industry and
 fetches the home page and at most two relevant linked company pages per firm.
-It checks robots.txt separately, uses pinned public HTTPS only, limits the
+It checks robots.txt separately, uses pinned public HTTPS only, paces host requests and defers hosts already attempted in completed runs during the last 24 hours. Limits the
 entire run to 18 requests, 1 MB per response and a two-minute acquisition
 deadline, rejects access barriers, and never opens contact/team pages,
 follows cross-site redirects, fetches directory-listed external sites, or
