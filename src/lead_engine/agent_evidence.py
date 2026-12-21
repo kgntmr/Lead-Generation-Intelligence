@@ -20,8 +20,11 @@ SUFFIXES = {'ltd', 'limited', 'dac', 'plc', 'uc', 'clg', 'unlimited', 'company',
             'gníomhaíochta', 'ainmnithe', 'inc', 'llc', 'gmbh', 'bv', 'sa', 'the'}
 NUM = r'\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?'
 NUMBER = re.compile(NUM)
-YEAR = re.compile(r'(?<![\d,.])(19[5-9]\d|20[0-4]\d)(?:\s*/\s*(\d{2,4}))?(?![\d,])')
+YEAR = re.compile(r'(?<![\d,.])(19[5-9]\d|20[0-4]\d)(?:\s*/\s*(\d{2,4}))?(?!\d|,\d)')
 FY = re.compile(r'\bFY\s?(\d{2}|20\d\d)\b', re.I)
+PROPER = re.compile(r"\b[A-Z][A-Za-z0-9'-]+")
+TEXT_STOP = {'the', 'this', 'these', 'its', 'it', 'in', 'on', 'at', 'and', 'of', 'for', 'with', 'from', 'by', 'a', 'an',
+             'group', 'company', 'since', 'after', 'before', 'during'}
 EMPLOYEE_AFTER = re.compile(r'^\s*(?:\+|plus\b)?\s*(?:-?\s*strong\b|(?:[a-z-]+\s+){0,3}?(?:employees?|staff|people|workers|jobs|personnel|colleagues|team members|ftes?|full[- ]time|workforce))', re.I)
 EMPLOYEE_BEFORE = re.compile(r'(?:employ(?:s|ed|ing|er of|ment of)?|workforce|headcount|staff(?:ing)? (?:of|numbers?|count|levels?)|team of|people employed|number of employees|employees?:?)\b[^.\d]{0,30}$', re.I)
 MORE_THAN = re.compile(r'(?:more than|over|in excess of|upwards of|above|exceeding|greater than|>)\s*$', re.I)
@@ -423,6 +426,11 @@ def validate(claim: dict, ctx: Context):
         for n in NUMBER.findall(text):
             if n not in quote and n.replace(',', '') not in quote.replace(',', ''):
                 return _reject(claim, 'number_not_in_quote', [n])
+        # A paraphrase may not add names the quote does not contain; fall back to the quote itself.
+        allowed = _words(' '.join((claim.get('quote') or '', ctx.company, *(ctx.aliases or ()))))
+        if any(_words(t) not in allowed for t in PROPER.findall(text) if t.casefold() not in TEXT_STOP):
+            text = (claim.get('quote') or '').strip()[:240]
+            corrections.append('text_from_quote')
         rec['text'] = text
     period, year, period_source = _period(quote, near, document.published)
     rec['period'], rec['period_source'] = period, period_source

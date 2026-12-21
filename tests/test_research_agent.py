@@ -213,6 +213,18 @@ def test_deterministic_rejections(text, proposal, reason):
     assert rec is None and rej['reason'] == reason
 
 
+def test_dated_quote_period_and_free_text_cannot_add_names():
+    q = 'As of December 31, 2025, Example Foods had 92 total employees, including 80 full-time employees.'
+    rec, rej = evidence.validate(claim(field='employees', quote=q, value=92), _ctx(q))
+    assert rej is None and rec['period'] == '2025' and rec['value'] == 92
+    q = 'Taste & Nutrition volume growth'
+    rec, rej = evidence.validate(claim(field='business_activity', quote=q, text='Taste & Nutrition and Dairy Ireland divisions'),
+                                 _ctx(q))
+    assert rej is None and rec['text'] == q and 'text_from_quote' in rec['corrections']
+    rec, _ = evidence.validate(claim(field='business_activity', quote=q, text='Example Foods: Taste & Nutrition'), _ctx(q))
+    assert rec['text'] == 'Example Foods: Taste & Nutrition' and not rec['corrections']
+
+
 def test_independent_source_must_name_the_company():
     rec, rej = evidence.validate(claim(field='employees', quote='A rival employs 90 staff.', value=90),
                                  _ctx('A rival employs 90 staff.', source_type='news', title='Cork firms'))
