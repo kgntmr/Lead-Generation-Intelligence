@@ -124,12 +124,21 @@ def preflight():
          declared_prices={'input': p.input_price, 'output': p.output_price, 'max_cost_per_call': p.max_cost,
                           'cached_input': (p.agent or {}).get('cached_input_price')}, agent_settings=p.agent,
          limits=research.Limits.from_env(p).__dict__, discipline=discipline.build().receipt())
+    shapes = {}
+    for name in ('KLI_PILOT_COHORT', 'KLI_PILOT_COHORT_SHA', 'KLI_PILOT_RUNNER', 'KLI_PILOT_SECTORS', 'KW_KLI_QUOTA_PATH',
+                 'KW_STUDIO_WEB_APPROVAL', 'KLI_PILOT_COHORT_PATH'):
+        value = os.environ.get(name)
+        shapes[name] = None if value is None else {'length': len(value), 'sha256_prefix': hashlib.sha256(value.encode()).hexdigest()[:8],
+                                                   'starts_with': (value[:1] if value[:1] in '[{"/' else 'other') if value else 'empty'}
+    emit('environment_shapes', variables=shapes)
     with httpx.Client(timeout=20, follow_redirects=True, trust_env=False) as client:
         for url in DOCS:
             try:
                 r = client.get(url)
                 text = re.sub(r'<[^>]+>', ' ', r.text)
+                pricing = text.find('PRICING')
                 emit('provider_docs', url=url, status=r.status_code, sha256=hashlib.sha256(r.content).hexdigest(),
+                     pricing_section=re.sub(r'\s+', ' ', text[pricing:pricing + 1400]) if pricing >= 0 else None,
                      excerpts=_excerpt(text, ['1M', 'per million', 'cache hit', 'cache miss', 'thinking', 'reasoning_effort',
                                               'deepseek-v4', 'discount', 'off-peak', 'UTC']))
             except httpx.HTTPError as exc:
