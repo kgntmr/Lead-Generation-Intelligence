@@ -22,7 +22,7 @@ MAX_COMPANIES = 10
 class Job(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     provider: str = Field(pattern=r'^[a-zA-Z0-9_-]{1,40}$')
-    mode: Literal['research','benchmark','web'] = 'research'
+    mode: Literal['research','benchmark','web','adaptive_web'] = 'research'
     objective: Literal['qualification','evidence_gaps'] = 'qualification'
     sector: Literal['manufacturing','wholesale','distribution'] = 'manufacturing'
     limit: int = Field(default=5, ge=1, le=MAX_COMPANIES)

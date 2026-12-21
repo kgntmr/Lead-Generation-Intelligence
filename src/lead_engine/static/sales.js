@@ -325,7 +325,7 @@ async function studioView(current){
   screen.replaceChildren(head('Research Studio','Research public company evidence, assess existing companies and compare models.'),root);
   const recent=el('section',null,'studio-history');
   const model=choose([...config.providers.map(p=>[p.id,p.label+' · '+p.model]),...(config.auto_available?[['auto','Automatic · benchmark-qualified']]:[])],config.providers[0]?.id||''),sector=choose([['manufacturing','Manufacturing'],['wholesale','Wholesale'],['distribution','Distribution']],'manufacturing'),objective=choose([['qualification','Company qualification'],['evidence_gaps','Evidence gaps']],'qualification');
-  const mode=choose([['research','Assess existing companies'],['web','Discover and enrich company evidence'],['benchmark','Synthetic model benchmark']],config.web_enabled?'web':'research');
+  const mode=choose([['research','Assess existing companies'],['web','Discover and enrich company evidence'],...(config.adaptive_enabled?[['adaptive_web','Adaptive company research']]:[]),['benchmark','Synthetic model benchmark']],config.web_enabled?'web':'research');
   const limit=el('input');limit.type='number';limit.min='1';limit.max=String(config.max_companies);limit.value='5';limit.required=true;
   const note=el('p','','muted');note.setAttribute('role','status');
   const submit=el('button','Run assessment','primary');submit.type='submit';
@@ -340,18 +340,18 @@ async function studioView(current){
   }
   let busy=false,pending=null;
   function refreshMode(){
-    const isWeb=mode.value==='web';
-    scope.hidden=mode.value==='benchmark';modelField.hidden=isWeb;objectiveField.hidden=isWeb;
+    const isAdaptive=mode.value==='adaptive_web',isWeb=mode.value==='web'||isAdaptive;
+    scope.hidden=mode.value==='benchmark';modelField.hidden=isWeb&&!isAdaptive;objectiveField.hidden=isWeb;
     limit.max=String(isWeb?config.web_max_companies:config.max_companies);
     if(Number(limit.value)>Number(limit.max))limit.value=limit.max;
-    if(mode.value==='benchmark'&&model.value==='auto')model.value=config.providers[0]?.id||'';
-    const autoOption=Array.from(model.options).find(o=>o.value==='auto');if(autoOption)autoOption.disabled=mode.value==='benchmark';
-    submit.disabled=busy||(isWeb?!config.web_enabled:!config.providers.length);
-    submit.textContent=isWeb?'Research public websites':mode.value==='benchmark'?'Run benchmark':'Run assessment';
-    explanation.textContent=isWeb?'Reads current graph-linked company websites and approved directories. At most '+config.web_max_fetches+' requests; only typed business evidence is retained. Review before enrichment. No model cost.':'One explicit model call. Only numeric company evidence and opaque IDs are sent. Maximum '+config.daily_limit+' Studio runs per 24 hours.';
-    note.textContent=isWeb?(config.web_enabled?'Public source approval active.':'Public web research is disabled until a source approval is configured.'):(config.providers.length?'':'No model configured. Ask the deployment owner to configure a provider.');
+    if((mode.value==='benchmark'||isAdaptive)&&model.value==='auto')model.value=config.providers[0]?.id||'';
+    const autoOption=Array.from(model.options).find(o=>o.value==='auto');if(autoOption)autoOption.disabled=mode.value==='benchmark'||isAdaptive;
+    submit.disabled=busy||(isWeb?!config.web_enabled:!config.providers.length)||(isAdaptive&&!(config.adaptive_providers||[]).includes(model.value));
+    submit.textContent=isAdaptive?'Run adaptive research':isWeb?'Research public websites':mode.value==='benchmark'?'Run benchmark':'Run assessment';
+    explanation.textContent=isAdaptive?'Model selects numbered approved company research actions. Maximum three model calls within the configured per-run cost limit, existing web limits and owner review. No raw pages or contact data sent.':isWeb?'Reads current graph-linked company websites and approved directories. At most '+config.web_max_fetches+' requests; only typed business evidence is retained. Review before enrichment. No model cost.':'One explicit model call. Only numeric company evidence and opaque IDs are sent. Maximum '+config.daily_limit+' Studio runs per 24 hours.';
+    note.textContent=isAdaptive&&!(config.adaptive_providers||[]).includes(model.value)?'Select an explicitly priced provider.':isWeb?(config.web_enabled?'Public source approval active.':'Public web research is disabled until a source approval is configured.'):(config.providers.length?'':'No model configured. Ask the deployment owner to configure a provider.');
   }
-  mode.addEventListener('change',refreshMode);refreshMode();
+  mode.addEventListener('change',refreshMode);model.addEventListener('change',refreshMode);refreshMode();
   function safeLink(url,labelText){
     try{const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password)return el('span','Source unavailable');const a=el('a',labelText);a.href=u.href;a.target='_blank';a.rel='noopener noreferrer';return a}catch{return el('span','Source unavailable')}
   }
@@ -374,7 +374,8 @@ async function studioView(current){
           card.append(item);
         }
       }
-      if(r.mode==='web'&&r.state==='completed'){
+      if((r.mode==='web'||r.mode==='adaptive_web')&&r.state==='completed'){
+        if(r.result.adaptive){const a=r.result.adaptive;card.append(el('p',a.model+' · '+a.attempts.length+' model attempts · Reserved estimate $'+a.reserved_cost.toFixed(4)+' · Measured estimate '+(a.estimated_cost===null?'Unknown':'$'+a.estimated_cost.toFixed(4)),'small muted'));}
         card.append(el('p',(r.result.pages||0)+' retrieved pages · '+(r.result.fetches||0)+' network attempts'+(r.result.pdf_attempts?' · '+r.result.pdf_extracted+'/'+r.result.pdf_attempts+' PDFs processed':''),'small muted'));
         for(const company of r.result.companies||[]){
           const item=el('div',null,'studio-decision');item.append(el('strong',company.company),el('p',label(company.state)+(company.next_action?' · '+label(company.next_action):''),'small muted'));
@@ -396,6 +397,7 @@ async function studioView(current){
             if(ctx.account_review_available)details.append(btn('Review existing account evidence',()=>openAccount(company.company_id).catch(e=>toast(e.message,true))));
             item.append(details);
           }
+          if(company.adaptive_deferred)item.append(el('p','Further linked-page research deferred by model selection, budget or unavailable response.','small muted'));
           if(company.unresolved_relationships)item.append(el('p',company.unresolved_relationships+' unresolved company relationship observations (not retained)','small muted'));
           for(const fact of company.facts){
             const entry=el('div',null,'studio-fact');
@@ -435,10 +437,10 @@ async function studioView(current){
   if(history.items.some(r=>r.state==='running')){busy=true;refreshMode();setTimeout(poll,3000);}
   form.addEventListener('submit',async e=>{
     e.preventDefault();busy=true;submit.disabled=true;
-    const body={provider:mode.value==='web'?'public_web':model.value,mode:mode.value,objective:mode.value==='web'?'evidence_gaps':objective.value,sector:sector.value,limit:Number(limit.value)};
+    const body={provider:mode.value==='web'?'public_web':model.value,mode:mode.value,objective:mode.value==='web'||mode.value==='adaptive_web'?'evidence_gaps':objective.value,sector:sector.value,limit:Number(limit.value)};
     const fingerprint=JSON.stringify(body);
     if(!pending||pending.fingerprint!==fingerprint)pending={fingerprint,key:crypto.randomUUID()};
-    note.textContent=mode.value==='web'?'Starting public company research…':'Running model assessment…';
+    note.textContent=mode.value==='web'||mode.value==='adaptive_web'?'Starting public company research…':'Running model assessment…';
     try{const r=await api('studio/runs',{...body,request_key:pending.key});pending=null;if(current!==pageEpoch||!isOwner())return;
       if(r.state==='running'){setTimeout(poll,1000);return;}
       busy=false;refreshMode();note.textContent='Run '+label(r.state)+'.';show((await api('studio/runs')).items);recent.querySelector('details')?.setAttribute('open','');}

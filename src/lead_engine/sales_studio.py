@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi import BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update, func
-from . import sales_store as s, market_research_store as market, studio_model as model, studio_web as web, studio_discipline as discipline, studio_pdf, studio_p2
+from . import sales_store as s, market_research_store as market, studio_model as model, studio_web as web, studio_discipline as discipline, studio_pdf, studio_p2, studio_adaptive
 
 def stamp():return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
@@ -47,6 +47,7 @@ def config(store,u):
             'auto_available':auto is not None,'discipline':discipline.VERSION,'method_yields':yields,
             'max_companies':model.MAX_COMPANIES,'daily_limit':10,
             'web_enabled':approval is not None,'web_max_companies':web.MAX_COMPANIES,'web_max_fetches':web.MAX_FETCHES,
+            'adaptive_enabled':bool(approval and studio_adaptive.enabled()),'adaptive_providers':[p.id for p in available.values() if studio_adaptive.eligible_provider(p)],
             'web_directories':len(approval.directories) if approval else 0,'web_pdf_enabled':approval is not None and studio_pdf.configured() is not None}
 
 def listing(store,u):
@@ -69,7 +70,7 @@ def company_available(c,ident,version):
 
 def public(r,c=None):
     result=json.loads(r['result_json'])
-    if c is not None and r['mode']=='web':
+    if c is not None and r['mode'] in ('web','adaptive_web'):
         # Review decisions are separately stored; a stale/blocked company is not reviewable.
         version=current(c)
         reviews={row['id']:row for row in c.execute(select(s.studio_evidence).where(s.studio_evidence.c.run_id==r['id'],s.studio_evidence.c.actor==r['actor'])).mappings()}
@@ -116,15 +117,17 @@ def apply_missing(c,u,row,company_id,version):
 def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts,source_history=()):
     t=s.studio_runs
     try:
-        if job.mode=='web':
+        if job.mode in ('web','adaptive_web'):
             def eligible(row):
                 with s.transaction(store,u) as c:
-                    return current(c)==version and company_available(c,row['company_id'],version) and web.website(c,row['company_id'],version)==row.get('website') and c.execute(select(t.c.id).where(t.c.id==ident,t.c.actor==u['sub'],t.c.state=='running')).first() is not None
+                    return (job.mode!='adaptive_web' or studio_adaptive.enabled() and configured().get(job.provider)==provider) and current(c)==version and company_available(c,row['company_id'],version) and web.website(c,row['company_id'],version)==row.get('website') and c.execute(select(t.c.id).where(t.c.id==ident,t.c.actor==u['sub'],t.c.state=='running')).first() is not None
             pdf_config=studio_pdf.configured()
             def running():
                 with s.transaction(store,u) as c:
-                    return current(c)==version and c.execute(select(t.c.id).where(t.c.id==ident,t.c.actor==u['sub'],t.c.state=='running')).first() is not None
-            result=web.WebRun(approval,recent_hosts=recent_hosts,pdf_config=pdf_config,source_history=source_history).run(rows,eligible,run_guard=running)
+                    return (job.mode!='adaptive_web' or studio_adaptive.enabled() and configured().get(job.provider)==provider) and current(c)==version and c.execute(select(t.c.id).where(t.c.id==ident,t.c.actor==u['sub'],t.c.state=='running')).first() is not None
+            planner=studio_adaptive.Planner(provider,source_history) if job.mode=='adaptive_web' else None
+            result=web.WebRun(approval,recent_hosts=recent_hosts,pdf_config=pdf_config,source_history=source_history,planner=planner).run(rows,eligible,run_guard=running)
+            if planner:result['adaptive']=planner.report()
             for x in result['companies']:
                 for f in x['facts']:
                     f['id']=hashlib.sha256(json.dumps([ident,x['company_id'],f],sort_keys=True).encode()).hexdigest()
@@ -141,12 +144,12 @@ def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts
             if local:result['next_cursor']=local[rows[-1]['candidate']]['company_id']
             state='completed'
     except Exception:
-        result={'reason':'Public web research unavailable' if job.mode=='web' else 'Model unavailable or response did not match contract'};state='failed'
+        result={'reason':'Public web research unavailable' if job.mode in ('web','adaptive_web') else 'Model unavailable or response did not match contract'};state='failed'
     with s.transaction(store,u,write=True) as c:
         # A concurrent graph import invalidates the run's candidate identity scope.
-        if job.mode=='web' and (current(c)!=version or web.configured()!=approval or (state=='completed' and studio_pdf.configured()!=pdf_config)):
+        if job.mode in ('web','adaptive_web') and (current(c)!=version or web.configured()!=approval or (job.mode=='adaptive_web' and (not studio_adaptive.enabled() or configured().get(job.provider)!=provider)) or (state=='completed' and studio_pdf.configured()!=pdf_config)):
             result={'reason':'Graph version or source approval changed during run'};state='interrupted'
-        if job.mode=='web' and state=='completed':
+        if job.mode in ('web','adaptive_web') and state=='completed':
             for x in result['companies']:
                 accepted=[];unresolved=0
                 for f in x['facts']:
@@ -183,10 +186,16 @@ def run(store,u,job,background=None):
             if old['request_json']!=job.model_dump_json():raise HTTPException(409,'Request key already used')
             return public(old,c)
         provider=None;approval=None;recent_hosts=set();source_history=[]
-        if job.mode=='web':
+        if job.mode in ('web','adaptive_web'):
             approval=web.configured()
             if approval is None:raise HTTPException(409,'Configure current public web source approval first')
-            if job.provider!='public_web' or job.limit>web.MAX_COMPANIES:raise HTTPException(422,'Use public_web and at most three companies')
+            if job.limit>web.MAX_COMPANIES:raise HTTPException(422,'Use at most three companies')
+            if job.mode=='web':
+                if job.provider!='public_web':raise HTTPException(422,'Use public_web')
+            else:
+                if not studio_adaptive.enabled():raise HTTPException(409,'Adaptive research not enabled')
+                provider=configured().get(job.provider)
+                if not studio_adaptive.eligible_provider(provider):raise HTTPException(409,'Configure an explicitly priced model provider')
         else:
             available=configured()
             if job.provider=='auto':
@@ -198,10 +207,10 @@ def run(store,u,job,background=None):
         if c.execute(select(t.c.id).where(t.c.actor==u['sub'],t.c.state=='running')).first():raise HTTPException(409,'Another research run is active')
         day=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat(timespec='seconds')
         if c.execute(select(func.count()).select_from(t).where(t.c.actor==u['sub'],t.c.created>=day)).scalar_one()>=10:raise HTTPException(429,'Daily research run limit reached')
-        if job.mode=='web':
+        if job.mode in ('web','adaptive_web'):
             source_history=[json.loads(r) for r in c.execute(select(t.c.result_json).where(
-                t.c.actor==u['sub'],t.c.mode=='web',t.c.state=='completed').order_by(t.c.created.desc(),t.c.id.desc()).limit(30)).scalars()]
-            previous_web=c.execute(select(t.c.result_json).where(t.c.actor==u['sub'],t.c.mode=='web',t.c.created>=day,t.c.state=='completed')).scalars()
+                t.c.actor==u['sub'],t.c.mode.in_(('web','adaptive_web')),t.c.state=='completed').order_by(t.c.created.desc(),t.c.id.desc()).limit(30)).scalars()]
+            previous_web=c.execute(select(t.c.result_json).where(t.c.actor==u['sub'],t.c.mode.in_(('web','adaptive_web')),t.c.created>=day,t.c.state=='completed')).scalars()
             for receipt in previous_web:
                 recent_hosts.update(json.loads(receipt).get('attempted_hosts',[]))
         version=None;local={}
@@ -211,18 +220,18 @@ def run(store,u,job,background=None):
             n=market.nodes
             criteria=(n.c.version==version,n.c.kind=='research_company',func.lower(n.c.industry_tags).contains('|'+job.sector+'|',autoescape=True),~n.c.id.in_(select(s.blocks.c.id)))
             query=select(n.c.id,n.c.label,n.c.employees_low,n.c.employees_high,n.c.revenue_low,n.c.revenue_high).where(*criteria)
-            previous=c.execute(select(t.c.result_json).where(t.c.actor==u['sub'],t.c.mode==job.mode,t.c.sector==job.sector,t.c.state=='completed',t.c.graph_version==version).order_by(t.c.created.desc(),t.c.id.desc()).limit(1)).scalar()
+            previous=c.execute(select(t.c.result_json).where(t.c.actor==u['sub'],(t.c.mode.in_(('web','adaptive_web')) if job.mode in ('web','adaptive_web') else t.c.mode==job.mode),t.c.sector==job.sector,t.c.state=='completed',t.c.graph_version==version).order_by(t.c.created.desc(),t.c.id.desc()).limit(1)).scalar()
             last=json.loads(previous).get('next_cursor','') if previous else ''
-            window=job.limit*3 if job.mode=='web' else job.limit
+            window=job.limit*3 if job.mode in ('web','adaptive_web') else job.limit
             candidates=c.execute(query.where(n.c.id>last).order_by(n.c.id).limit(window)).mappings().all()
             if len(candidates)<window and last:
                 candidates+=c.execute(query.where(n.c.id<=last).order_by(n.c.id).limit(window-len(candidates))).mappings().all()
             rows=[]
             for i,r in enumerate(candidates):
-                if job.mode=='web':
+                if job.mode in ('web','adaptive_web'):
                     bounds={k:r[k] for k in ('employees_low','employees_high','revenue_low','revenue_high')}
                     apply_missing(c,u,bounds,r['id'],version)
-                    rows.append({'company_id':r['id'],'company':r['label'],'website':web.website(c,r['id'],version),
+                    rows.append({'company_id':r['id'],'company':r['label'],'sector':job.sector,'website':web.website(c,r['id'],version),
                                  'existing':{'employees':[bounds['employees_low'],bounds['employees_high']],'revenue_eur':[bounds['revenue_low'],bounds['revenue_high']]}})
                 else:
                     cid=f'C{i+1}'
@@ -230,14 +239,14 @@ def run(store,u,job,background=None):
                     row={'candidate':cid,**{k:r[k] for k in ('employees_low','employees_high','revenue_low','revenue_high')}}
                     apply_missing(c,u,row,r['id'],version)
                     rows.append(row)
-            if job.mode=='web':rows=studio_p2.prioritize(rows,recent_hosts,job.limit)
+            if job.mode in ('web','adaptive_web'):rows=studio_p2.prioritize(rows,recent_hosts,job.limit)
         ident=uuid4().hex;created=stamp()
         work=bool(rows) or bool(approval and approval.directories)
         v={'id':ident,'actor':u['sub'],'request_key':job.request_key,'request_json':job.model_dump_json(),'provider':job.provider,'mode':job.mode,'objective':job.objective,'sector':job.sector,'state':'running' if work else 'empty','created':created,'completed':None if work else created,'graph_version':version,'result_json':'{}'}
         c.execute(t.insert().values(**v))
         if not work:return public(v,c)
     args=(store,u,ident,job,provider,rows,local,version,approval,recent_hosts,source_history)
-    if job.mode=='web' and background is not None:
+    if job.mode in ('web','adaptive_web') and background is not None:
         background.add_task(complete,*args)
         return public(v)
     return complete(*args)
@@ -253,7 +262,7 @@ def review(store,u,body):
     check(store,u)
     t=s.studio_evidence
     with s.transaction(store,u,write=True) as c:
-        r=c.execute(select(s.studio_runs).where(s.studio_runs.c.id==body.run_id,s.studio_runs.c.actor==u['sub'],s.studio_runs.c.mode=='web',s.studio_runs.c.state=='completed')).mappings().first()
+        r=c.execute(select(s.studio_runs).where(s.studio_runs.c.id==body.run_id,s.studio_runs.c.actor==u['sub'],s.studio_runs.c.mode.in_(('web','adaptive_web')),s.studio_runs.c.state=='completed')).mappings().first()
         if not r:raise HTTPException(404,'Research run unavailable')
         if r['graph_version']!=current(c):raise HTTPException(409,'Graph changed; run research again')
         fact=None;company=None
