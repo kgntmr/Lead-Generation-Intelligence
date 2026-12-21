@@ -160,6 +160,9 @@ kept, because they are billed.
 | `KW_RESEARCH_AGENT_LIMITS` | JSON overrides for `Limits`, each validated against bounds. |
 | `KW_RESEARCH_JOURNAL_PATH`, `KW_RESEARCH_CHECKPOINT_DIR` | Optional persistence. |
 | `KW_KLI_QUOTA_PATH` | Existing shared search quota ledger. Search fails closed without it. |
+| `KW_RESEARCH_PRICING_VERIFIED` | Benchmark only: `YYYY-MM-DD:<source>` record of the pricing check. `run` and `smoke` refuse to start without it. |
+| `KW_RESEARCH_COMPANY_BUDGET_USD` | Benchmark only: per-company share of the run budget (default twice the even share, capped at the run budget). |
+| `KW_RESEARCH_SMOKE_COMPANY`, `KW_RESEARCH_SMOKE_LIMITS`, `KW_RESEARCH_SMOKE_BUDGET_USD` | Benchmark `smoke` only: one non-cohort company, limits that can only be lowered, and a budget (default 0.10, never above the run budget). |
 
 ## 7. Preserved protections
 
@@ -191,3 +194,5 @@ them entirely. There are no database migrations.
 - Studio review facts can show only closed bounds, EUR revenue and live or implementing ERP. Open bounds, relationships, activity and history are returned as `agent_claims` without a UI change.
 - Checkpoints in the benchmark environment are ephemeral (no volume). Resume is covered by tests.
 - Token estimates for reservations are deliberately pessimistic, so fewer calls may fit a budget than the measured cost would allow.
+- Costs are charged at the configured (peak) rates whatever the time of day. Off-peak calls cost half, so the ledger overstates real spend off-peak. This is safe but means fewer calls fit the budget.
+- Source type comes from fixed host lists. A market-data site missing from the aggregator list (for example one seen in the live smoke check) is typed `other` and not marked as an estimate. Review stays pending for every claim.
