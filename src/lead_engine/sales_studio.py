@@ -231,7 +231,7 @@ def run(store,u,job,background=None):
                 if job.mode in ('web','adaptive_web'):
                     bounds={k:r[k] for k in ('employees_low','employees_high','revenue_low','revenue_high')}
                     apply_missing(c,u,bounds,r['id'],version)
-                    rows.append({'company_id':r['id'],'company':r['label'],'website':web.website(c,r['id'],version),
+                    rows.append({'company_id':r['id'],'company':r['label'],'sector':job.sector,'website':web.website(c,r['id'],version),
                                  'existing':{'employees':[bounds['employees_low'],bounds['employees_high']],'revenue_eur':[bounds['revenue_low'],bounds['revenue_high']]}})
                 else:
                     cid=f'C{i+1}'

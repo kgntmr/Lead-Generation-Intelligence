@@ -44,18 +44,24 @@ COMPANY_NAME=re.compile(r'^[\w &.,’\'()/-]{2,160}$',re.UNICODE)
 class WebApproval:
     approval: Approval
     directories: tuple
+    publishers: tuple=()
+    search: bool=False
 
 def configured():
     raw=os.getenv('KW_STUDIO_WEB_APPROVAL')
     if not raw:return None
     try:
         d=json.loads(raw)
-        if set(d)-{'approved_by','permission_ref','expires_at','directories'}:return None
+        if set(d)-{'approved_by','permission_ref','expires_at','directories','publishers','search_provider'}:return None
         a=Approval(d['approved_by'],d['permission_ref'],d['expires_at'],MAX_COMPANIES,MAX_FETCHES,licence='owner-reviewed public company sources')
         a.validate()
         dirs=d.get('directories',[])
         if not isinstance(dirs,list) or len(dirs)>3 or any(not isinstance(x,str) or clean_url(x)!=x for x in dirs):return None
-        return WebApproval(a,tuple(dict.fromkeys(dirs)))
+        pubs=d.get('publishers',[])
+        if not isinstance(pubs,list) or len(pubs)>12 or any(not isinstance(x,str) or clean_url(x)!=x or urlsplit(x).path=='/' for x in pubs):return None
+        search=d.get('search_provider')
+        if search not in (None,'mwmbl'):return None
+        return WebApproval(a,tuple(dict.fromkeys(dirs)),tuple(dict.fromkeys(pubs)),search=='mwmbl')
     except (ValueError,TypeError,KeyError,AttributeError,PermissionError):return None
 
 def origin(url):
@@ -219,6 +225,7 @@ def directory_candidates(raw,url):
 class WebRun:
     def __init__(self,approval,fetcher=None,*,recent_hosts=(),pdf_config=None,source_history=(),planner=None):
         self.planner=planner
+        self.remaining_companies=1
         self.approval=approval
         self.pdf_config=pdf_config
         self.source_history=source_history
@@ -268,20 +275,45 @@ class WebRun:
         if not site or not eligible(row):return result
         if origin(site) in self.recent_hosts or origin(site) in self.attempted_hosts:
             result['state']='recently_checked';return result
+        from . import studio_investigation as inv
         queue=[site];seen=set();document_attempted=False;self.guard=lambda:eligible(row)
+        passages=[];searched=set()
+        def add(f):
+            if f and f not in result['facts'] and len(result['facts'])<MAX_FACTS:result['facts'].append(f)
+        def decide():
+            available=[u for u in queue if u not in seen and (not PDF_PATH.fullmatch(urlsplit(u).path) or not document_attempted and self.pdf_config is not None)]
+            if not COMPANY_NAME.fullmatch(row['company']) or len(self.planner.attempts)>=3-max(0,self.remaining_companies-1):return available,None
+            decision=self.planner.investigate(row,result,available,passages,self.approval.search and len(searched)<2,self.started+120,lambda:configured()==self.approval and self.guard())
+            if decision is not None:
+                for claim in decision['claims']:
+                    f=inv.validate_passage(passages[claim['passage']-1],claim['field'])
+                    if f:
+                        add(f)
+                        result['model_supported_proposals']=result.get('model_supported_proposals',0)+1
+            return available,decision
+
         try:
-            while queue and len(seen)<3 and eligible(row):
+            while len(seen)<3 and eligible(row):
                 if seen and self.planner:
-                    # Only already discovered, eligible links may be selected.
-                    queue=[url for url in queue if url not in seen and
-                           (not PDF_PATH.fullmatch(urlsplit(url).path) or not document_attempted and self.pdf_config is not None)]
-                    if not queue:break
-                    choice=self.planner.choose(row,result,queue,self.started+120,lambda:configured()==self.approval and self.guard())
-                    if choice==0:
+                    queue,decision=decide()
+                    if decision and decision['action']=='search':
+                        query=decision['query'].casefold()
+                        if query in searched:continue
+                        searched.add(query)
+                        before=self.budget.used
+                        found=inv.search(decision['query'],self,row)
+                        result.setdefault('search_attempts',[]).append({'provider':'mwmbl','state':'locators_found' if found else 'unavailable_or_empty','eligible_locators':len(found),'fetches':self.budget.used-before})
+                        queue=list(dict.fromkeys([u for u in found if u not in seen]+queue))
+                        continue
+                    if decision and decision['action']=='stop':
                         result['adaptive_deferred']=True;break
-                    url=queue.pop(choice-1)
-                else:url=queue.pop(0)
+                    if not queue:break
+                    url=queue.pop(decision['choice']-1 if decision and decision['action']=='open' else 0)
+                else:
+                    if not queue:break
+                    url=queue.pop(0)
                 if url in seen:continue
+                if self.planner and not inv.allowed(site,url,self.approval):continue
                 is_pdf=bool(PDF_PATH.fullmatch(urlsplit(url).path))
                 if is_pdf:
                     if document_attempted or self.pdf_config is None:continue
@@ -294,7 +326,7 @@ class WebRun:
                 if raw is None:continue
                 receipt['source']=final
                 path=urlsplit(final).path
-                if origin(final)!=origin(site) or not (path=='/' or PAGE_PATH.fullmatch(path) or is_pdf and PDF_PATH.fullmatch(path)):
+                if (not inv.allowed(site,final,self.approval) if self.planner else origin(final)!=origin(site) or not (path=='/' or PAGE_PATH.fullmatch(path) or is_pdf and PDF_PATH.fullmatch(path))):
                     receipt['state']='out_of_scope_redirect';continue
                 if not eligible(row):break
                 if raw.startswith(b'%PDF-'):
@@ -311,7 +343,19 @@ class WebRun:
                 elif is_pdf:
                     receipt['state']='unsupported_document';continue
                 else:
-                    facts,links=extract(raw,final,row['company'],include_pdf=self.pdf_config is not None)
+                    if not self.planner or origin(final)==origin(site):
+                        facts,links=extract(raw,final,row['company'],include_pdf=self.pdf_config is not None)
+                    else:facts,links=[],[]
+                    if self.planner:
+                        new=inv.contextual_passages(raw,final,row)
+                        passages=(passages+new)[-12:]
+                        # Independent deterministic fallback when the model cannot respond.
+                        for p in new:
+                            for field in inv.FIELDS:
+                                f=inv.validate_passage(p,field)
+                                if f and not any(x['field']==f['field'] and x.get('low')==f.get('low') and x.get('high')==f.get('high') and x.get('value')==f.get('value') for x in facts):facts.append(f)
+                        links=list(dict.fromkeys(links+inv.links(raw,final,site,self.approval)))
+
                 receipt['state']='evidence_found' if facts else 'no_supported_evidence'
                 receipt['facts']=len(facts)
                 receipt['sha256']=hashlib.sha256(raw).hexdigest()
@@ -333,7 +377,10 @@ class WebRun:
         result['missing_evidence']=[field for field in ('employees','revenue_eur','erp_product') if not any(f['field']==field and not f['conflict'] for f in result['facts']) and not any(v is not None for v in row.get('existing',{}).get(field,[]))]
         return result
     def run(self,rows,eligible,*,run_guard=lambda:True):
-        companies=[self.company(r,eligible) for r in rows]
+        companies=[]
+        for i,r in enumerate(rows):
+            self.remaining_companies=len(rows)-i
+            companies.append(self.company(r,eligible))
         candidates=[];directory_receipts=[]
         self.guard=run_guard
         company_hosts=set(self.attempted_hosts)

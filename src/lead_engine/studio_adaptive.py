@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 import httpx
 from . import studio_model as model
 
-VERSION='adaptive-company-v1'
+VERSION='adaptive-company-v2'
 MAX_CALLS=3
 PROMPT=('Choose one approved next company research action using the supplied typed evidence and gaps. '
         'Prefer resolving missing or conflicting headcount and turnover, then ERP evidence. '
@@ -57,24 +57,37 @@ class Planner:
 
     def choose(self,row,result,queue,deadline,guard):
         if not queue:return 0
-        if not enabled() or not guard():return 0
-        if len(self.attempts)>=MAX_CALLS or time.monotonic()>=deadline-2:return 0
-        p=self.provider
-        if not eligible_provider(p):return 0
         data=evidence_summary(row,result,queue,self.history)
-        body={'model':p.model,'messages':[{'role':'system','content':PROMPT},{'role':'user','content':json.dumps(data)}],
+        return self._request(data,PROMPT,deadline,guard,lambda d: self._choice(d,queue),0)
+
+    @staticmethod
+    def _choice(decision,queue):
+        if not isinstance(decision,dict) or set(decision)!={'choice'} or type(decision['choice']) is not int or not 0<=decision['choice']<=len(queue):raise ValueError('Invalid action')
+        return decision['choice']
+
+    def investigate(self,row,result,queue,passages,search_allowed,deadline,guard):
+        from .studio_investigation import prompt_data, validate_decision, RESEARCH_PROMPT
+        data=prompt_data(row,result,queue,passages,self.history,search_allowed)
+        return self._request(data,RESEARCH_PROMPT,deadline,guard,lambda d:validate_decision(d,queue,passages,search_allowed,row),None)
+
+    def _request(self,data,prompt,deadline,guard,validate,fallback):
+        if not enabled() or not guard():return fallback
+        if len(self.attempts)>=MAX_CALLS or time.monotonic()>=deadline-2:return fallback
+        p=self.provider
+        if not eligible_provider(p):return fallback
+        body={'model':p.model,'messages':[{'role':'system','content':prompt},{'role':'user','content':json.dumps(data)}],
               'max_tokens':p.max_output_tokens,'stream':False}
         bound=len(json.dumps(body,ensure_ascii=True).encode())+512
         reserve=(bound*p.input_price+body['max_tokens']*p.output_price)/1_000_000
-        if bound+body['max_tokens']>p.context_length or self.reserved+reserve>p.max_cost:return 0
+        if bound+body['max_tokens']>p.context_length or self.reserved+reserve>p.max_cost:return fallback
         self.reserved+=reserve
         receipt={'state':'invalid_or_unavailable','choice':0,'reserved_cost':reserve,'usage':None,'estimated_cost':None}
         self.attempts.append(receipt)
         start=time.monotonic()
         try:
-            if not enabled() or not guard():return 0
+            if not enabled() or not guard():return fallback
             remaining=min(12,deadline-start)
-            if remaining<=1:return 0
+            if remaining<=1:return fallback
             headers={'Authorization':'Bearer '+p.api_key} if p.api_key else {}
             with httpx.Client(timeout=httpx.Timeout(remaining,connect=min(3,remaining)),follow_redirects=False,trust_env=False,transport=self.transport) as c:
                 with c.stream('POST',p.base_url+'/chat/completions',headers=headers,json=body) as r:
@@ -94,14 +107,14 @@ class Planner:
                 if it>bound or ot>body['max_tokens']:
                     self.reserved=p.max_cost
                     raise ValueError('Provider exceeded declared token bounds')
-            if not isinstance(decision,dict) or set(decision)!={'choice'} or type(decision['choice']) is not int or not 0<=decision['choice']<=len(queue):
-                raise ValueError('Invalid action')
-            if not enabled() or not guard() or time.monotonic()>=deadline:return 0
-            choice=decision['choice']
-            receipt.update(state='selected' if choice else 'stopped',choice=choice)
-            return choice
+            decision=validate(decision)
+            if not enabled() or not guard() or time.monotonic()>=deadline:return fallback
+            choice=decision if type(decision) is int else decision.get('choice',0)
+            action=('open' if choice else 'stop') if type(decision) is int else decision['action']
+            receipt.update(state='stopped' if action=='stop' else 'selected',choice=choice,action=action)
+            return decision
         except (ValueError,TypeError,KeyError,IndexError,AttributeError,httpx.HTTPError):
-            return 0
+            return fallback
         finally:receipt['elapsed_ms']=round((time.monotonic()-start)*1000)
 
     def report(self):

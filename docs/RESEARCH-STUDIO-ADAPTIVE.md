@@ -35,3 +35,32 @@ and EUR revenue closed bounds, existing ERP products, and parent/subsidiary
 links to opaque company codes. Unknowns are empty fact lists. Exact agreement
 requires claim plus provenance; unmatched submissions need independent review,
 not automatic false labels. No automatic creation of ground truth.
+
+## Frozen R1–R9 follow-up (adaptive-company-v2)
+
+The adaptive mode now receives the selected public company name, employer
+website, sector, existing employee/revenue bounds, gaps, aggregated past
+source yields, and bounded company-only statements from acquired pages. The
+model's current versioned system prompt is `studio_investigation.RESEARCH_PROMPT`.
+It can choose a numbered approved page, generate a company-name query using
+a restricted commercial vocabulary, identify candidate passage IDs/fields,
+or stop. It cannot provide factual values or arbitrary URLs. The executor
+independently parses explicit, scoped literals and maintains SHA-256/source
+provenance, unknown-period context, conflicts and owner review. Deterministic
+first-party structured evidence and document sandbox remain available.
+No source text, search snippets, personal details or model responses are
+persisted. Unknown and historical evidence cannot fill current graph bounds.
+
+Optional existing approval fields: `search_provider: "mwmbl"` and
+`publishers: ["https://publisher.example/case-studies"]`. The latter requires
+explicit non-root publisher path prefixes; discovery does not grant acquisition
+authority. Search requires the existing shared private `KW_KLI_QUOTA_PATH`;
+no quota store means no search. Search consumes the same network budget as
+page acquisition. External source text is only used when the company is
+explicitly named, and source scope is checked again after retrieval. The
+existing search provider daily/monthly cooldown and limits are unchanged.
+The existing 3/18/120/3 caps, priced provider reservation and owner gates remain;
+calls are reserved across companies and deterministic approved links can be
+used when a model decision is unavailable. The 50-case acceptance scorer
+remains unchanged. The separate 20-case pilot must be rerun and independently
+reviewed before any claim of improved coverage or production readiness.

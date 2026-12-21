@@ -11,12 +11,13 @@ from test_studio_web import approval,seed
 def provider():
     return model.Provider('test','Test','https://model.example.org','fixture','fake',8192,1200,('chat','json'),1,1,.03)
 
-def mock_transport(choices,calls):
+def mock_transport(choices,calls,*,company=False):
     def handler(req):
         body=json.loads(req.content);payload=json.loads(body['messages'][1]['content'])
         calls.append(payload)
         assert req.url.host=='model.example.org'
-        assert '@' not in json.dumps(payload) and 'https:' not in json.dumps(payload) and 'Synthetic' not in json.dumps(payload)
+        assert '@' not in json.dumps(payload)
+        if not company:assert 'https:' not in json.dumps(payload) and 'Synthetic' not in json.dumps(payload)
         return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(choices.pop(0))}}],'usage':{'prompt_tokens':200,'completion_tokens':20}})
     return httpx.MockTransport(handler)
 
@@ -43,7 +44,7 @@ def test_adaptive_owner_run(app,auth,prod_store,monkeypatch):
     monkeypatch.setenv('KW_STUDIO_KEY_TEST','fake')
     monkeypatch.setenv('KW_STUDIO_PROVIDERS',json.dumps([{'id':'test','label':'Test','base_url':'https://model.example.org','model':'fixture','key_env':'KW_STUDIO_KEY_TEST','input_price':1,'output_price':1,'max_cost':.03}]))
     calls=[];model_calls=[];real=a.Planner
-    monkeypatch.setattr(a,'Planner',lambda p,h:real(p,h,mock_transport([{'choice':2},{'choice':0}],model_calls)))
+    monkeypatch.setattr(a,'Planner',lambda p,h:real(p,h,mock_transport([{'action':'open','choice':2,'query':'','claims':[]},{'action':'stop','choice':0,'query':'','claims':[]}],model_calls,company=True)))
     def fetch(p,runtime,**kw):
         u=p['url'];calls.append(u)
         if u.endswith('/robots.txt'):return b'User-agent: *\nDisallow:',{}
@@ -88,3 +89,78 @@ def test_50_case_comparison():
     assert r['results'][0]['matched_facts']==50 and r['results'][1]['missed_labelled_facts']==1
     assert r['results'][1]['companies_with_evidence']==49
     with pytest.raises(ValueError):compare(labels,[first,second|{'cases':rows[:-1]}])
+
+def test_company_adaptive_search_scope_and_evidence(monkeypatch):
+    from lead_engine import studio_investigation as inv
+    approval(monkeypatch)
+    d=json.loads(__import__('os').environ['KW_STUDIO_WEB_APPROVAL'])
+    d.update(publishers=['https://trade.example.org/case-studies'],search_provider='mwmbl')
+    monkeypatch.setenv('KW_STUDIO_WEB_APPROVAL',json.dumps(d))
+    monkeypatch.setenv('KW_STUDIO_ADAPTIVE_ENABLED','1')
+    a1=web.configured()
+    row={'company':'Example Foods','company_id':'x','website':'https://example.org/','sector':'manufacturing','existing':{}}
+    assert inv.allowed(row['website'],'https://trade.example.org/case-studies/foo',a1)
+    assert not inv.allowed(row['website'],'https://trade.example.org/other/foo',a1)
+    assert not inv.allowed(row['website'],'https://unknown.example.org/about',a1)
+    raw=b'<p>Example Foods employs 62 people.</p><p>Example Foods employs 800 people worldwide.</p><p>Example Foods employs 300 people at a branch.</p><p>Example Foods has 10 employees and contact details at person@example.org.</p>'
+    ps=inv.contextual_passages(raw,'https://trade.example.org/case-studies/foo',row)
+    assert len(ps)==1
+    fact=inv.validate_passage(ps[0],'employees')
+    assert fact['low']==62 and fact['historical_context'] and len(fact['sha256'])==64
+    assert inv.validate_passage(ps[0],'revenue_eur') is None
+    d={'action':'search','choice':0,'query':'Example Foods turnover annual report','claims':[]}
+    assert inv.validate_decision(d,[],ps,True,row)==d
+    with pytest.raises(ValueError):inv.validate_decision(d|{'query':'Example Foods John Smith mobile'},[],ps,True,row)
+    with pytest.raises(ValueError):inv.validate_decision(d,[],ps,False,row)
+    with pytest.raises(ValueError):inv.validate_decision(d|{'claims':[{'passage':1,'field':'employees','value':999}]},[],ps,True,row)
+
+def test_search_then_independent_fetch(monkeypatch):
+    from lead_engine import studio_investigation as inv
+    approval(monkeypatch)
+    d=json.loads(__import__('os').environ['KW_STUDIO_WEB_APPROVAL'])
+    d.update(publishers=['https://trade.example.org/case-studies'],search_provider='mwmbl')
+    monkeypatch.setenv('KW_STUDIO_WEB_APPROVAL',json.dumps(d))
+    monkeypatch.setenv('KW_STUDIO_ADAPTIVE_ENABLED','1')
+    a1=web.configured()
+    row={'company':'Example Foods','company_id':'x','website':'https://example.org/','sector':'manufacturing','existing':{}}
+    calls=[]
+    def fetch(p,runtime,**kw):
+        u=p['url'];calls.append(u)
+        if u.endswith('/robots.txt'):return b'User-agent: *\nDisallow:',{}
+        if 'trade.example.org' in u:return b'<p>Example Foods employs 62 people.</p>',{}
+        return b'<p>Welcome.</p>',{}
+    def search(query,runner,row):
+        runner.budget.take()
+        return ['https://trade.example.org/case-studies/foo']
+    monkeypatch.setattr(inv,'search',search)
+    monkeypatch.setattr(web.time,'sleep',lambda delay:None)
+    decisions=[{'action':'search','choice':0,'query':'Example Foods employees','claims':[]},
+               {'action':'open','choice':1,'query':'','claims':[]},
+               {'action':'stop','choice':0,'query':'','claims':[{'passage':1,'field':'employees'}]}]
+    mc=[];p=a.Planner(provider(),[],mock_transport(decisions,mc,company=True))
+    out=web.WebRun(a1,fetcher=fetch,planner=p).run([row],lambda r:True)
+    assert out['fetches']==5 and out['pages']==2
+    assert out['companies'][0]['facts'][0]['low']==62
+    assert out['companies'][0]['model_supported_proposals']==1
+    assert mc[0]['company']=='Example Foods' and mc[0]['sector']=='manufacturing'
+    assert out['companies'][0]['search_attempts'][0]['eligible_locators']==1
+
+def test_locator_search_never_uses_snippets_or_unapproved_urls(monkeypatch,tmp_path):
+    from lead_engine import studio_investigation as inv, public_locators
+    approval(monkeypatch)
+    d=json.loads(__import__('os').environ['KW_STUDIO_WEB_APPROVAL'])
+    d.update(publishers=['https://trade.example.org/case-studies'],search_provider='mwmbl')
+    monkeypatch.setenv('KW_STUDIO_WEB_APPROVAL',json.dumps(d))
+    monkeypatch.setenv('KW_KLI_QUOTA_PATH',str(tmp_path/'quota.db'))
+    runner=web.WebRun(web.configured());row={'company':'Example Foods','website':'https://example.org/'}
+    calls=[]
+    def read(client,log,url,params):
+        calls.append(params)
+        return json.dumps({'results':[{'url':'https://trade.example.org/case-studies/example','content':'private@example.org'}, {'url':'https://evil.example.org/about'},{'url':'https://example.org/contact'}]}).encode()
+    monkeypatch.setattr(public_locators,'_read',read)
+    assert inv.search('Example Foods turnover',runner,row)==['https://trade.example.org/case-studies/example']
+    assert runner.budget.used==1 and len(calls)==1
+    assert inv.search('Example Foods turnover',runner,row)==[]
+    assert runner.budget.used==1
+    monkeypatch.delenv('KW_KLI_QUOTA_PATH')
+    assert inv.search('Example Foods employees',runner,row)==[]
