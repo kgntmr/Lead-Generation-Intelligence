@@ -65,6 +65,15 @@ evidence → decide the next action → repeat or conclude.
 - After an unproductive action, change something meaningful: another source
   type, another query family, another name variant, another publisher. Do not
   repeat an action that already failed.
+- Claim evidence you have already read before searching again. The state lists
+  it under `unclaimed_evidence`: propose it, or leave it if it does not hold.
+- Every new search must change the source type, the name variant or the
+  publisher. Rewording the same search is not a new search.
+- Do not retry a source family that has failed twice for this company.
+- If search is unavailable, read the company's own most useful unread pages,
+  then finish.
+- A quote from an independent source must sit in a passage or page that names
+  the company.
 - Keep a short rationale for each action. Do not write out private reasoning.
 
 ## 5. Evidence standards

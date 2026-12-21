@@ -840,3 +840,28 @@ def test_more_page_text_is_shown_within_the_same_token_and_cost_limits(approval)
     for b in seen:
         tokens = sum(research.estimate_tokens(m['content']) for m in b['messages'])
         assert tokens * 1.32e-6 + b['max_tokens'] * 3.96e-6 <= 0.03
+
+
+def test_citation_moves_only_to_the_single_passage_holding_the_exact_quote():
+    text = ('Example Foods supplies retailers across Ireland.</p><p>Example Foods employs 85 people in Cork.</p>'
+            '<p>Our bakery range is made in Cork.')
+    quote = 'Example Foods employs 85 people'
+    rec, rej = evidence.validate(claim(field='employees', quote=quote, value=85), _ctx(text))
+    assert rej is None and rec['provenance']['passage'] == 'P2'
+    assert rec['corrections'][0] == {'field': 'passage', 'from': 'P1', 'to': 'P2', 'reason': 'passage_from_quote'}
+    _, rej = evidence.validate(claim(field='employees', quote='Example Foods employs 86 people', value=86), _ctx(text))
+    assert rej['reason'] == 'quote_not_in_passage'
+    twice = text + '</p><p>As stated above, Example Foods employs 85 people today.'
+    _, rej = evidence.validate(claim(field='employees', quote=quote, value=85), _ctx(twice))
+    assert rej['reason'] == 'quote_in_several_passages'
+    unnamed = 'Example Foods supplies retailers.</p><p>The firm employs 85 people in Cork.'
+    _, rej = evidence.validate(claim(field='employees', quote='The firm employs 85 people', value=85),
+                               _ctx(unnamed, source_type='news', title='Cork firms'))
+    assert rej['reason'] == 'identity_unconfirmed'
+
+
+def test_new_method_rules_are_in_the_prompt_with_a_new_version():
+    d = discipline.build('company_qualification')
+    assert d.receipt()['version'].endswith('.2') and d.receipt()['prompt_version'].endswith('v3.2')
+    for rule in ('unclaimed_evidence', 'Rewording the same search', 'failed twice', 'If search is unavailable', 'names\n  the company'):
+        assert rule in d.system_prompt

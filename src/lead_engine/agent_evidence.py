@@ -353,20 +353,25 @@ def validate(claim: dict, ctx: Context):
     if source is None or document is None or source.status != 'opened':
         return _reject(claim, 'source_not_retrieved')
     passage = next((p for p in document.passages if p['id'] == claim.get('passage')), None)
-    if passage is None:
-        return _reject(claim, 'passage_not_found')
     quote = norm(claim.get('quote') or '').strip(' "\'')
     if len(quote) < 8:
-        return _reject(claim, 'quote_too_short')
-    if quote not in norm(passage['text']):
-        return _reject(claim, 'quote_not_in_passage')
+        return _reject(claim, 'passage_not_found' if passage is None else 'quote_too_short')
+    corrections = []
+    if passage is None or quote not in norm(passage['text']):
+        # Right quote, wrong passage id: cite the one passage of this source that holds the exact quote.
+        holders = [p for p in document.passages if quote in norm(p['text'])]
+        if len(holders) > 1:
+            return _reject(claim, 'quote_in_several_passages', [p['id'] for p in holders[:5]])
+        if not holders:
+            return _reject(claim, 'passage_not_found' if passage is None else 'quote_not_in_passage')
+        passage = holders[0]
+        corrections.append(_correction('passage_from_quote', 'passage', claim.get('passage'), passage['id']))
     if '[redacted' in quote:
         return _reject(claim, 'quote_contains_redacted_personal_data')
     variants = name_variants(ctx.company, ctx.aliases, ctx.company_host)
     first_party = source.source_type == 'first_party'
     if not first_party and not identity(' '.join((passage['text'], passage.get('heading') or '', document.title or '')), variants):
         return _reject(claim, 'identity_unconfirmed', 'independent source does not name the company near the evidence')
-    corrections = []
     rec = {'field': field_name, 'value': None, 'lower': None, 'upper': None, 'qualifier': None, 'unit': None,
            'currency': None, 'basis': None, 'period': None, 'period_source': None, 'classification': 'unknown',
            'scope': None, 'product': None, 'status': None, 'relationship': None, 'counterparty': None, 'text': None,
