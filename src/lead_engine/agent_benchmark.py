@@ -278,10 +278,14 @@ def run():
     journal = research.MethodJournal(os.environ.get('KW_RESEARCH_JOURNAL_PATH'))
     agent = research.Agent(p, approval, spend, limits=limits, journal=journal,
                            log=lambda event, data: emit(event, **data))
-    per_company = min(budget, float(os.environ.get('KW_RESEARCH_COMPANY_BUDGET_USD', budget / len(rows) * 2)))
+    # Each company gets an even share of what is left when it starts, so budget an early finish
+    # does not use flows to later companies. KW_RESEARCH_COMPANY_BUDGET_USD caps the share.
+    per_company = min(budget, float(os.environ.get('KW_RESEARCH_COMPANY_BUDGET_USD', budget / len(rows) * 3)))
+    queue = {'left': len(rows)}
+    queue_lock = threading.Lock()
     workers = max(1, min(6, int(os.environ.get('KW_RESEARCH_CONCURRENCY', '4'))))
     emit('run_start', engine=research.ENGINE_VERSION, model=p.model, companies=len(rows), cohort_sha256_prefix=digest[:8],
-         budget_usd=budget, per_company_usd=round(per_company, 4), limits=limits.__dict__, concurrency=workers,
+         budget_usd=budget, per_company_cap_usd=round(per_company, 4), limits=limits.__dict__, concurrency=workers,
          pricing_verified=verified, prices={'input': p.input_price, 'output': p.output_price,
                                             'cached_input': (p.agent or {}).get('cached_input_price'),
                                             'max_cost_per_call': p.max_cost},
@@ -301,8 +305,12 @@ def run():
     def one(row):
         emit('company_start', case=row['case'])
         company = {k: row[k] for k in ('company_id', 'company', 'website', 'sector')}
+        with queue_lock:
+            share = min(per_company, spend.remaining() / max(queue['left'], 1))
+            queue['left'] -= 1
+        emit('company_budget', case=row['case'], share_usd=round(share, 6))
         try:
-            child = research.SpendGuard(per_company, parent=spend)
+            child = research.SpendGuard(share, parent=spend)
         except ValueError:
             child = None
         inv = agent.investigate(company, existing={}, spend=child)

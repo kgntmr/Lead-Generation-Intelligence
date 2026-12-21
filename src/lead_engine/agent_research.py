@@ -121,7 +121,7 @@ class SpendGuard:
             if amount <= 0 or not math.isfinite(amount):
                 raise SpendExceeded('invalid_reservation')
             if self.spent + sum(self.outstanding.values()) + amount > self.budget + 1e-12:
-                raise SpendExceeded('run_budget_exhausted')
+                raise SpendExceeded('company_budget_exhausted' if self.parent is not None else 'run_budget_exhausted')
             rid = uuid.uuid4().hex[:12]
             if self.parent is not None:
                 self.parent_ids[rid] = self.parent.reserve(amount)  # raises if the run budget cannot cover it

@@ -409,6 +409,8 @@ def test_company_allocation_is_reserved_against_run_budget():
         research.SpendGuard(0.04, parent=run).reserve(0.03)
     child.settle(rid, 0.01, {})
     assert round(run.spent, 6) == 0.01 and round(child.spent, 6) == 0.01
+    with pytest.raises(research.SpendExceeded, match='company_budget_exhausted'):
+        child.reserve(0.031)
 
 
 def test_interrupt_and_resume_from_checkpoint(approval):
@@ -518,6 +520,11 @@ def test_benchmark_sectors_mapping_is_consumed(monkeypatch):
     assert [r['sector'] for r in out] == ['Food', 'Tools'] and 'SECRET' not in json.dumps(out)
     monkeypatch.delenv('KLI_PILOT_SECTORS')
     assert [r['sector'] for r in bench.cohort()[0]] == ['', '']
+
+
+def test_query_scope_accepts_short_ampersand_names():
+    assert web.query_scope('"B&G Limited" Ireland turnover OR "financial statements"', 'B&G Limited', 'bghome.ie') is None
+    assert web.query_scope('subgroup turnover Ireland', 'B&G Limited', 'bghome.ie') == 'query_not_about_company'
 
 
 def test_benchmark_probe_pdf_is_valid():

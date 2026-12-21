@@ -474,10 +474,13 @@ def query_scope(query: str, company: str, website_host: str) -> str | None:
     q = query.casefold()
     if content.PHONE.search(query) or QUERY_FORBIDDEN.search(query):
         return 'personal_data_query'
-    tokens = [t for t in re.findall(r'[a-z0-9]{3,}', company.casefold())
-              if t not in {'ltd', 'limited', 'the', 'and', 'company', 'group', 'ireland', 'irish', 'dac', 'plc', 'uc', 'clg'}]
+    generic = {'ltd', 'limited', 'the', 'and', 'company', 'group', 'ireland', 'irish', 'dac', 'plc', 'uc', 'clg'}
+    tokens = [t for t in re.findall(r'[a-z0-9]{3,}', company.casefold()) if t not in generic]
     stem = website_host.split('.')[0] if website_host else ''
-    if not any(t in q for t in tokens) and not (stem and stem in q):
+    # Short names such as "B&G" have no 3-letter token: match the whole core name as a phrase.
+    words = lambda text: ' ' + ' '.join(re.findall(r'[a-z0-9]+', text.casefold())) + ' '
+    core = words(' '.join(w for w in re.findall(r'[\w&]+', company.casefold()) if w not in generic))
+    if not any(t in q for t in tokens) and not (stem and stem in q) and not (core.strip() and core in words(query)):
         return 'query_not_about_company'
     return None
 
