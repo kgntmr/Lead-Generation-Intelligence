@@ -301,6 +301,20 @@ def access_check():
     emit('access_check_summary', outcomes=outcomes)
 
 
+def selected(rows):
+    """Rows named in ``KW_RESEARCH_CASES`` (comma-separated case ids), in cohort order; all rows when unset.
+
+    Applied after the full cohort hash was verified. An unknown case id stops the run.
+    """
+    wanted = {c.strip() for c in os.environ.get('KW_RESEARCH_CASES', '').split(',') if c.strip()}
+    if not wanted:
+        return rows
+    unknown = sorted(wanted - {r['case'] for r in rows})
+    if unknown:
+        raise SystemExit(json.dumps({'event': 'cases_rejected', 'unknown': unknown}))
+    return [r for r in rows if r['case'] in wanted]
+
+
 def company_share(remaining: float, left: int, cap: float, headroom: float) -> float:
     """Spendable even share of what is left, plus one worst-case call reservation of headroom.
 
@@ -320,6 +334,7 @@ def run():
         raise SystemExit(json.dumps({'event': 'pricing_not_verified'}))
     budget = float(os.environ['KW_RESEARCH_RUN_BUDGET_USD'])
     rows, digest, _ = cohort()
+    cohort_size, rows = len(rows), selected(rows)
     limits = research.Limits.from_env(p)
     spend = research.SpendGuard(budget, path=os.environ.get('KW_RESEARCH_SPEND_LEDGER'))
     journal = research.MethodJournal(os.environ.get('KW_RESEARCH_JOURNAL_PATH'))
@@ -331,8 +346,8 @@ def run():
     queue = {'left': len(rows)}
     queue_lock = threading.Lock()
     workers = max(1, min(6, int(os.environ.get('KW_RESEARCH_CONCURRENCY', '4'))))
-    emit('run_start', engine=research.ENGINE_VERSION, model=p.model, companies=len(rows), cohort_sha256_prefix=digest[:8],
-         budget_usd=budget, per_company_cap_usd=round(per_company, 4), limits=limits.__dict__, concurrency=workers,
+    emit('run_start', engine=research.ENGINE_VERSION, model=p.model, companies=len(rows), cohort_size=cohort_size,
+         cases=[r['case'] for r in rows], cohort_sha256_prefix=digest[:8], budget_usd=budget, per_company_cap_usd=round(per_company, 4), limits=limits.__dict__, concurrency=workers,
          pricing_verified=verified, prices={'input': p.input_price, 'output': p.output_price,
                                             'cached_input': (p.agent or {}).get('cached_input_price'),
                                             'max_cost_per_call': p.max_cost},

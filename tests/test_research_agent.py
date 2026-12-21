@@ -941,3 +941,23 @@ def test_agent_stores_publisher_failures_but_nothing_about_the_company(approval,
     stored = open(path).read()
     assert json.loads(stored)['access'].keys() == {'core.cro.ie'}
     assert 'example' not in stored.casefold() and 'rival' not in stored
+
+
+def test_case_filter_runs_after_the_full_cohort_check(monkeypatch):
+    rows = [{'case': f'C{i:02d}', 'company': f'Example {i}', 'website': f'https://example{i}.ie/', 'sector': 'food'}
+            for i in range(1, 21)]
+    raw = json.dumps(rows)
+    monkeypatch.delenv('KLI_PILOT_SECTORS', raising=False)
+    monkeypatch.setenv('KLI_PILOT_COHORT', raw)
+    monkeypatch.setenv('KLI_PILOT_COHORT_SHA', hashlib.sha256(raw.encode()).hexdigest())
+    monkeypatch.setenv('KW_RESEARCH_CASES', 'C07, C04')
+    assert [r['case'] for r in bench.selected(bench.cohort()[0])] == ['C04', 'C07']
+    monkeypatch.setenv('KW_RESEARCH_CASES', 'C04,C99')
+    with pytest.raises(SystemExit):
+        bench.selected(bench.cohort()[0])
+    monkeypatch.delenv('KW_RESEARCH_CASES')
+    assert len(bench.selected(bench.cohort()[0])) == 20
+    monkeypatch.setenv('KLI_PILOT_COHORT_SHA', '0' * 64)
+    monkeypatch.setenv('KW_RESEARCH_CASES', 'C04')
+    with pytest.raises(SystemExit):
+        bench.cohort()

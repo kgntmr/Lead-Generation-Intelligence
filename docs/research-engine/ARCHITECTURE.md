@@ -84,7 +84,8 @@ correction is recorded in `corrections`.
 Rejection reasons:
 - `source_not_retrieved`
 - `passage_not_found`
-- `quote_not_in_passage`
+- `quote_not_in_passage`, `quote_in_several_passages` (an exact quote found in
+  one other passage of the same source moves the citation there)
 - `identity_unconfirmed`
 - `number_not_in_quote`
 - `no_headcount_figure_in_quote`
@@ -162,6 +163,7 @@ kept, because they are billed.
 | `KW_KLI_QUOTA_PATH` | Existing shared search quota ledger. Search fails closed without it. |
 | `KW_RESEARCH_PRICING_VERIFIED` | Benchmark only: `YYYY-MM-DD:<source>` record of the pricing check. `run` and `smoke` refuse to start without it. |
 | `KW_RESEARCH_COMPANY_BUDGET_USD` | Benchmark only: per-company share of the run budget (default twice the even share, capped at the run budget). |
+| `KW_RESEARCH_CASES` | Benchmark `run` only: comma-separated case ids to run. The full cohort hash is still verified. |
 | `KW_RESEARCH_SMOKE_COMPANY`, `KW_RESEARCH_SMOKE_LIMITS`, `KW_RESEARCH_SMOKE_BUDGET_USD` | Benchmark `smoke` only: one non-cohort company, limits that can only be lowered, and a budget (default 0.10, never above the run budget). |
 
 ## 7. Preserved protections
