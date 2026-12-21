@@ -135,3 +135,70 @@ independently labelled accuracy evaluation remain follow-ons. Existing KLI
 approved-source research and import pipelines remain separate and available.
 No automatic outreach, personal contact enrichment, mailbox verification,
 or changes to the existing market skill or automation are introduced.
+
+## Completion wave (P0–P7)
+
+See [frozen completion criteria](RESEARCH-STUDIO-COMPLETION.md). Old provider
+configuration remains valid. Optional fields: `context_length` (default
+8192), `max_output_tokens` (128–1200, default 1200), `capabilities` (currently
+chat and json), `input_price` and `output_price` (USD/million tokens),
+`max_cost` (USD/call). Declare all three prices/limit together; zero is
+appropriate only for an owner-confirmed zero marginal fee endpoint. Context
+and estimated cost are checked before dispatch using a conservative byte
+allowance. This is not a guaranteed provider billing cap; provider-specific
+charges/tokenization are outside the adapter. Missing usage is unknown.
+The adapter accepts OpenAI-compatible chat-completions endpoints, not every
+model/proprietary API.
+
+The versioned discipline and six frozen rule cases are shared by the UI and
+portable runner. Benchmark receipts include fit and research-action agreement,
+elapsed time, usage and configured estimated cost. Invalid responses fail
+closed. Contact discovery, person-link accuracy and independent market accuracy
+are explicitly unmeasured by these synthetic cases. The owner can compare
+receipts in run history. The source-method panel counts distinct accepted and
+rejected observations from current-version reviews (latest 1,000, excluding
+blocked companies); it is a review yield, not a population accuracy estimate.
+
+Set `KW_STUDIO_AUTO_SELECT=1` only if desired. Auto is a research-only user
+choice, not a schedule. Requires a recent (seven-day) matching provider
+configuration and discipline benchmark, 6/6 fit and 6/6 research-action
+agreement, reported usage, and a known configured cost bound. Choose lowest
+estimated benchmark cost, then measured latency, then stable provider ID.
+A newer failed benchmark disqualifies a provider. No fallback or implicit retry.
+Costs and real provider compatibility must still be validated by the owner.
+
+### Portable Docker runner
+
+Create `deploy/studio-private` privately; give the non-root container user
+(UID 10001) access to the directory on Linux. Keep inputs and outputs out of
+source control. Use distinct result filenames; the runner refuses overwrite.
+Configure only the approved model endpoint and key (if required).
+
+```powershell
+docker compose -f deploy/studio.compose.yml build
+docker compose -f deploy/studio.compose.yml run --rm studio benchmark local /work/benchmark.json
+docker compose -f deploy/studio.compose.yml run --rm studio assess local /work/companies.json /work/assessment.json
+docker compose -f deploy/studio.compose.yml run --rm document /work/annual-report.pdf https://example.org/annual-report.pdf "Example Ltd" /work/document-facts.json
+docker compose -f deploy/studio.compose.yml run --rm studio domain example.org /work/domain.json
+```
+
+Company input is a JSON list (max ten rows) of opaque candidate IDs like
+`C1` and numeric/null `employees_low`, `employees_high`, `revenue_low`,
+`revenue_high`. No personal or graph data is required. The PDF command
+takes a privately supplied, owner-reviewed source document (1 MB max) and
+source URL, uses the existing resource-limited parser in a no-network,
+no-credential container, and outputs page-attributed company statements
+only. All are pending review; the supplied URL is provenance, not proof of
+download or ownership. The live owner crawler remains HTML-only; no automatic
+PDF fetch or graph merge. The domain command returns routing diagnostics only,
+not mailbox deliverability. Existing reviewed employer patterns/syntax
+and authorised separate local Reacher workflows remain unchanged
+(`email_patterns`, `mail_routing`, `local_reacher`, `deploy/reacher.compose.yml`).
+No new automatic personal-contact processing.
+
+Cloud operation uses the existing API and migration; local Compose is a
+portable job runner, not a second sales database. No live credentials, paid
+services, schedules, model compatibility or independently adjudicated results
+are implied by package tests. Open-ended search, autonomous contact
+enrichment, automated local receipt import, and genuine market benchmarking
+are not implemented by this scoped completion.

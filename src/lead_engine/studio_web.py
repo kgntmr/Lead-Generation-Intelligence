@@ -153,6 +153,40 @@ def extract(raw,url,company):
         except (ValueError,TypeError,PermissionError):continue
     return facts,sorted(links)[:5]
 
+def extract_pdf(raw,url,company,*,parser=None):
+    """Company-only statements from a reviewed source document.
+    
+    Use only from the isolated portable runner, without provider/database credentials.
+    Document identity is not inferred from a title; proposals require review.
+    """
+    if len(raw)>MAX_PAGE or not raw.startswith(b'%PDF-'):return []
+    if parser is None:
+        from .document_sandbox import parse_document
+        parser=parse_document
+    digest=hashlib.sha256(raw).hexdigest()
+    facts=[]
+    for page,body in parser(raw,'pdf'):
+        # Require the supplied company name on the same page; never store the text.
+        if not name_key(company) or name_key(company) not in name_key(body):continue
+        for line in body.splitlines()[:200]:
+            if len(line)>500:continue
+            entries=[]
+            for match in STAFF.finditer(line):
+                n=int(match[1].replace(',',''))
+                if 0<n<=1_000_000:entries.append({'field':'employees','low':n,'high':n})
+            for match in REVENUE.finditer(line):
+                n=int(Decimal(match[1])*(10**6 if match[2].lower()=='million' else 10**9))
+                if 0<n<=10**12:entries.append({'field':'revenue_eur','low':n,'high':n})
+            for match in ERP_USE.finditer(line):
+                entries.append({'field':'erp_product','value':ERP_PRODUCTS[match[1].casefold()]})
+            for entry in entries:
+                item=entry|{'method':'pdf_first_party_statement','source':url,'sha256':digest,'page':page,
+                             'review':'pending','period':'unknown'}
+                if item not in facts:facts.append(item)
+                if len(facts)>=MAX_FACTS:return facts
+    return facts
+
+
 def directory_candidates(raw,url):
     """Publisher-listed corporate candidates only; never infer identity or fit."""
     if len(raw)>MAX_PAGE:return []

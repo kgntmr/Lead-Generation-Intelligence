@@ -1,6 +1,7 @@
 """Owner-only Research Studio: durable model and bounded public web runs."""
 import hashlib
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import uuid4
@@ -8,13 +9,28 @@ from uuid import uuid4
 from fastapi import BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update, func
-from . import sales_store as s, market_research_store as market, studio_model as model, studio_web as web
+from . import sales_store as s, market_research_store as market, studio_model as model, studio_web as web, studio_discipline as discipline
 
 def stamp():return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 def check(store,u):
     if 'owner' not in u['roles']:raise HTTPException(403,'Owner access required')
     if store is None:raise HTTPException(503,'Sales workspace not enabled')
+
+def selection(c,u,available):
+    if os.getenv('KW_STUDIO_AUTO_SELECT')!='1':return None
+    t=s.studio_runs
+    rows=c.execute(select(t).where(t.c.actor==u['sub'],t.c.mode=='benchmark',t.c.completed.is_not(None))
+                   .order_by(t.c.completed.desc(),t.c.id.desc()).limit(100)).mappings()
+    return discipline.select_provider(available,[public(r) for r in rows])
+
+def lessons(c,u):
+    t=s.studio_evidence
+    version=current(c)
+    rows=c.execute(select(t.c.fact_json,t.c.decision,t.c.company_id).where(t.c.actor==u['sub'],t.c.graph_version==version,
+        ~t.c.company_id.in_(select(s.blocks.c.id))).order_by(t.c.reviewed_at.desc(),t.c.id.desc()).limit(1000))
+    return discipline.method_yields((json.loads(f)|{'company_id':ident},d) for f,d,ident in rows)
+
 
 def configured():
     try:return model.providers()
@@ -23,7 +39,12 @@ def configured():
 def config(store,u):
     check(store,u)
     approval=web.configured()
-    return {'providers':[{'id':p.id,'label':p.label,'model':p.model} for p in configured().values()],
+    available=configured()
+    with s.transaction(store,u) as c:
+        auto=selection(c,u,available)
+        yields=lessons(c,u)
+    return {'providers':[{'id':p.id,'label':p.label,'model':p.model} for p in available.values()],
+            'auto_available':auto is not None,'discipline':discipline.VERSION,'method_yields':yields,
             'max_companies':model.MAX_COMPANIES,'daily_limit':10,
             'web_enabled':approval is not None,'web_max_companies':web.MAX_COMPANIES,'web_max_fetches':web.MAX_FETCHES,
             'web_directories':len(approval.directories) if approval else 0}
@@ -104,6 +125,7 @@ def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts
                 d.update(local.get(d['candidate'],{}))
                 d['evidence']=next(r for r in rows if r['candidate']==d['candidate'])
             result['model']=provider.model
+            result['selected_provider']=provider.id
             if local:result['next_cursor']=local[rows[-1]['candidate']]['company_id']
             state='completed'
     except Exception:
@@ -136,7 +158,12 @@ def run(store,u,job,background=None):
             if approval is None:raise HTTPException(409,'Configure current public web source approval first')
             if job.provider!='public_web' or job.limit>web.MAX_COMPANIES:raise HTTPException(422,'Use public_web and at most three companies')
         else:
-            provider=configured().get(job.provider)
+            available=configured()
+            if job.provider=='auto':
+                if job.mode!='research':raise HTTPException(422,'Benchmark a specific model')
+                provider=selection(c,u,available)
+                if provider is None:raise HTTPException(409,'No eligible recent model benchmark')
+            else:provider=available.get(job.provider)
             if provider is None:raise HTTPException(409,'Configure a model provider first')
         if c.execute(select(t.c.id).where(t.c.actor==u['sub'],t.c.state=='running')).first():raise HTTPException(409,'Another research run is active')
         day=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat(timespec='seconds')

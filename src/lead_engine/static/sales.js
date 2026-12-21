@@ -324,7 +324,7 @@ async function studioView(current){
   const screen=$('screen'),root=el('section',null,'studio-layout');
   screen.replaceChildren(head('Research Studio','Research public company evidence, assess existing companies and compare models.'),root);
   const recent=el('section',null,'studio-history');
-  const model=choose(config.providers.map(p=>[p.id,p.label+' · '+p.model]),config.providers[0]?.id||''),sector=choose([['manufacturing','Manufacturing'],['wholesale','Wholesale'],['distribution','Distribution']],'manufacturing'),objective=choose([['qualification','Company qualification'],['evidence_gaps','Evidence gaps']],'qualification');
+  const model=choose([...config.providers.map(p=>[p.id,p.label+' · '+p.model]),...(config.auto_available?[['auto','Automatic · benchmark-qualified']]:[])],config.providers[0]?.id||''),sector=choose([['manufacturing','Manufacturing'],['wholesale','Wholesale'],['distribution','Distribution']],'manufacturing'),objective=choose([['qualification','Company qualification'],['evidence_gaps','Evidence gaps']],'qualification');
   const mode=choose([['research','Assess existing companies'],['web','Discover and enrich company evidence'],['benchmark','Synthetic model benchmark']],config.web_enabled?'web':'research');
   const limit=el('input');limit.type='number';limit.min='1';limit.max=String(config.max_companies);limit.value='5';limit.required=true;
   const note=el('p','','muted');note.setAttribute('role','status');
@@ -333,12 +333,19 @@ async function studioView(current){
   const modelField=field('Model',model),objectiveField=field('Objective',objective),explanation=el('p','','small muted');
   add(scope,field('Industry',sector),objectiveField,field('Company limit',limit));
   add(form,field('Mode',mode),modelField,scope,explanation,submit,note);
+  if(Object.keys(config.method_yields||{}).length){
+    const learning=el('details');learning.append(el('summary','Reviewed source performance'));
+    for(const [method,counts] of Object.entries(config.method_yields))learning.append(el('p',label(method)+': '+counts.approved+' accepted · '+counts.rejected+' rejected','small muted'));
+    form.append(learning);
+  }
   let busy=false,pending=null;
   function refreshMode(){
     const isWeb=mode.value==='web';
     scope.hidden=mode.value==='benchmark';modelField.hidden=isWeb;objectiveField.hidden=isWeb;
     limit.max=String(isWeb?config.web_max_companies:config.max_companies);
     if(Number(limit.value)>Number(limit.max))limit.value=limit.max;
+    if(mode.value==='benchmark'&&model.value==='auto')model.value=config.providers[0]?.id||'';
+    const autoOption=Array.from(model.options).find(o=>o.value==='auto');if(autoOption)autoOption.disabled=mode.value==='benchmark';
     submit.disabled=busy||(isWeb?!config.web_enabled:!config.providers.length);
     submit.textContent=isWeb?'Research public websites':mode.value==='benchmark'?'Run benchmark':'Run assessment';
     explanation.textContent=isWeb?'Reads current graph-linked company websites and approved directories. At most '+config.web_max_fetches+' requests; only typed business evidence is retained. Review before enrichment. No model cost.':'One explicit model call. Only numeric company evidence and opaque IDs are sent. Maximum '+config.daily_limit+' Studio runs per 24 hours.';
@@ -358,6 +365,8 @@ async function studioView(current){
       if(r.state==='empty')card.append(el('p','No eligible company evidence for this sector.'));
       if(r.result.decisions){
         card.append(el('p',r.result.agreement+'/'+r.result.total+' agreement with deterministic qualification rules · '+r.result.elapsed_ms+' ms. Not independent accuracy.'));
+        if(r.result.selected_provider)card.append(el('p','Selected model: '+r.result.selected_provider+' · '+r.result.model,'small muted'));
+        if(r.mode==='benchmark'&&r.result.action_agreement!==undefined)card.append(el('p','Research-action agreement: '+r.result.action_agreement+'/'+r.result.total+' · Estimated cost: '+(r.result.estimated_cost==null?'Unknown':'$'+r.result.estimated_cost.toFixed(6))+' · Tokens: '+(r.result.usage? r.result.usage.prompt_tokens+r.result.usage.completion_tokens:'Unknown'),'small muted'));
         for(const d of r.result.decisions){
           const item=el('div',null,'studio-decision');
           item.append(el('strong',d.company||d.candidate),el('p','Model: '+label(d.fit)+' · Rule: '+label(d.rule_fit)+' · Next: '+label(d.next_action)));
