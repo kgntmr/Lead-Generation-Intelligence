@@ -11,7 +11,7 @@ def test_legacy_sqlite_adoption(tmp_path,monkeypatch):
     command.upgrade(cfg,'head');command.upgrade(cfg,'head')
     with s.engine.connect() as c:
         assert c.execute(select(entities.c.label).where(entities.c.id==ident)).scalar_one()=='Synthetic legacy'
-        assert c.execute(text('select version_num from alembic_version')).scalar_one()=='0018_sales_graph'
+        assert c.execute(text('select version_num from alembic_version')).scalar_one()=='0019_sales_studio'
 
 def test_sales_activity_upgrade_is_additive(tmp_path,monkeypatch):
     from lead_engine import sales_store as sales
@@ -30,7 +30,7 @@ def test_sales_activity_upgrade_is_additive(tmp_path,monkeypatch):
     with store.engine.connect() as c:
         assert c.execute(select(sales.activities.c.note).where(sales.activities.c.id=='legacy-event')).scalar_one()==''
         assert c.execute(select(sales.outreach)).all()==[]
-        assert c.execute(text('select version_num from alembic_version')).scalar_one()=='0018_sales_graph'
+        assert c.execute(text('select version_num from alembic_version')).scalar_one()=='0019_sales_studio'
 
 
 def test_employee_auth_upgrade_preserves_membership(tmp_path,monkeypatch):
@@ -45,4 +45,4 @@ def test_employee_auth_upgrade_preserves_membership(tmp_path,monkeypatch):
     with store.engine.connect() as c:
         assert c.execute(select(sales.members.c.subject)).scalar_one()=='komova:existing'
         assert c.execute(select(sales.credentials)).all()==[]
-        assert c.execute(text('select version_num from alembic_version')).scalar_one()=='0018_sales_graph'
+        assert c.execute(text('select version_num from alembic_version')).scalar_one()=='0019_sales_studio'

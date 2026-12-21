@@ -404,3 +404,19 @@ DO $$ BEGIN
         ALTER TABLE public.market_research_archives ENABLE ROW LEVEL SECURITY;
     END IF;
 END $$;
+
+DO $$ BEGIN IF to_regclass('public.sales_studio_runs') IS NOT NULL THEN
+    REVOKE ALL ON public.sales_studio_runs FROM PUBLIC,kw_sales_api;
+    GRANT SELECT,INSERT,UPDATE ON public.sales_studio_runs TO kw_sales_api;
+    ALTER TABLE public.sales_studio_runs ENABLE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS kw_studio_owner ON public.sales_studio_runs;
+    CREATE POLICY kw_studio_owner ON public.sales_studio_runs FOR ALL TO kw_sales_api USING (current_setting('kw.sales_owner',true)='1' AND actor=nullif(current_setting('kw.sales_subject',true),'')) WITH CHECK (current_setting('kw.sales_owner',true)='1' AND actor=nullif(current_setting('kw.sales_subject',true),''));
+END IF; END $$;
+
+DO $$ BEGIN IF to_regclass('public.sales_studio_evidence') IS NOT NULL THEN
+    REVOKE ALL ON public.sales_studio_evidence FROM PUBLIC,kw_sales_api;
+    GRANT SELECT,INSERT,UPDATE ON public.sales_studio_evidence TO kw_sales_api;
+    ALTER TABLE public.sales_studio_evidence ENABLE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS kw_studio_owner ON public.sales_studio_evidence;
+    CREATE POLICY kw_studio_owner ON public.sales_studio_evidence FOR ALL TO kw_sales_api USING (current_setting('kw.sales_owner',true)='1' AND actor=nullif(current_setting('kw.sales_subject',true),'')) WITH CHECK (current_setting('kw.sales_owner',true)='1' AND actor=nullif(current_setting('kw.sales_subject',true),''));
+END IF; END $$;

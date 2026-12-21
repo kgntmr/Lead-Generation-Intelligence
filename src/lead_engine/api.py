@@ -458,6 +458,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
         return spreadsheet_response(ident,u,decision_makers_only)
     if not sales_only and os.environ.get('KW_MCP_ENABLED')=='1':
         from .mcp_transport import attach
+        from . import sales_studio
         def mcp_auth(request:Request,auth:HTTPAuthorizationCredentials|None=Depends(bearer)):
             u=sales_store.scope_identity(store,sessions.mcp_user(request)) if komova_config else user(request,auth)
             if not set(u['roles'])&({'owner','lead_user'} if komova_config else {'owner'}):raise HTTPException(403,'Forbidden')
@@ -467,7 +468,9 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
             return spreadsheet_response(ident,u)
         attach(app,mcp_auth,create=create_request,advance=request_advance,status=request_status,list_requests=list_requests,
                contacts=contacts,research=research,cancel=research_cancel,titles=title_options,
-               title_enabled=lambda: bool(contact_reader is not None and configured() and title_research.approval()))
+               title_enabled=lambda: bool(contact_reader is not None and configured() and title_research.approval()),
+               studio=(lambda u:sales_studio.config(sales_projection,u),lambda u:sales_studio.listing(sales_projection,u),
+                       lambda u,job,background:sales_studio.run(sales_projection,u,job,background)) if sales_projection is not None else None)
     from .sales_api import attach as attach_sales
     attach_sales(app,sales_projection,user,sales_only=sales_only,employee_accounts=employee_auth is not None)
     static=Path(__file__).parent/'static';app.mount('/assets',StaticFiles(directory=static),name='assets')

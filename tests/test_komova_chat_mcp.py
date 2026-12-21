@@ -26,7 +26,17 @@ def test_delegated_chat_mcp_scope_and_isolation(prod_store, seeded, monkeypatch)
             return client.post('/mcp',headers={'Authorization':'Bearer '+token},
                 json={'jsonrpc':'2.0','id':1,'method':method,'params':params or {}})
         for credential in (admin,member,restricted):
-            assert rpc(credential).status_code==200
+            response=rpc(credential)
+            assert response.status_code==200
+            names={t['name'] for t in response.json()['result']['tools']}
+            assert ('studio_config' in names)==(credential==admin)
+            assert ('studio_runs' in names)==(credential==admin)
+            assert 'studio_run' not in names
+        monkeypatch.setenv('KW_STUDIO_MCP_EXECUTE','1')
+        assert 'studio_run' in {t['name'] for t in rpc(admin).json()['result']['tools']}
+        assert 'studio_run' not in {t['name'] for t in rpc(restricted).json()['result']['tools']}
+        monkeypatch.delenv('KW_STUDIO_MCP_EXECUTE')
+
         assert rpc('kli1_'+'D'*40).status_code==401
         assert client.get('/v1/accounts',headers={'Authorization':'Bearer '+admin}).status_code==401
         assert client.get('/auth/session',headers={'Authorization':'Bearer '+member}).status_code==401

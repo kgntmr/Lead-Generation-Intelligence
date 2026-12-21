@@ -1,0 +1,33 @@
+# Explicit jobs only. No database or contact-worker credentials passed.
+services:
+  studio:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    entrypoint: [python, -m, lead_engine.studio_portable]
+    environment:
+      KW_STUDIO_PROVIDERS: ${KW_STUDIO_PROVIDERS:-[]}
+      KW_STUDIO_KEY_LOCAL: ${KW_STUDIO_KEY_LOCAL:-}
+      KW_STUDIO_KEY_REMOTE: ${KW_STUDIO_KEY_REMOTE:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./studio-private:/work
+    working_dir: /work
+  document:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    entrypoint: [python, -m, lead_engine.studio_portable, pdf]
+    network_mode: none
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./studio-private:/work
+    working_dir: /work

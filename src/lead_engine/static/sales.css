@@ -80,3 +80,11 @@ form{display:grid;gap:.8rem}form label{margin:0}form .field{display:grid;gap:.4r
 .invitation-panel{border-color:#117a68;margin-bottom:16px;overflow-wrap:anywhere}
 .invitation-panel input{width:100%;font-size:.85rem}
 #auth-setup h3{margin:0 0 8px}#auth-setup .outline{margin-top:8px}
+
+.studio-layout{display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,1.4fr);gap:1rem;align-items:start}
+.studio-form,.studio-history{background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:1rem;min-width:0}
+.studio-form{display:grid;gap:.8rem}.studio-fields{display:grid;gap:.7rem}.studio-fields[hidden]{display:none}
+.studio-history h2{margin-top:0;font-size:1.2rem}.studio-run{border-top:1px solid var(--line);padding:.75rem 0;overflow-wrap:anywhere}.studio-run summary{cursor:pointer;font-weight:600}.studio-decision{border-top:1px solid var(--line);padding:.65rem 0}.studio-decision p{margin:.25rem 0}
+@media(max-width:850px){.studio-layout{grid-template-columns:1fr}}
+
+.studio-fact{padding:.75rem;border:1px solid var(--line);border-radius:8px;margin:.5rem 0}.studio-review-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}.studio-form [hidden]{display:none}

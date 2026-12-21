@@ -146,6 +146,8 @@ def attach(app,store,user,*,sales_only=False,employee_accounts=False):
     activity_feed.attach(app,store,access,admin,log)
     from . import sales_graph
     sales_graph.attach(app,store,admin,log)
+    from . import sales_studio
+    sales_studio.attach(app,store,admin)
     @app.get('/v1/sales/overview')
     def overview(u=Depends(access)):
         with s.transaction(store,u) as c:

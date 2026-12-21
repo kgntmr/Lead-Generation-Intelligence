@@ -4,8 +4,8 @@ Protocol revisions supported: 2025-03-26, 2025-06-18, 2025-11-25.
 No external URL, arbitrary SQL, contact approval, or provider bypass tool.
 All operations call the existing authenticated route/service functions.
 """
-import json,re
-from fastapi import Depends,HTTPException,Request
+import json,re,os
+from fastapi import BackgroundTasks,Depends,HTTPException,Request
 from fastapi.responses import JSONResponse,Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -16,7 +16,7 @@ ORIGIN='https://leads.komodoworks.com'
 ID_SCHEMA={'type':'object','properties':{'request_id':{'type':'string','pattern':'^lead_request:[a-f0-9]{32}$'}},'required':['request_id'],'additionalProperties':False}
 CONTACT_SCHEMA={**ID_SCHEMA,'properties':{**ID_SCHEMA['properties'],'offset':{'type':'integer','minimum':0,'maximum':600},'limit':{'type':'integer','minimum':1,'maximum':5}}}
 
-def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,titles,list_requests,title_enabled=lambda:False):
+def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,titles,list_requests,title_enabled=lambda:False,studio=None):
     tools=[
         {'name':'list_lead_requests','description':'Recover your own recent lead request IDs and selection parameters without creating or changing requests. Newest creation first; limit 1-10, default 5. Match the intended request before resuming; never guess an ID.','inputSchema':{'type':'object','properties':{'limit':{'type':'integer','minimum':1,'maximum':10}},'additionalProperties':False}},
         {'name':'generate_leads','description':'Create a user-scoped lead request and advance existing-graph company selection. Supply a unique request_key (8-80 letters/digits/_/-), count (1-100), sectors (manufacturing, wholesale, distribution) and curated title_ids from list_titles. Use query only for additional company keywords; omit generic sector/country phrasing. Free approved sources only.','inputSchema':LeadRequest.model_json_schema()},
@@ -29,7 +29,7 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
     ]
     def rpc_error(ident,code,message):
         return JSONResponse({'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':message}})
-    def dispatch(message,u):
+    def dispatch(message,u,background):
         ident=message.get('id')
         method=message['method'];params=message.get('params',{})
         if method=='initialize':
@@ -44,12 +44,31 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
                 generator['description']=('For named contacts set identity_v2=true. Put titles in priority order, custom titles first. Inspect research.title_research via lead_status. Pending research appears separately in the workbook. '+generator['description'])
             else:
                 generator['inputSchema']['properties'].pop('identity_v2',None)
+            if studio is not None and 'owner' in u['roles']:
+                from .studio_model import Job
+                schema=Job.model_json_schema();schema['properties']['mode']['enum']=(['research','benchmark'] if os.environ.get('KW_STUDIO_MCP_EXECUTE')=='1' else [])+(['web'] if os.environ.get('KW_STUDIO_MCP_WEB')=='1' else [])
+                advertised.extend([
+                    {'name':'studio_config','description':'List configured Research Studio model providers. Owner only.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}},
+                    {'name':'studio_runs','description':'List your recent company research assessments and benchmarks. Owner only.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}},
+                    {'name':'studio_run','description':'Run bounded company assessment, synthetic benchmark, or approved public company web research. Explicit owner intent required. For web, use provider public_web and limit 1–3; poll studio_runs. No automatic graph writes or contact research. Reuse exact request_key for retries.','inputSchema':schema}])
+            if os.environ.get('KW_STUDIO_MCP_EXECUTE')!='1' and os.environ.get('KW_STUDIO_MCP_WEB')!='1':advertised=[t for t in advertised if t['name']!='studio_run']
             result={'tools':advertised}
         elif method=='tools/call':
             name=params.get('name');args=params.get('arguments',{})
             if not isinstance(args,dict):return rpc_error(ident,-32602,'Invalid tool arguments')
             try:
-                if name=='generate_leads':
+                if name in {'studio_config','studio_runs','studio_run'}:
+                    if studio is None or 'owner' not in u['roles']:return rpc_error(ident,-32602,'Unknown tool')
+                    if name=='studio_run':
+                        from .studio_model import Job
+                        job=Job.model_validate(args)
+                        flag='KW_STUDIO_MCP_WEB' if job.mode=='web' else 'KW_STUDIO_MCP_EXECUTE'
+                        if os.environ.get(flag)!='1':return rpc_error(ident,-32602,'Unknown tool')
+                        data=studio[2](u,job,background)
+                    else:
+                        if args:return rpc_error(ident,-32602,'Unexpected arguments')
+                        data=studio[0 if name=='studio_config' else 1](u)
+                elif name=='generate_leads':
                     body=LeadRequest.model_validate(args)
                     rid=create(body,u)['id'];data=advance(rid,u)
                 elif name=='list_lead_requests':
@@ -87,7 +106,7 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
         else:return rpc_error(ident,-32601,'Method not found')
         return JSONResponse({'jsonrpc':'2.0','id':ident,'result':result})
     @app.post('/mcp')
-    async def mcp(request:Request,u=Depends(authenticate)):
+    async def mcp(request:Request,background:BackgroundTasks,u=Depends(authenticate)):
         if not set(u['roles'])&{'owner','lead_user'}:raise HTTPException(403,'Forbidden')
         origin=request.headers.get('origin')
         if origin is not None and origin!=ORIGIN:raise HTTPException(403,'Invalid origin')
@@ -106,4 +125,4 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
             if message['method'] in {'notifications/initialized','notifications/cancelled'}:return Response(status_code=202)
             return rpc_error(None,-32600,'Unsupported notification')
         if type(message['id']) not in {str,int}:return rpc_error(None,-32600,'Invalid request ID')
-        return await run_in_threadpool(dispatch,message,u)
+        return await run_in_threadpool(dispatch,message,u,background)

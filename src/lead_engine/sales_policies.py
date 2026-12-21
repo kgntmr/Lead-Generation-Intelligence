@@ -61,6 +61,15 @@ def graph_statements():
     yield f'CREATE POLICY kw_graph_owner ON {t} FOR ALL TO kw_sales_api USING ({OWNER}) WITH CHECK ({OWNER})'
 
 
+def studio_statements(tables=('sales_studio_runs','sales_studio_evidence')):
+    for t in tables:
+        yield f'REVOKE ALL ON {t} FROM PUBLIC,kw_sales_api'
+        yield f'GRANT SELECT,INSERT,UPDATE ON {t} TO kw_sales_api'
+        yield f'ALTER TABLE {t} ENABLE ROW LEVEL SECURITY'
+        yield f'DROP POLICY IF EXISTS kw_studio_owner ON {t}'
+        yield f'CREATE POLICY kw_studio_owner ON {t} FOR ALL TO kw_sales_api USING ({OWNER} AND actor={ACTOR}) WITH CHECK ({OWNER} AND actor={ACTOR})'
+
+
 def sql_statements():
     from . import market_research_store as market
     yield """DO $$ BEGIN
@@ -105,6 +114,8 @@ def sql_statements():
     yield from auth_statements()
     # Fresh bootstrap may provision after migrations; earlier revisions do not yet have this table.
     yield "DO $$ BEGIN IF to_regclass('public.sales_graph_connections') IS NOT NULL THEN " + "; ".join(graph_statements()) + "; END IF; END $$"
+    for table in ('sales_studio_runs','sales_studio_evidence'):
+        yield "DO $$ BEGIN IF to_regclass('public."+table+"') IS NOT NULL THEN " + "; ".join(studio_statements((table,))) + "; END IF; END $$"
     yield "DO $$ BEGIN IF to_regclass('public.market_research_versions') IS NOT NULL THEN " + "; ".join(market.owner_statements()) + "; END IF; END $$"
 
 def apply(c):

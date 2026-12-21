@@ -1,0 +1,29 @@
+# Optional P2 overlay for deploy/compose.yml. Private internal network only.
+services:
+  api:
+    environment:
+      KW_STUDIO_WEB_APPROVAL: ${KW_STUDIO_WEB_APPROVAL:-}
+      KW_STUDIO_PDF_ENDPOINT: http://studio-document:8000
+      KW_STUDIO_PDF_SECRET: ${KW_STUDIO_PDF_SECRET:?Set a private random PDF service secret}
+    networks:
+      - default
+      - studio-document
+  studio-document:
+    profiles: [pilot]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: [uvicorn, lead_engine.studio_pdf:create_app, --factory, --host, 0.0.0.0, --port, "8000", --no-access-log, --limit-concurrency, "4"]
+    environment:
+      KW_STUDIO_PDF_SECRET: ${KW_STUDIO_PDF_SECRET:?Set a private random PDF service secret}
+    networks:
+      - studio-document
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    pids_limit: 64
+networks:
+  studio-document:
+    internal: true
