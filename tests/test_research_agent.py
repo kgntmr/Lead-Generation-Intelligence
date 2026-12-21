@@ -225,6 +225,12 @@ def test_dated_quote_period_and_free_text_cannot_add_names():
     assert rec['text'] == 'Example Foods: Taste & Nutrition' and not rec['corrections']
 
 
+def test_founding_year_is_not_the_period_of_a_current_figure():
+    q = 'Example Foods is based in Millstreet since 1983 and now has 43 employees.'
+    rec, rej = evidence.validate(claim(field='employees', quote=q, value=43, period='1983'), _ctx(q))
+    assert rej is None and rec['value'] == 43 and rec['period'] != '1983'
+
+
 def test_independent_source_must_name_the_company():
     rec, rej = evidence.validate(claim(field='employees', quote='A rival employs 90 staff.', value=90),
                                  _ctx('A rival employs 90 staff.', source_type='news', title='Cork firms'))

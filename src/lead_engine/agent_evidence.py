@@ -21,6 +21,7 @@ SUFFIXES = {'ltd', 'limited', 'dac', 'plc', 'uc', 'clg', 'unlimited', 'company',
 NUM = r'\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?'
 NUMBER = re.compile(NUM)
 YEAR = re.compile(r'(?<![\d,.])(19[5-9]\d|20[0-4]\d)(?:\s*/\s*(\d{2,4}))?(?!\d|,\d)')
+ANCHOR_YEAR = re.compile(r'\b(?:since|founded(?: in)?|established(?: in)?|set up in|incorporated(?: in)?|dating (?:back )?to)\s*$', re.I)
 FY = re.compile(r'\bFY\s?(\d{2}|20\d\d)\b', re.I)
 PROPER = re.compile(r"\b[A-Z][A-Za-z0-9'-]+")
 TEXT_STOP = {'the', 'this', 'these', 'its', 'it', 'in', 'on', 'at', 'and', 'of', 'for', 'with', 'from', 'by', 'a', 'an',
@@ -232,7 +233,9 @@ def money_figures(quote: str):
 
 
 def _period(quote: str, near: int | None, published: str | None):
-    years = [(m.start(), m.group(1), m.group(2)) for m in YEAR.finditer(quote)]
+    # A year that dates the company itself ("since 1983", "founded in 2003") is not the figure's period.
+    years = [(m.start(), m.group(1), m.group(2)) for m in YEAR.finditer(quote)
+             if not ANCHOR_YEAR.search(quote[max(0, m.start() - 24):m.start()])]
     for m in FY.finditer(quote):
         y = m.group(1)
         years.append((m.start(), y if len(y) == 4 else '20' + y, None))
