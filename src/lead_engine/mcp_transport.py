@@ -5,7 +5,7 @@ No external URL, arbitrary SQL, contact approval, or provider bypass tool.
 All operations call the existing authenticated route/service functions.
 """
 import json,re,os
-from fastapi import Depends,HTTPException,Request
+from fastapi import BackgroundTasks,Depends,HTTPException,Request
 from fastapi.responses import JSONResponse,Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -29,7 +29,7 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
     ]
     def rpc_error(ident,code,message):
         return JSONResponse({'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':message}})
-    def dispatch(message,u):
+    def dispatch(message,u,background):
         ident=message.get('id')
         method=message['method'];params=message.get('params',{})
         if method=='initialize':
@@ -46,11 +46,12 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
                 generator['inputSchema']['properties'].pop('identity_v2',None)
             if studio is not None and 'owner' in u['roles']:
                 from .studio_model import Job
+                schema=Job.model_json_schema();schema['properties']['mode']['enum']=(['research','benchmark'] if os.environ.get('KW_STUDIO_MCP_EXECUTE')=='1' else [])+(['web'] if os.environ.get('KW_STUDIO_MCP_WEB')=='1' else [])
                 advertised.extend([
                     {'name':'studio_config','description':'List configured Research Studio model providers. Owner only.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}},
                     {'name':'studio_runs','description':'List your recent company research assessments and benchmarks. Owner only.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}},
-                    {'name':'studio_run','description':'Run bounded company qualification against existing graph evidence, or synthetic benchmark. Requires explicit owner approval for one model call; no browsing or graph writes. Reuse exact request_key for retries.','inputSchema':Job.model_json_schema()}])
-            if os.environ.get('KW_STUDIO_MCP_EXECUTE')!='1':advertised=[t for t in advertised if t['name']!='studio_run']
+                    {'name':'studio_run','description':'Run bounded company assessment, synthetic benchmark, or approved public company web research. Explicit owner intent required. For web, use provider public_web and limit 1–3; poll studio_runs. No automatic graph writes or contact research. Reuse exact request_key for retries.','inputSchema':schema}])
+            if os.environ.get('KW_STUDIO_MCP_EXECUTE')!='1' and os.environ.get('KW_STUDIO_MCP_WEB')!='1':advertised=[t for t in advertised if t['name']!='studio_run']
             result={'tools':advertised}
         elif method=='tools/call':
             name=params.get('name');args=params.get('arguments',{})
@@ -59,9 +60,11 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
                 if name in {'studio_config','studio_runs','studio_run'}:
                     if studio is None or 'owner' not in u['roles']:return rpc_error(ident,-32602,'Unknown tool')
                     if name=='studio_run':
-                        if os.environ.get('KW_STUDIO_MCP_EXECUTE')!='1':return rpc_error(ident,-32602,'Unknown tool')
                         from .studio_model import Job
-                        data=studio[2](u,Job.model_validate(args))
+                        job=Job.model_validate(args)
+                        flag='KW_STUDIO_MCP_WEB' if job.mode=='web' else 'KW_STUDIO_MCP_EXECUTE'
+                        if os.environ.get(flag)!='1':return rpc_error(ident,-32602,'Unknown tool')
+                        data=studio[2](u,job,background)
                     else:
                         if args:return rpc_error(ident,-32602,'Unexpected arguments')
                         data=studio[0 if name=='studio_config' else 1](u)
@@ -103,7 +106,7 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
         else:return rpc_error(ident,-32601,'Method not found')
         return JSONResponse({'jsonrpc':'2.0','id':ident,'result':result})
     @app.post('/mcp')
-    async def mcp(request:Request,u=Depends(authenticate)):
+    async def mcp(request:Request,background:BackgroundTasks,u=Depends(authenticate)):
         if not set(u['roles'])&{'owner','lead_user'}:raise HTTPException(403,'Forbidden')
         origin=request.headers.get('origin')
         if origin is not None and origin!=ORIGIN:raise HTTPException(403,'Invalid origin')
@@ -122,4 +125,4 @@ def attach(app,authenticate,*,create,advance,status,contacts,research,cancel,tit
             if message['method'] in {'notifications/initialized','notifications/cancelled'}:return Response(status_code=202)
             return rpc_error(None,-32600,'Unsupported notification')
         if type(message['id']) not in {str,int}:return rpc_error(None,-32600,'Invalid request ID')
-        return await run_in_threadpool(dispatch,message,u)
+        return await run_in_threadpool(dispatch,message,u,background)

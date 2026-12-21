@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 from datetime import datetime, timezone
-import socket, ssl, http.client, ipaddress, json, hashlib, re
+import socket, ssl, http.client, ipaddress, json, hashlib, re, time
 from bs4 import BeautifulSoup
 from sqlalchemy import select, update
 from .store import sources, snapshots, entities, claims, key
@@ -71,7 +71,9 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         except BaseException:sock.close();raise
 
 
-def fetch(p,runtime,*,resolver=socket.getaddrinfo,connection=PinnedHTTPS):
+def fetch(p,runtime,*,resolver=socket.getaddrinfo,connection=PinnedHTTPS,max_bytes=MAX_BYTES,deadline=None):
+    if type(max_bytes) is not int or not 1<=max_bytes<=MAX_BYTES:raise ValueError('Invalid payload limit')
+    if deadline is not None and time.monotonic()>=deadline:raise TimeoutError('Source deadline')
     validate_policy(p,runtime);u=checked_url(p['url']);ip=public_ips(u.hostname,resolver)[0]
     h={'User-Agent':'KomodoWorks-Research/0.2 (approved source polling)','Accept-Encoding':'identity','Accept':'application/json, application/xml, text/html, text/xml, application/pdf, text/plain, text/csv, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.openxmlformats-officedocument.presentationml.presentation'}
     if p.get('etag'):h['If-None-Match']=p['etag']
@@ -97,9 +99,19 @@ def fetch(p,runtime,*,resolver=socket.getaddrinfo,connection=PinnedHTTPS):
         if response.status!=200:raise HTTPStatusError(response.status)
         if response.getheader('Content-Encoding','identity').lower()!='identity':raise ValueError('Compressed payload rejected')
         size=response.getheader('Content-Length')
-        if size and int(size)>MAX_BYTES:raise ValueError('Payload limit')
-        raw=response.read(MAX_BYTES+1)
-        if len(raw)>MAX_BYTES:raise ValueError('Payload limit')
+        if size and int(size)>max_bytes:raise ValueError('Payload limit')
+        if deadline is None:
+            raw=response.read(max_bytes+1)
+        else:
+            body=bytearray()
+            while True:
+                if time.monotonic()>=deadline:raise TimeoutError('Source deadline')
+                part=response.read1(min(65536,max_bytes+1-len(body)))
+                if not part:break
+                body.extend(part)
+                if len(body)>max_bytes:raise ValueError('Payload limit')
+            raw=bytes(body)
+        if len(raw)>max_bytes:raise ValueError('Payload limit')
         return raw,meta
     finally:client.close()
 

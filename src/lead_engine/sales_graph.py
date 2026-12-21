@@ -215,7 +215,10 @@ def attach(app,store,admin,log):
             p=eligible();n=catalog(u,p);ident=internal_ids(c,n,[body.id]).get(body.id)
             item=c.execute(select(n).where(n.c.id==ident)).mappings().first() if ident else None
             if not item:raise HTTPException(404,'Graph node unavailable')
-            result=insights.summary(c,ident,c.execute(select(current_version())).scalar_one())
+            version=c.execute(select(current_version())).scalar_one()
+            result=insights.summary(c,ident,version)
+            from .sales_studio import overlay
+            result['studio_evidence']=overlay(c,u,ident,version) if item['kind']=='company' else []
             # Published professional contact values are restricted to the same current,
             # attributed, suppression-reconciled eligibility used by sales.
             result['published']=[{'channel':row['channel'],'value':row['value'],'evidence':json.loads(row['evidence_json']).get('contact',{}),'expires_on':row['expires_on'],'approved':row['approved']} for row in c.execute(select(s.contacts).where(s.contacts.c.id.in_(select(p.c.id).where(p.c.person_id==ident))).order_by(s.contacts.c.channel,s.contacts.c.id).limit(40)).mappings()]

@@ -61,7 +61,7 @@ crawler; cloud execution does not tunnel into a user's PC. Docker is optional.
 
 ## Deployment and verification
 
-Migration 0019 adds owner/actor-scoped `sales_studio_runs` with no DELETE grant.
+Migration 0019 adds owner/actor-scoped `sales_studio_runs` and `sales_studio_evidence` with no DELETE grant.
 Apply via the existing coordinated bootstrap and API rollout; verify revision
 and role checks, then deploy API and any service using the exact revision check.
 Back up using the existing recovery process; rollback requires coordinating
@@ -77,13 +77,61 @@ history. Verify no source graph mutations. Compare models on the same six
 synthetic cases (rule agreement and latency); this is not independently
 labelled market accuracy.
 
+## Autonomous public company research and reviewed enrichment
+
+Web research runs without a model or paid search. The operator must explicitly
+configure a current standing approval in the lead-api environment:
+
+```json
+{"approved_by":"owner","permission_ref":"reviewed-public-company-source-policy","expires_at":"2027-01-19T00:00:00+00:00","directories":[]}
+```
+
+Set this JSON as `KW_STUDIO_WEB_APPROVAL` only after reviewing source terms and
+authority. Replace the illustrative expiry and optionally supply up to three
+reviewed exact HTTPS public directory URLs. The graph-linked website must have
+an observed/corroborated self-attributed claim with no conflicting website
+domain, rejected scope or active suppression. Pending website claims are
+not treated as verified ownership. All extracted values remain proposals.
+
+Choose "Discover and enrich company evidence". The API reserves the run, then
+a background task rotates up to three companies in the selected industry and
+fetches the home page and at most two relevant linked company pages per firm.
+It checks robots.txt separately, uses pinned public HTTPS only, limits the
+entire run to 18 requests, 1 MB per response and a two-minute acquisition
+deadline, rejects access barriers, and never opens contact/team pages,
+follows cross-site redirects, fetches directory-listed external sites, or
+retains raw pages. The optional directory pass parses explicitly typed
+Organization JSON-LD/microdata entries as unresolved company candidates.
+Known exact company names and repeated candidates are filtered. Unresolved
+candidates are not automatically inserted into the authoritative graph.
+
+Extraction accepts only structured, name/domain-matched employee or EUR revenue
+ranges, narrowly stated first-party staff/annual revenue figures, and a closed list of explicitly self-reported ERP/reporting products. Technology signals are not evidence of buying intent. It stores
+numeric values, source URL, content hash, retrieval time and extraction method.
+Measurement periods are unknown unless independently validated; conflicting
+or differing figures remain separate. No contact extraction or personal-data
+collection is performed. JavaScript-only pages, PDFs and arbitrary prose are
+not parsed by this pilot, and absent facts remain unresolved.
+
+The owner may accept/reject each proposed observation in run history. The
+review creates an owner-scoped supplemental evidence record visible in the
+company inspector, without modifying an immutable imported graph version.
+Only unambiguous current-version reviewed values fill missing numeric fields
+in later model assessments, never replace pre-existing bounds. Older evidence
+is displayed as prior-version context; blocked companies are withheld. The
+run is idempotent and interrupted on approval/graph version changes or after
+a stale five-minute lease; process restart does not trigger a retry.
+
+Komova may start this same bounded web job when `KW_STUDIO_MCP_WEB=1` is
+explicitly configured (separate from paid model execution). Call
+`studio_run` with mode web, provider public_web, sector, limit 1–3, and a
+unique request key; poll `studio_runs`. Review remains in the owner UI.
+
 ## Pilot boundaries / follow-ons
 
-This release does not implement autonomous web discovery, local-to-cloud
-synchronisation, scheduled AI research, a full adaptive investigator,
-independent accuracy evaluation, or contact verification. Existing KLI
+Open-ended search engine discovery, automatic new-company graph insertion,
+scheduled unattended runs, PDF extraction, local-to-cloud graph sync, and
+independently labelled accuracy evaluation remain follow-ons. Existing KLI
 approved-source research and import pipelines remain separate and available.
-Next, design the company-level evidence-discovery job using reviewed existing
-source adapters, followed by human evidence review, independent benchmarks,
-and opt-in scheduling. No new contact discovery or verification automation is
-introduced. No changes to the existing market skill or automation.
+No automatic outreach, personal contact enrichment, mailbox verification,
+or changes to the existing market skill or automation are introduced.

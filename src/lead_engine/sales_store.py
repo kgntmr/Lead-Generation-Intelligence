@@ -147,7 +147,19 @@ studio_runs = Table('sales_studio_runs', m,
     Column('result_json', Text, nullable=False),
     CheckConstraint("state IN ('running','completed','failed','empty','interrupted')",name='ck_studio_state'))
 Index('ix_studio_actor_key',studio_runs.c.actor,studio_runs.c.request_key,unique=True)
-STUDIO_TABLES = (studio_runs,)
+studio_evidence = Table('sales_studio_evidence', m,
+    Column('id', String(64), primary_key=True),
+    Column('actor', String(200), nullable=False),
+    Column('run_id', ForeignKey('sales_studio_runs.id'), nullable=False),
+    Column('company_id', String(80), nullable=False),
+    Column('graph_version', Integer, nullable=False),
+    Column('fact_json', Text, nullable=False),
+    Column('decision', String(16), nullable=False),
+    Column('revision', Integer, nullable=False),
+    Column('reviewed_at', String(40), nullable=False),
+    CheckConstraint("decision IN ('approved','rejected')",name='ck_studio_evidence_decision'))
+Index('ix_studio_evidence_company',studio_evidence.c.actor,studio_evidence.c.company_id)
+STUDIO_TABLES = (studio_runs,studio_evidence)
 
 
 def today():
@@ -216,6 +228,11 @@ def check_sales_principal(store, core):
             AND has_table_privilege(current_user,'public.sales_studio_runs','UPDATE')
             AND NOT has_table_privilege(current_user,'public.sales_studio_runs','DELETE')""")).scalar_one():
             raise RuntimeError('Unsafe studio grant')
+        if not c.execute(text("""SELECT has_table_privilege(current_user,'public.sales_studio_evidence','SELECT')
+            AND has_table_privilege(current_user,'public.sales_studio_evidence','INSERT')
+            AND has_table_privilege(current_user,'public.sales_studio_evidence','UPDATE')
+            AND NOT has_table_privilege(current_user,'public.sales_studio_evidence','DELETE')""")).scalar_one():
+            raise RuntimeError('Unsafe studio evidence grant')
         for table in ACTIVITY_TABLES + GRAPH_TABLES:
             if not c.execute(text("""SELECT has_table_privilege(current_user,:name,'SELECT')
                 AND has_table_privilege(current_user,:name,'INSERT')

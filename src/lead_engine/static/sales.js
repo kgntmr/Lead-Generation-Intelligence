@@ -322,18 +322,32 @@ async function studioView(current){
   const [config,history]=await Promise.all([api('studio/config'),api('studio/runs')]);
   if(current!==pageEpoch||!isOwner())return;
   const screen=$('screen'),root=el('section',null,'studio-layout');
-  screen.replaceChildren(head('Research Studio','Assess existing market evidence and compare AI models. Draft results never change the knowledge graph.'),root);
+  screen.replaceChildren(head('Research Studio','Research public company evidence, assess existing companies and compare models.'),root);
   const recent=el('section',null,'studio-history');
   const model=choose(config.providers.map(p=>[p.id,p.label+' · '+p.model]),config.providers[0]?.id||''),sector=choose([['manufacturing','Manufacturing'],['wholesale','Wholesale'],['distribution','Distribution']],'manufacturing'),objective=choose([['qualification','Company qualification'],['evidence_gaps','Evidence gaps']],'qualification');
-  const mode=choose([['research','Assess existing companies'],['benchmark','Synthetic model benchmark']],'research');
+  const mode=choose([['research','Assess existing companies'],['web','Discover and enrich company evidence'],['benchmark','Synthetic model benchmark']],config.web_enabled?'web':'research');
   const limit=el('input');limit.type='number';limit.min='1';limit.max=String(config.max_companies);limit.value='5';limit.required=true;
   const note=el('p','','muted');note.setAttribute('role','status');
-  const submit=el('button','Run assessment','primary');submit.type='submit';submit.disabled=!config.providers.length;
+  const submit=el('button','Run assessment','primary');submit.type='submit';
   const form=el('form',null,'studio-form'),scope=el('div',null,'studio-fields');
-  add(scope,field('Industry',sector),field('Objective',objective),field('Company limit',limit));
-  add(form,field('Model',model),field('Mode',mode),scope,el('p','One explicit model call per run. Only numeric company evidence and opaque IDs are sent to the model. Maximum '+config.daily_limit+' calls per 24 hours.','small muted'),submit,note);
-  if(!config.providers.length)note.textContent='No model configured. Ask the deployment owner to configure a provider.';
-  mode.addEventListener('change',()=>{scope.hidden=mode.value==='benchmark';submit.textContent=mode.value==='benchmark'?'Run benchmark':'Run assessment'});
+  const modelField=field('Model',model),objectiveField=field('Objective',objective),explanation=el('p','','small muted');
+  add(scope,field('Industry',sector),objectiveField,field('Company limit',limit));
+  add(form,field('Mode',mode),modelField,scope,explanation,submit,note);
+  let busy=false,pending=null;
+  function refreshMode(){
+    const isWeb=mode.value==='web';
+    scope.hidden=mode.value==='benchmark';modelField.hidden=isWeb;objectiveField.hidden=isWeb;
+    limit.max=String(isWeb?config.web_max_companies:config.max_companies);
+    if(Number(limit.value)>Number(limit.max))limit.value=limit.max;
+    submit.disabled=busy||(isWeb?!config.web_enabled:!config.providers.length);
+    submit.textContent=isWeb?'Research public websites':mode.value==='benchmark'?'Run benchmark':'Run assessment';
+    explanation.textContent=isWeb?'Reads current graph-linked company websites and approved directories. At most '+config.web_max_fetches+' requests; only typed business evidence is retained. Review before enrichment. No model cost.':'One explicit model call. Only numeric company evidence and opaque IDs are sent. Maximum '+config.daily_limit+' Studio runs per 24 hours.';
+    note.textContent=isWeb?(config.web_enabled?'Public source approval active.':'Public web research is disabled until a source approval is configured.'):(config.providers.length?'':'No model configured. Ask the deployment owner to configure a provider.');
+  }
+  mode.addEventListener('change',refreshMode);refreshMode();
+  function safeLink(url,labelText){
+    try{const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password)return el('span','Source unavailable');const a=el('a',labelText);a.href=u.href;a.target='_blank';a.rel='noopener noreferrer';return a}catch{return el('span','Source unavailable')}
+  }
   function show(items){
     recent.replaceChildren(el('h2','Recent runs'));
     if(!items.length)recent.append(el('p','No runs yet.','muted'));
@@ -350,19 +364,53 @@ async function studioView(current){
           const e=d.evidence;item.append(el('p','Staff: '+(e.employees_low??'Unknown')+' – '+(e.employees_high??'Unknown')+' · Revenue (€): '+(e.revenue_low??'Unknown')+' – '+(e.revenue_high??'Unknown'),'small muted'));
           card.append(item);
         }
-      }recent.append(card);
+      }
+      if(r.mode==='web'&&r.state==='completed'){
+        card.append(el('p',(r.result.pages||0)+' retrieved pages · '+(r.result.fetches||0)+' network attempts','small muted'));
+        for(const company of r.result.companies||[]){
+          const item=el('div',null,'studio-decision');item.append(el('strong',company.company),el('p',label(company.state)+(company.next_action?' · '+label(company.next_action):''),'small muted'));
+          for(const fact of company.facts){
+            const entry=el('div',null,'studio-fact');
+            entry.append(el('p',(fact.field==='erp_product'?'Technology: '+fact.value:(fact.field==='employees'?'Employees':'Annual revenue (€)')+': '+fact.low+' – '+fact.high)+' · '+label(fact.review)),el('p',label(fact.method)+(fact.conflict?' · Conflicting observations':'')+(fact.differs_from_graph?' · Differs from imported evidence':'')+' · Measurement period unknown','small muted'),safeLink(fact.source,'Review public source'));
+            if(fact.reviewable){
+              const actions=el('div',null,'studio-review-actions');
+              for(const [decision,caption] of [['approved','Accept as supplemental evidence'],['rejected','Reject']]){
+                const button=btn(caption,async()=>{
+                  button.disabled=true;
+                  try{await api('studio/review',{run_id:r.id,fact_id:fact.id,decision,expected_revision:fact.revision});if(current===pageEpoch){const updated=await api('studio/runs');show(updated.items);recent.querySelector('details').open=true;}}
+                  catch(e){toast(e.message,true);button.disabled=false;}
+                });button.disabled=fact.review===decision;actions.append(button);
+              }entry.append(actions);
+            }else entry.append(el('p','Graph changed; rerun before reviewing.','small muted'));
+            item.append(entry);
+          }card.append(item);
+        }
+        const candidates=r.result.discovery_candidates||[];
+        if(candidates.length){const d=el('details');d.append(el('summary','Unresolved directory companies ('+candidates.length+')'));
+          for(const candidate of candidates){const p=el('p',candidate.company+' · ');p.append(safeLink(candidate.website,'Company site'),document.createTextNode(' · '),safeLink(candidate.source,'Directory source'));d.append(p)}card.append(d);
+        }
+      }
+      recent.append(card);
     }
   }
   show(history.items);add(root,form,recent);
-  let pending=null;
+  async function poll(){
+    if(current!==pageEpoch||!isOwner())return;
+    try{const h=await api('studio/runs');if(current!==pageEpoch)return;show(h.items);
+      if(h.items.some(r=>r.state==='running')){busy=true;submit.disabled=true;note.textContent='Public research is running…';setTimeout(poll,3000);}
+      else{busy=false;refreshMode();note.textContent='Research finished. Review the latest run.';recent.querySelector('details')?.setAttribute('open','');}
+    }catch(e){if(current===pageEpoch){busy=false;refreshMode();note.textContent=e.message;}}
+  }
+  if(history.items.some(r=>r.state==='running')){busy=true;refreshMode();setTimeout(poll,3000);}
   form.addEventListener('submit',async e=>{
-    e.preventDefault();submit.disabled=true;
-    const body={provider:model.value,mode:mode.value,objective:objective.value,sector:sector.value,limit:Number(limit.value)};
+    e.preventDefault();busy=true;submit.disabled=true;
+    const body={provider:mode.value==='web'?'public_web':model.value,mode:mode.value,objective:mode.value==='web'?'evidence_gaps':objective.value,sector:sector.value,limit:Number(limit.value)};
     const fingerprint=JSON.stringify(body);
     if(!pending||pending.fingerprint!==fingerprint)pending={fingerprint,key:crypto.randomUUID()};
-    note.textContent='Running model assessment…';
-    try{const r=await api('studio/runs',{...body,request_key:pending.key});pending=null;if(current!==pageEpoch||!isOwner())return;note.textContent='Run '+label(r.state)+'.';show((await api('studio/runs')).items)}
-    catch(err){if(current===pageEpoch)note.textContent=err.message}
-    finally{submit.disabled=false}
+    note.textContent=mode.value==='web'?'Starting public company research…':'Running model assessment…';
+    try{const r=await api('studio/runs',{...body,request_key:pending.key});pending=null;if(current!==pageEpoch||!isOwner())return;
+      if(r.state==='running'){setTimeout(poll,1000);return;}
+      busy=false;refreshMode();note.textContent='Run '+label(r.state)+'.';show((await api('studio/runs')).items);recent.querySelector('details')?.setAttribute('open','');}
+    catch(err){if(current===pageEpoch){busy=false;refreshMode();note.textContent=err.message}}
   });
 }

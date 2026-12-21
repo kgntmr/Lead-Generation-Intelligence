@@ -470,7 +470,7 @@ def create_app(store=None,*,issuer=None,audience=None,public_key=None,semantic=N
                contacts=contacts,research=research,cancel=research_cancel,titles=title_options,
                title_enabled=lambda: bool(contact_reader is not None and configured() and title_research.approval()),
                studio=(lambda u:sales_studio.config(sales_projection,u),lambda u:sales_studio.listing(sales_projection,u),
-                       lambda u,job:sales_studio.run(sales_projection,u,job)) if sales_projection is not None else None)
+                       lambda u,job,background:sales_studio.run(sales_projection,u,job,background)) if sales_projection is not None else None)
     from .sales_api import attach as attach_sales
     attach_sales(app,sales_projection,user,sales_only=sales_only,employee_accounts=employee_auth is not None)
     static=Path(__file__).parent/'static';app.mount('/assets',StaticFiles(directory=static),name='assets')

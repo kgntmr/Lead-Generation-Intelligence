@@ -268,12 +268,14 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         c.execute(s.graph_connections.insert().values(id='synthetic-graph-pg',version=1,source=P,target=Q,kind='collaborates_with',strength=2,provenance='Synthetic evidence',active=True,at=now()))
         for actor in ('pg-owner','pg-other-owner'):
             c.execute(s.studio_runs.insert().values(id=actor,actor=actor,request_key='synthetic',request_json='{}',provider='test',mode='benchmark',objective='qualification',sector='manufacturing',state='completed',created=now(),result_json='{}'))
+            c.execute(s.studio_evidence.insert().values(id=actor,actor=actor,run_id=actor,company_id=A,graph_version=34,fact_json='{}',decision='approved',revision=1,reviewed_at=now()))
 
     with store.engine.begin() as c:
         c.execute(text('SET LOCAL ROLE kw_sales_api'))
         # No context, no records.
         assert c.execute(select(s.graph_connections)).all()==[]
         assert c.execute(select(s.studio_runs)).all()==[]
+        assert c.execute(select(s.studio_evidence)).all()==[]
         assert c.execute(select(s.accounts)).all()==[]
         assert c.execute(select(s.credentials)).all()==[]
         c.execute(text("SELECT set_config('kw.sales_subject','pg-rep-one',true),set_config('kw.sales_owner','0',true)"))
@@ -285,6 +287,7 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         assert c.execute(select(s.credentials)).all()==[]
         assert c.execute(select(s.graph_connections)).all()==[]
         assert c.execute(select(s.studio_runs)).all()==[]
+        assert c.execute(select(s.studio_evidence)).all()==[]
         with pytest.raises(DBAPIError),c.begin_nested():
             c.execute(s.graph_connections.insert().values(id='forged-graph',version=1,source=P,target=Q,kind='referred_by',strength=1,provenance='Forged',active=True,at=now()))
         with pytest.raises(DBAPIError),c.begin_nested():
@@ -302,6 +305,9 @@ def test_sales_postgres_rls_and_core_boundary(monkeypatch):
         assert len(c.execute(select(s.credentials)).all())==2
         assert c.execute(select(s.graph_connections.c.id)).scalar_one()=='synthetic-graph-pg'
         assert c.execute(select(s.studio_runs.c.id)).scalars().all()==['pg-owner']
+        assert c.execute(select(s.studio_evidence.c.id)).scalars().all()==['pg-owner']
+        assert c.execute(update(s.studio_evidence).where(s.studio_evidence.c.id=='pg-other-owner').values(decision='rejected')).rowcount==0
+        with pytest.raises(DBAPIError),c.begin_nested():c.execute(s.studio_evidence.delete())
         assert c.execute(update(s.studio_runs).where(s.studio_runs.c.id=='pg-other-owner').values(state='failed')).rowcount==0
         with pytest.raises(DBAPIError),c.begin_nested():c.execute(s.studio_runs.delete())
 

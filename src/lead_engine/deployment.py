@@ -19,6 +19,7 @@ def check_runtime(c):
       AND NOT has_table_privilege(current_user,'public.sales_employee_credentials','SELECT')
       AND NOT has_table_privilege(current_user,'public.sales_graph_connections','SELECT')
       AND NOT has_table_privilege(current_user,'public.sales_studio_runs','SELECT')
+      AND NOT has_table_privilege(current_user,'public.sales_studio_evidence','SELECT')
       AND NOT has_table_privilege(current_user,'public.market_research_nodes','SELECT')
       AND NOT has_table_privilege(current_user,'public.market_research_claims','SELECT')
       AND NOT has_table_privilege(current_user,'public.market_research_archives','SELECT')
