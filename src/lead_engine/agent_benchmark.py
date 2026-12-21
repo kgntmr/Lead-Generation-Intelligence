@@ -263,6 +263,15 @@ def preflight():
          cases=[r['case'] for r in rows])
 
 
+def company_share(remaining: float, left: int, cap: float, headroom: float) -> float:
+    """Spendable even share of what is left, plus one worst-case call reservation of headroom.
+
+    Every model call reserves its worst case before it runs, so a company guard of exactly its fair
+    share could never spend the last `headroom` of it. The run guard still bounds total spend.
+    """
+    return max(0.0, min(cap, remaining, remaining / max(left, 1) + headroom))
+
+
 def run():
     p = provider()
     approval = web.configured()
@@ -278,8 +287,8 @@ def run():
     journal = research.MethodJournal(os.environ.get('KW_RESEARCH_JOURNAL_PATH'))
     agent = research.Agent(p, approval, spend, limits=limits, journal=journal,
                            log=lambda event, data: emit(event, **data))
-    # Each company gets an even share of what is left when it starts, so budget an early finish
-    # does not use flows to later companies. KW_RESEARCH_COMPANY_BUDGET_USD caps the share.
+    # Each company gets an even share of what is left when it starts (see company_share), so budget
+    # an early finish does not use flows to later companies. KW_RESEARCH_COMPANY_BUDGET_USD caps it.
     per_company = min(budget, float(os.environ.get('KW_RESEARCH_COMPANY_BUDGET_USD', budget / len(rows) * 3)))
     queue = {'left': len(rows)}
     queue_lock = threading.Lock()
@@ -306,7 +315,7 @@ def run():
         emit('company_start', case=row['case'])
         company = {k: row[k] for k in ('company_id', 'company', 'website', 'sector')}
         with queue_lock:
-            share = min(per_company, spend.remaining() / max(queue['left'], 1))
+            share = company_share(spend.remaining(), queue['left'], per_company, p.max_cost or 0.0)
             queue['left'] -= 1
         emit('company_budget', case=row['case'], share_usd=round(share, 6))
         try:

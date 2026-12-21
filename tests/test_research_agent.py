@@ -537,3 +537,14 @@ def test_benchmark_probe_pdf_is_valid():
     from pypdf import PdfReader
     import io
     assert '81 staff' in PdfReader(io.BytesIO(bench.PDF)).pages[0].extract_text()
+
+
+def test_company_share_leaves_room_for_one_worst_case_reservation():
+    from lead_engine import agent_benchmark
+    share = agent_benchmark.company_share(0.80, 20, 0.12, 0.03)
+    assert abs(share - 0.07) < 1e-9          # 0.04 spendable + 0.03 reservation headroom
+    guard = research.SpendGuard(share)
+    for _ in range(4):                        # ~0.01 actual per call still leaves room to reserve
+        guard.settle(guard.reserve(0.03), 0.01, {})
+    assert agent_benchmark.company_share(0.02, 3, 0.12, 0.03) == 0.02   # never more than the run has left
+    assert agent_benchmark.company_share(5.0, 2, 0.12, 0.03) == 0.12    # cap still applies
