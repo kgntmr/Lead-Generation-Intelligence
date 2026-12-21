@@ -31,7 +31,7 @@ from . import agent_research as research
 from . import agent_web as web
 from . import studio_model
 
-TARGETS = {'investigated': 20, 'employees': 16, 'revenue': 9, 'erp_system': 6, 'unsupported_accepted': 0,
+TARGETS = {'investigated': 20, 'employees': 16, 'revenue': 9, 'erp_system': 6,
            'provenance': 1.0}
 DOCS = ('https://api-docs.deepseek.com/quick_start/pricing', 'https://api-docs.deepseek.com/guides/thinking_mode')
 def _probe_pdf() -> bytes:
@@ -408,17 +408,16 @@ def summarise(results: dict) -> dict:
         'investigated': sum(1 for m in ms if m['model_calls'] > 0 and (m['termination'] or {}).get('reason') not in
                             ('provider_failure', 'budget_exhausted', 'error')),
         'employees': has('employees'), 'revenue': has('revenue'), 'erp_system': has('erp_system'),
-        'unsupported_accepted': sum(m['unsupported_accepted'] for m in ms),
         'provenance': 1.0 if all(m['provenance_complete'] for m in ms) else 0.0,
     }
-    met = {k: (measured[k] >= v if k not in ('unsupported_accepted',) else measured[k] <= v) for k, v in TARGETS.items()}
+    met = {k: measured[k] >= v for k, v in TARGETS.items()}  # unsupported claims are judged by manual review
     agg = lambda key: sum(m[key] for m in ms)
     merge = lambda key: {k: sum(m[key].get(k, 0) for m in ms) for k in {k for m in ms for k in m[key]}}
     return {'companies': len(ms), 'targets': TARGETS, 'measured': measured, 'targets_met': met,
             'terminations': terminations, 'model_calls': agg('model_calls'), 'repair_calls': agg('repair_calls'),
             'malformed': agg('malformed'), 'searches': agg('searches'), 'pages_opened': agg('pages_opened'),
             'pages_attempted': agg('pages_attempted'), 'documents_read': agg('documents_read'),
-            'claims_total': total_claims, 'claims_independent': agg('claims_independent'),
+            'claims_total': total_claims, 'validator_accepted': agg('validator_accepted'), 'claims_independent': agg('claims_independent'),
             'claims_estimates': agg('claims_estimates'), 'claims_with_conflicts': agg('claims_with_conflicts'),
             'corroborations': agg('corroborations'), 'corrections': agg('corrections'),
             'claims_by_field': merge('claims_by_field'), 'search_outcomes': merge('search_outcomes'),

@@ -322,6 +322,10 @@ class Context:
     today: date = field(default_factory=date.today)
 
 
+def _correction(reason, name, before, after):
+    return {'field': name, 'from': before, 'to': after, 'reason': reason}
+
+
 def _reject(claim, reason, detail=None):
     return None, {'field': claim.get('field'), 'source': claim.get('source'), 'passage': claim.get('passage'),
                   'reason': reason, 'detail': detail}
@@ -374,7 +378,9 @@ def validate(claim: dict, ctx: Context):
                    unit='people', basis=chosen['basis'])
         if claim.get('qualifier') not in (None, chosen['qualifier']) or \
                 (_to_number(claim.get('lower')), _to_number(claim.get('upper'))) not in ((chosen['lower'], chosen['upper']), (None, None)):
-            corrections.append('bounds_and_qualifier_from_quote')
+            keys = ('value', 'lower', 'upper', 'qualifier')
+            corrections.append(_correction('bounds_and_qualifier_from_quote', 'bounds',
+                                           {k: claim.get(k) for k in keys}, {k: chosen[k] for k in keys}))
     elif field_name == 'revenue':
         figures = money_figures(quote)
         if not figures:
@@ -395,9 +401,9 @@ def validate(claim: dict, ctx: Context):
         rec.update(value=chosen['value'], lower=chosen['lower'], upper=chosen['upper'], qualifier=chosen['qualifier'],
                    unit=chosen['currency'], currency=chosen['currency'])
         if claim.get('currency') not in (None, chosen['currency']):
-            corrections.append('currency_from_quote')
+            corrections.append(_correction('currency_from_quote', 'currency', claim['currency'], chosen['currency']))
         if proposed and not any(abs(n - chosen['amount']) <= 0.006 * chosen['amount'] for n in proposed):
-            corrections.append('amount_multiplier_from_quote')
+            corrections.append(_correction('amount_multiplier_from_quote', 'value', proposed[0], chosen['amount']))
     elif field_name in ('erp_system', 'reporting_technology'):
         catalogue = _ERP if field_name == 'erp_system' else _REPORTING
         canonical, match = _product(catalogue, claim.get('product'), quote)
@@ -407,9 +413,9 @@ def validate(claim: dict, ctx: Context):
             return _reject(claim, 'product_not_recognised_as_erp')
         status = _status(quote, match)
         if claim.get('status') not in (None, status):
-            corrections.append('status_from_quote')
+            corrections.append(_correction('status_from_quote', 'status', claim['status'], status))
         if claim.get('product') and norm(claim['product']) != norm(canonical):
-            corrections.append('product_canonicalised')
+            corrections.append(_correction('product_canonicalised', 'product', claim['product'], canonical))
         near = match.start() if match else None
         rec.update(product=canonical, status=status)
     elif field_name == 'company_relationship':
@@ -432,8 +438,8 @@ def validate(claim: dict, ctx: Context):
         # A paraphrase may not add names the quote does not contain; fall back to the quote itself.
         allowed = _words(' '.join((claim.get('quote') or '', ctx.company, *(ctx.aliases or ()))))
         if any(_words(t) not in allowed for t in PROPER.findall(text) if t.casefold() not in TEXT_STOP):
-            text = (claim.get('quote') or '').strip()[:240]
-            corrections.append('text_from_quote')
+            proposed_text, text = text, (claim.get('quote') or '').strip()[:240]
+            corrections.append(_correction('text_from_quote', 'text', proposed_text, text))
         rec['text'] = text
     period, year, period_source = _period(quote, near, document.published)
     rec['period'], rec['period_source'] = period, period_source
@@ -443,11 +449,12 @@ def validate(claim: dict, ctx: Context):
     if field_name in ('employees', 'revenue'):
         rec['scope'] = _scope(quote)
         if claim.get('scope') not in (None, 'unknown', rec['scope']):
-            corrections.append('scope_from_quote')
+            corrections.append(_correction('scope_from_quote', 'scope', claim['scope'], rec['scope']))
     if claim.get('classification') not in (None, 'unknown', rec['classification']):
-        corrections.append('classification_from_quote')
+        corrections.append(_correction('classification_from_quote', 'classification', claim['classification'],
+                                       rec['classification']))
     if claim.get('period') and period and str(claim['period'])[:4] != period[:4]:
-        corrections.append('period_from_quote')
+        corrections.append(_correction('period_from_quote', 'period', claim['period'], period))
     rec.update({
         'validation': 'source_supported', 'review': 'pending', 'corrections': corrections,
         'provenance': {'source': source.sid, 'url': source.url, 'host': source.host, 'source_type': source.source_type,

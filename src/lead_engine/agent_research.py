@@ -400,6 +400,17 @@ class Investigation:
 
 # --------------------------------------------------------------------------- agent
 
+def _redacted(value):
+    """Copy of a JSON value with emails and phone numbers removed from every string."""
+    if isinstance(value, str):
+        return content.redact(value)
+    if isinstance(value, list):
+        return [_redacted(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redacted(v) for k, v in value.items()}
+    return value
+
+
 def _untrusted(passages) -> list:
     return [{'id': p['id'], 'page': p.get('page'), 'heading': p.get('heading') or None, 'text': p['text']}
             for p in passages]
@@ -581,6 +592,9 @@ class Agent:
                     search = self.search_factory()
                 inv.observations = self._execute(inv, actions[:self.limits.actions_per_turn], frontier, documents,
                                                  ledger, ctx, fetcher, search, deadline, stop, guard)
+                # Complete receipt: the exact state the model saw, what it proposed and what the tools answered.
+                self.log('turn', {'investigation': inv.investigation_id, 'turn': inv.turn, 'state': json.loads(user),
+                                  'actions': _redacted(actions), 'observations': inv.observations})
                 self._store(inv, frontier, documents, ledger)
                 inv.elapsed += self.clock() - begin
                 begin = self.clock()
@@ -725,6 +739,10 @@ class Agent:
             return {'outcome': 'retrieval_failed', 'source': source.sid, 'detail': source.detail}
         inv.pages += 1
         result = fetcher.get(source.url, document=source.document)
+        doc, failure = (None, result.failure) if result.raw is None else web.prepare(result.raw, source.url)
+        self.log('fetch', {'investigation': inv.investigation_id, 'source': source.sid, 'url': source.url,
+                           'outcome': failure or 'retrieved', 'status': result.status, 'robots': result.robots,
+                           'bytes': len(result.raw or b''), 'kind': doc.kind if doc else None})
         if result.raw is None:
             source.status, source.detail = 'failed', result.failure
             inv.fetch_failures[result.failure] = inv.fetch_failures.get(result.failure, 0) + 1
@@ -735,7 +753,6 @@ class Agent:
                 if item is not None and status == 'new':
                     obs['redirect_candidate'] = {'source': item.sid, 'url': item.url, 'type': item.source_type}
             return obs
-        doc, failure = web.prepare(result.raw, source.url)
         if doc is None:
             source.status, source.detail = 'failed', failure
             inv.fetch_failures[failure] = inv.fetch_failures.get(failure, 0) + 1
@@ -898,6 +915,7 @@ def metrics(inv: Investigation) -> dict:
         'corrections': sum(len(c['corrections']) for c in claims),
         'rejections': rejected, 'provenance_complete': all(
             c['provenance'].get(k) for c in claims for k in ('url', 'passage', 'quote', 'document_sha256')),
-        'unsupported_accepted': sum(1 for c in claims if c['validation'] != 'source_supported'),
+        # Passing the validator is not proof of support: unsupported claims are counted by manual review.
+        'validator_accepted': len(claims),
         'strategy_changes': len(inv.strategy), 'gaps_final': evidence.gaps(evidence.Ledger.from_json(inv.ledger), inv.existing),
     }

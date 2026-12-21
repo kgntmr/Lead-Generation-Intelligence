@@ -220,7 +220,7 @@ def test_dated_quote_period_and_free_text_cannot_add_names():
     q = 'Taste & Nutrition volume growth'
     rec, rej = evidence.validate(claim(field='business_activity', quote=q, text='Taste & Nutrition and Dairy Ireland divisions'),
                                  _ctx(q))
-    assert rej is None and rec['text'] == q and 'text_from_quote' in rec['corrections']
+    assert rej is None and rec['text'] == q and 'text_from_quote' in [c['reason'] for c in rec['corrections']]
     rec, _ = evidence.validate(claim(field='business_activity', quote=q, text='Example Foods: Taste & Nutrition'), _ctx(q))
     assert rec['text'] == 'Example Foods: Taste & Nutrition' and not rec['corrections']
 
@@ -354,7 +354,7 @@ def test_agent_loop_end_to_end_with_recovery_provenance_and_spend(approval):
     assert inv.termination['reason'] == 'finished' and inv.finish['qualification'] == 'provisional'
     assert m['malformed'] == 1 and m['repair_calls'] == 1 and m['model_calls'] == 5
     assert m['claims_by_field']['employees'] == 1 and m['claims_by_field']['revenue'] == 1
-    assert m['provenance_complete'] and m['unsupported_accepted'] == 0
+    assert m['provenance_complete'] and m['validator_accepted'] == 2
     assert inv.searches[0]['outcome'] == 'evidence_recovered'
     assert SITE + 'private/x' not in fetched and SITE + 'contact-us/' not in fetched
     assert all('PRIVATE-REASONING' not in json.dumps(c.to_json()) for c in checkpoints)
@@ -554,3 +554,20 @@ def test_company_share_leaves_room_for_one_worst_case_reservation():
         guard.settle(guard.reserve(0.03), 0.01, {})
     assert agent_benchmark.company_share(0.02, 3, 0.12, 0.03) == 0.02   # never more than the run has left
     assert agent_benchmark.company_share(5.0, 2, 0.12, 0.03) == 0.12    # cap still applies
+
+
+# --------------------------------------------------------------------------- fix plan v1
+
+def test_receipts_rebuild_what_the_model_saw_and_what_code_changed(approval):
+    seen, events = [], []
+    agent = make_agent(approval, scripted(), seen=seen, log=lambda e, d: events.append((e, json.loads(json.dumps(d)))))
+    inv = agent.investigate(COMPANY)
+    turns = [d for e, d in events if e == 'turn']
+    sent = [json.loads(b['messages'][1]['content']) for b in seen]
+    assert len(turns) == inv.turn and all(t['state'] in sent for t in turns)
+    accepted = [r for t in turns for o in t['observations'] for r in o.get('results', [])]
+    change = next(c for r in accepted if r['field'] == 'revenue' for c in r['corrections'])
+    assert change == {'field': 'value', 'from': 12.4, 'to': 12_400_000.0, 'reason': 'amount_multiplier_from_quote'}
+    fetches = [d for e, d in events if e == 'fetch']
+    assert [f['outcome'] for f in fetches] == ['retrieved'] * 3 and all(f['url'] and f['kind'] == 'html' for f in fetches)
+    assert 'jane.doe' not in json.dumps(events) and '555 0123' not in json.dumps(events)

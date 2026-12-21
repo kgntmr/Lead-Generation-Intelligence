@@ -303,6 +303,8 @@ class Fetched:
     raw: bytes | None = None
     failure: str | None = None
     redirect: str | None = None
+    status: int | None = None      # HTTP status when known
+    robots: str | None = None      # outcome of the robots.txt step
 
 
 class Fetcher:
