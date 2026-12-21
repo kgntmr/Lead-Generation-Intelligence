@@ -251,6 +251,12 @@ def test_erp_status_and_revenue_multiplier_come_from_the_quote():
     assert rev['value'] == 12_400_000 and rev['currency'] == 'EUR' and rev['classification'] == 'current'
 
 
+def test_data_from_erp_is_not_a_replacement():
+    q = 'Example Foods ran a series of spreadsheets they created using data from their ERP system, Microsoft Business Central.'
+    rec, rej = evidence.validate(claim(field='erp_system', quote=q, product='Business Central', status='replaced'), _ctx(q))
+    assert rej is None and rec['status'] != 'replaced'
+
+
 def test_duplicates_corroboration_and_conflicts():
     ledger = evidence.Ledger()
     a, _ = evidence.validate(claim(field='employees', quote='The company employs 85 people.', value=85),

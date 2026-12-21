@@ -81,7 +81,7 @@ REPORTING_CATALOGUE = [
 ]
 _ERP = [(n, re.compile(p, re.I)) for n, p in ERP_CATALOGUE]
 _REPORTING = [(n, re.compile(p, re.I)) for n, p in REPORTING_CATALOGUE]
-REPLACED_BEFORE = re.compile(r'(?:\bfrom|replac\w*|legacy|previous(?:ly)?|old|outdated|retir\w*|sunset\w*|moving off|away from)\b[^.;]{0,40}$', re.I)
+REPLACED_BEFORE = re.compile(r'(?:\b(?:migrat\w*|mov\w*|switch\w*|upgrad\w*|transition\w*|went|chang\w*)\s+(?:\w+\s+){0,2}from|replac\w*|legacy|previous(?:ly)?|old|outdated|retir\w*|sunset\w*|moving off|away from)\b[^.;]{0,40}$', re.I)
 STATUS_CUES = {
     'implementing': re.compile(r'\bimplementing\b|is (?:being )?(?:rolled out|implemented|deployed)|rolling out|migration (?:is )?(?:underway|in progress)|currently migrating|in the process of|project (?:is )?underway', re.I),
     'live': re.compile(r'went live|go[- ]live|gone live|is (?:now )?live|now live|live on|runs? on|running|\buses\b|\busing\b|use of|utilis\w+|utiliz\w+|operat(?:es|ing) (?:on|with)|implemented|deployed|rolled out|powered by|relies on|(?:upgraded|migrated|moved|switched|transitioned) (?:\w+ ){0,4}to|standardised on|standardized on|in place|our (?:erp|system|reporting)', re.I),
