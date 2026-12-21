@@ -125,8 +125,14 @@ def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts
             def running():
                 with s.transaction(store,u) as c:
                     return (job.mode!='adaptive_web' or studio_adaptive.enabled() and configured().get(job.provider)==provider) and current(c)==version and c.execute(select(t.c.id).where(t.c.id==ident,t.c.actor==u['sub'],t.c.state=='running')).first() is not None
-            planner=studio_adaptive.Planner(provider,source_history) if job.mode=='adaptive_web' else None
-            result=web.WebRun(approval,recent_hosts=recent_hosts,pdf_config=pdf_config,source_history=source_history,planner=planner).run(rows,eligible,run_guard=running)
+            from . import agent_studio
+            if job.mode=='adaptive_web' and agent_studio.enabled():
+                # Opt-in research agent; the legacy planner path below is unchanged.
+                planner=None
+                result=agent_studio.run(provider,rows,eligible,running)
+            else:
+                planner=studio_adaptive.Planner(provider,source_history) if job.mode=='adaptive_web' else None
+                result=web.WebRun(approval,recent_hosts=recent_hosts,pdf_config=pdf_config,source_history=source_history,planner=planner).run(rows,eligible,run_guard=running)
             if planner:result['adaptive']=planner.report()
             for x in result['companies']:
                 for f in x['facts']:

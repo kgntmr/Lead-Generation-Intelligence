@@ -1,0 +1,294 @@
+"""W12: isolated benchmark runner for the research agent.
+
+    python -m lead_engine.agent_benchmark preflight
+    python -m lead_engine.agent_benchmark run
+
+Runs only in the isolated benchmark environment. Receipts are structured JSON
+log lines (stdout) kept in that environment's private logs, never in GitHub.
+
+The agent receives only each company's name, website and sector. Any other
+cohort field (for example earlier baseline findings) is never passed to the
+agent, never placed in a prompt and never logged. The cohort file's SHA-256
+must match ``KLI_PILOT_COHORT_SHA`` before anything runs.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+import httpx
+
+from . import agent_discipline as discipline
+from . import agent_research as research
+from . import agent_web as web
+from . import studio_model
+
+TARGETS = {'investigated': 20, 'employees': 16, 'revenue': 9, 'erp_system': 6, 'unsupported_accepted': 0,
+           'provenance': 1.0}
+DOCS = ('https://api-docs.deepseek.com/quick_start/pricing', 'https://api-docs.deepseek.com/guides/thinking_mode')
+def _probe_pdf() -> bytes:
+    """Minimal valid one-page PDF ("Employees in 2023: 81 staff.") for the document sandbox check."""
+    stream = b'BT /F1 12 Tf 20 100 Td (Employees in 2023: 81 staff.) Tj ET'
+    objects = [b'<</Type/Catalog/Pages 2 0 R>>', b'<</Type/Pages/Kids[3 0 R]/Count 1>>',
+               b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 144]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+               b'<</Length %d>>stream\n' % len(stream) + stream + b'\nendstream',
+               b'<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>']
+    out, offsets = bytearray(b'%PDF-1.4\n'), []
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b'%d 0 obj\n' % i + body + b'\nendobj\n'
+    xref = len(out)
+    out += b'xref\n0 %d\n0000000000 65535 f \n' % (len(objects) + 1)
+    out += b''.join(b'%010d 00000 n \n' % o for o in offsets)
+    out += b'trailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n' % (len(objects) + 1, xref)
+    return bytes(out)
+
+
+PDF = _probe_pdf()
+_print_lock = threading.Lock()
+
+
+def emit(event: str, **data):
+    line = json.dumps({'event': event, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), **data},
+                      ensure_ascii=False, default=str)
+    with _print_lock:
+        print(line, flush=True)
+
+
+def _schema(value, depth=0):
+    """Shape only (keys and types), never values."""
+    if isinstance(value, dict):
+        return {k: _schema(v, depth + 1) for k, v in list(value.items())[:40]} if depth < 3 else 'object'
+    if isinstance(value, list):
+        return [_schema(value[0], depth + 1), f'len={len(value)}'] if value else []
+    return type(value).__name__
+
+
+def cohort():
+    """Verified cohort -> list of {'case','company','website','sector'} (nothing else)."""
+    raw = os.environ.get('KLI_PILOT_COHORT', '')
+    expected = os.environ.get('KLI_PILOT_COHORT_SHA', '')
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    if not raw or not expected or not (digest == expected or digest.startswith(expected)):
+        raise SystemExit(json.dumps({'event': 'cohort_rejected', 'reason': 'sha_mismatch_or_missing',
+                                     'sha256_prefix': digest[:8]}))
+    data = json.loads(raw)
+    rows = data.get('cases') or data.get('companies') or data.get('cohort') if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        raise SystemExit(json.dumps({'event': 'cohort_rejected', 'reason': 'unrecognised_shape', 'schema': _schema(data)}))
+    out = []
+    for i, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            raise SystemExit(json.dumps({'event': 'cohort_rejected', 'reason': 'row_not_object'}))
+        pick = lambda *keys: next((row[k] for k in keys if isinstance(row.get(k), str) and row[k].strip()), None)
+        case = pick('case', 'case_id', 'candidate', 'id', 'company_id') or f'C{i:02d}'
+        name = pick('company', 'name', 'company_name', 'legal_name', 'label')
+        site = pick('website', 'url', 'domain', 'site', 'homepage')
+        sector = pick('sector', 'industry', 'nace', 'segment') or ''
+        if not name:
+            raise SystemExit(json.dumps({'event': 'cohort_rejected', 'reason': 'missing_company_name',
+                                         'schema': _schema(row)}))
+        if site and not site.startswith('http'):
+            site = 'https://' + site.strip('/') + '/'
+        out.append({'case': case, 'company_id': case, 'company': name.strip(), 'website': site, 'sector': sector.strip()})
+    return out, digest, _schema(rows[0]) if rows else {}
+
+
+def provider():
+    pid = os.environ.get('KW_RESEARCH_AGENT_PROVIDER', 'deepseek')
+    p = studio_model.providers().get(pid)
+    if p is None:
+        raise SystemExit(json.dumps({'event': 'provider_missing', 'provider': pid}))
+    return p
+
+
+def _excerpt(text: str, words, width=160, limit=12):
+    out = []
+    for m in re.finditer('|'.join(map(re.escape, words)), text, re.I):
+        out.append(re.sub(r'\s+', ' ', text[max(0, m.start() - width):m.end() + width]))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def preflight():
+    p = provider()
+    emit('preflight_start', engine=research.ENGINE_VERSION, model=p.model, base_host=httpx.URL(p.base_url).host,
+         declared_prices={'input': p.input_price, 'output': p.output_price, 'max_cost_per_call': p.max_cost,
+                          'cached_input': (p.agent or {}).get('cached_input_price')}, agent_settings=p.agent,
+         limits=research.Limits.from_env(p).__dict__, discipline=discipline.build().receipt())
+    with httpx.Client(timeout=20, follow_redirects=True, trust_env=False) as client:
+        for url in DOCS:
+            try:
+                r = client.get(url)
+                text = re.sub(r'<[^>]+>', ' ', r.text)
+                emit('provider_docs', url=url, status=r.status_code, sha256=hashlib.sha256(r.content).hexdigest(),
+                     excerpts=_excerpt(text, ['1M', 'per million', 'cache hit', 'cache miss', 'thinking', 'reasoning_effort',
+                                              'deepseek-v4', 'discount', 'off-peak', 'UTC']))
+            except httpx.HTTPError as exc:
+                emit('provider_docs', url=url, failure=type(exc).__name__)
+        headers = {'Authorization': f'Bearer {p.api_key}'}
+        for path in ('/user/balance', '/models'):
+            try:
+                r = client.get(p.base_url + path, headers=headers)
+                emit('provider_endpoint', path=path, status=r.status_code,
+                     body=r.json() if r.headers.get('content-type', '').startswith('application/json') else None)
+            except (httpx.HTTPError, ValueError) as exc:
+                emit('provider_endpoint', path=path, failure=type(exc).__name__)
+        for thinking in ('disabled', None):
+            body = {'model': p.model, 'max_tokens': 32, 'stream': False,
+                    'messages': [{'role': 'user', 'content': 'Reply with the JSON object {"ok":true}.'}],
+                    'response_format': {'type': 'json_object'}}
+            if thinking:
+                body['thinking'] = {'type': thinking}
+            try:
+                r = client.post(p.base_url + '/chat/completions', headers=headers, json=body, timeout=60)
+                data = r.json() if r.status_code == 200 else {}
+                msg = ((data.get('choices') or [{}])[0].get('message') or {})
+                emit('provider_probe', thinking=thinking, status=r.status_code,
+                     error=None if r.status_code == 200 else r.text[:300],
+                     reasoning_returned=bool(msg.get('reasoning_content')), content_chars=len(msg.get('content') or ''),
+                     usage=data.get('usage'), model=data.get('model'))
+            except (httpx.HTTPError, ValueError) as exc:
+                emit('provider_probe', thinking=thinking, failure=type(exc).__name__)
+    approval = web.configured()
+    emit('approval', configured=approval is not None, independent=getattr(approval, 'independent', None),
+         providers=getattr(approval, 'providers', None), quota_path=bool(os.environ.get('KW_KLI_QUOTA_PATH')))
+    if approval and approval.providers:
+        tool = web.SearchTool(approval)
+        rows, attempts, outcome = tool.search('Enterprise Ireland annual report 2023', 'Enterprise Ireland',
+                                              time.monotonic() + 60)
+        tool.close()
+        emit('search_probe', outcome=outcome, attempts=attempts, rows=len(rows))
+    try:
+        doc, failure = web.read_document(PDF, 'https://example.invalid/probe.pdf', 'pdf')
+        emit('document_probe', ok=doc is not None, failure=failure, passages=len(doc.passages) if doc else 0)
+    except Exception as exc:  # report, never crash the preflight
+        emit('document_probe', ok=False, failure=type(exc).__name__)
+    rows, digest, schema = cohort()
+    emit('cohort', companies=len(rows), sha256_prefix=digest[:8], schema=schema,
+         passed_to_agent=['company', 'website', 'sector'])
+
+
+def run():
+    p = provider()
+    approval = web.configured()
+    if approval is None:
+        raise SystemExit(json.dumps({'event': 'approval_missing'}))
+    verified = os.environ.get('KW_RESEARCH_PRICING_VERIFIED', '')
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}:[a-z0-9_.:/ -]{3,120}', verified):
+        raise SystemExit(json.dumps({'event': 'pricing_not_verified'}))
+    budget = float(os.environ['KW_RESEARCH_RUN_BUDGET_USD'])
+    rows, digest, _ = cohort()
+    limits = research.Limits.from_env(p)
+    spend = research.SpendGuard(budget, path=os.environ.get('KW_RESEARCH_SPEND_LEDGER'))
+    journal = research.MethodJournal(os.environ.get('KW_RESEARCH_JOURNAL_PATH'))
+    agent = research.Agent(p, approval, spend, limits=limits, journal=journal,
+                           log=lambda event, data: emit(event, **data))
+    per_company = min(budget, float(os.environ.get('KW_RESEARCH_COMPANY_BUDGET_USD', budget / len(rows) * 2)))
+    workers = max(1, min(6, int(os.environ.get('KW_RESEARCH_CONCURRENCY', '4'))))
+    emit('run_start', engine=research.ENGINE_VERSION, model=p.model, companies=len(rows), cohort_sha256_prefix=digest[:8],
+         budget_usd=budget, per_company_usd=round(per_company, 4), limits=limits.__dict__, concurrency=workers,
+         pricing_verified=verified, prices={'input': p.input_price, 'output': p.output_price,
+                                            'cached_input': (p.agent or {}).get('cached_input_price'),
+                                            'max_cost_per_call': p.max_cost},
+         discipline=agent.discipline.receipt(), journal_start=journal.lessons(3))
+    results = {}
+    checkpoint_dir = os.environ.get('KW_RESEARCH_CHECKPOINT_DIR')
+
+    def checkpoint(inv):
+        if checkpoint_dir:
+            path = os.path.join(checkpoint_dir, inv.investigation_id + '.json')
+            with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+                json.dump(inv.to_json(), fh)
+            os.replace(path + '.tmp', path)
+
+    agent.checkpoint = checkpoint
+
+    def one(row):
+        emit('company_start', case=row['case'])
+        company = {k: row[k] for k in ('company_id', 'company', 'website', 'sector')}
+        try:
+            child = research.SpendGuard(per_company, parent=spend)
+        except ValueError:
+            child = None
+        inv = agent.investigate(company, existing={}, spend=child)
+        m = research.metrics(inv)
+        claims = [{'claim': c['cid'], 'field': c['field'], 'summary': research.evidence.describe(c),
+                   'classification': c['classification'], 'estimate': c['estimate'], 'conflicts': c['conflicts'],
+                   'corrections': c['corrections'], 'corroborations': len(c['corroborations']),
+                   'provenance': {k: c['provenance'][k] for k in ('url', 'source_type', 'origin', 'passage', 'page',
+                                                                  'quote', 'document_sha256', 'published')}}
+                  for c in inv.ledger['claims']]
+        emit('company_result', case=row['case'], metrics=m, claims=claims,
+             journal=[{k: e[k] for k in ('turn', 'action', 'rationale', 'args', 'outcome')} for e in inv.journal],
+             searches=[{k: r[k] for k in ('qid', 'query', 'purpose', 'outcome', 'attempts', 'evidence')}
+                       for r in inv.searches], strategy=inv.strategy)
+        results[row['case']] = m
+        return m
+
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(one, rows))
+    summary = summarise(results)
+    summary.update(duration_s=round(time.monotonic() - started, 1), spent_usd=round(spend.spent, 6),
+                   model_calls=spend.calls, journal_end=journal.lessons(12))
+    emit('run_summary', **summary)
+
+
+def summarise(results: dict) -> dict:
+    ms = list(results.values())
+    has = lambda f: sum(1 for m in ms if m['claims_by_field'].get(f))
+    terminations = {}
+    for m in ms:
+        reason = (m['termination'] or {}).get('reason')
+        terminations[reason] = terminations.get(reason, 0) + 1
+    total_claims = sum(m['claims_total'] for m in ms)
+    measured = {
+        'investigated': sum(1 for m in ms if m['model_calls'] > 0 and (m['termination'] or {}).get('reason') not in
+                            ('provider_failure', 'budget_exhausted', 'error')),
+        'employees': has('employees'), 'revenue': has('revenue'), 'erp_system': has('erp_system'),
+        'unsupported_accepted': sum(m['unsupported_accepted'] for m in ms),
+        'provenance': 1.0 if all(m['provenance_complete'] for m in ms) else 0.0,
+    }
+    met = {k: (measured[k] >= v if k not in ('unsupported_accepted',) else measured[k] <= v) for k, v in TARGETS.items()}
+    agg = lambda key: sum(m[key] for m in ms)
+    merge = lambda key: {k: sum(m[key].get(k, 0) for m in ms) for k in {k for m in ms for k in m[key]}}
+    return {'companies': len(ms), 'targets': TARGETS, 'measured': measured, 'targets_met': met,
+            'terminations': terminations, 'model_calls': agg('model_calls'), 'repair_calls': agg('repair_calls'),
+            'malformed': agg('malformed'), 'searches': agg('searches'), 'pages_opened': agg('pages_opened'),
+            'pages_attempted': agg('pages_attempted'), 'documents_read': agg('documents_read'),
+            'claims_total': total_claims, 'claims_independent': agg('claims_independent'),
+            'claims_estimates': agg('claims_estimates'), 'claims_with_conflicts': agg('claims_with_conflicts'),
+            'corroborations': agg('corroborations'), 'corrections': agg('corrections'),
+            'claims_by_field': merge('claims_by_field'), 'search_outcomes': merge('search_outcomes'),
+            'provider_outcomes': merge('provider_outcomes'), 'fetch_failures': merge('fetch_failures'),
+            'rejections': merge('rejections'), 'sources_opened_by_type': merge('sources_opened_by_type'),
+            'sources_opened_by_origin': merge('sources_opened_by_origin'),
+            'tokens': {k: sum(m['usage'][k] for m in ms) for k in ('prompt_tokens', 'completion_tokens', 'cache_hit',
+                                                                   'cache_miss')},
+            'cost_usd': round(sum(m['usage']['cost'] for m in ms), 6),
+            'elapsed_s_by_company': sorted(m['elapsed_s'] for m in ms),
+            'companies_with_any_claim': sum(1 for m in ms if m['claims_total'])}
+
+
+def main(argv=None):
+    argv = argv if argv is not None else sys.argv[1:]
+    command = argv[0] if argv else 'preflight'
+    if command == 'preflight':
+        preflight()
+    elif command == 'run':
+        run()
+    else:
+        raise SystemExit('usage: python -m lead_engine.agent_benchmark preflight|run')
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://komodoworks.com/kli/schemas/research-result-v1.json",
+  "title": "KLI company investigation result",
+  "description": "Receipt of one investigation. Claims are source-supported candidates pending owner review; nothing here is an approved graph fact.",
+  "type": "object",
+  "required": ["schema", "company", "status", "termination", "discipline", "claims", "rejected", "gaps", "resources"],
+  "properties": {
+    "schema": {"const": "kli-research-result-v1"},
+    "company": {"type": "object", "required": ["name", "website"], "properties": {"name": {"type": "string"}, "website": {"type": ["string", "null"]}, "case": {"type": "string"}}},
+    "status": {"type": "string", "enum": ["running", "finished", "interrupted", "failed"]},
+    "termination": {"type": "object", "required": ["reason", "by"], "properties": {
+      "reason": {"type": "string"},
+      "by": {"type": "string", "enum": ["model", "budget", "time", "model_unavailable", "repetition", "guard", "error"]},
+      "detail": {"type": ["string", "null"]}
+    }},
+    "discipline": {"type": "object", "required": ["version", "digest", "prompt_version"]},
+    "qualification": {"type": "object", "properties": {
+      "model_view": {"type": ["string", "null"]},
+      "rule": {"type": "string", "enum": ["confirmed", "provisional", "outside", "unknown"]},
+      "basis": {"type": ["string", "null"]}
+    }},
+    "claims": {"type": "array", "items": {"type": "object", "required": ["id", "field", "source_url", "sha256", "passage", "quote", "verification", "review", "classification"], "properties": {
+      "verification": {"const": "source_supported"},
+      "review": {"const": "pending"}
+    }}},
+    "rejected": {"type": "array"},
+    "conflicts": {"type": "array"},
+    "gaps": {"type": "array", "items": {"type": "string"}},
+    "sources": {"type": "array"},
+    "searches": {"type": "array"},
+    "resources": {"type": "object"},
+    "lessons": {"type": "object"}
+  }
+}

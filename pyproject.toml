@@ -37,4 +37,4 @@ pythonpath = ["src"]
 markers = ["e2e: real browser end-to-end", "perf: performance regression", "postgres: real PostgreSQL integration"]
 
 [tool.setuptools.package-data]
-lead_engine = ["static/*"]
+lead_engine = ["static/*", "research/*.md", "research/references/*.md", "research/schemas/*.json"]

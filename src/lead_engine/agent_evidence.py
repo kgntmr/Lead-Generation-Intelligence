@@ -1,0 +1,592 @@
+"""W08/W11: deterministic validation of model-proposed company claims.
+
+The model proposes (semantic step). This module decides (deterministic step):
+source and passage existence, exact quote containment, company identity,
+numbers and units read from the quote itself, qualifiers and bounds, currency,
+period, current/historical/forecast classification, scope, duplicates,
+corroboration and conflicts. An accepted claim is ``source_supported`` and
+``review: pending``; nothing here promotes a claim into the graph.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date
+
+FIELDS = ('employees', 'revenue', 'erp_system', 'reporting_technology', 'business_activity',
+          'historical_change', 'company_relationship')
+PRIORITY = ('employees', 'revenue', 'erp_system')
+SUFFIXES = {'ltd', 'limited', 'dac', 'plc', 'uc', 'clg', 'unlimited', 'company', 'co', 'teoranta', 'teo', 'cuideachta',
+            'gníomhaíochta', 'ainmnithe', 'inc', 'llc', 'gmbh', 'bv', 'sa', 'the'}
+NUM = r'\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?'
+NUMBER = re.compile(NUM)
+YEAR = re.compile(r'(?<![\d,.])(19[5-9]\d|20[0-4]\d)(?:\s*/\s*(\d{2,4}))?(?![\d,])')
+FY = re.compile(r'\bFY\s?(\d{2}|20\d\d)\b', re.I)
+EMPLOYEE_AFTER = re.compile(r'^\s*(?:\+|plus\b)?\s*(?:-?\s*strong\b|(?:[a-z-]+\s+){0,3}?(?:employees?|staff|people|workers|jobs|personnel|colleagues|team members|ftes?|full[- ]time|workforce))', re.I)
+EMPLOYEE_BEFORE = re.compile(r'(?:employ(?:s|ed|ing|er of|ment of)?|workforce|headcount|staff(?:ing)? (?:of|numbers?|count|levels?)|team of|people employed|number of employees|employees?:?)\b[^.\d]{0,30}$', re.I)
+MORE_THAN = re.compile(r'(?:more than|over|in excess of|upwards of|above|exceeding|greater than|>)\s*$', re.I)
+AT_LEAST = re.compile(r'(?:at least|minimum of|no fewer than|no less than|a minimum of)\s*$', re.I)
+UP_TO = re.compile(r'(?:up to|maximum of|as many as)\s*$', re.I)
+BELOW = re.compile(r'(?:under|fewer than|less than|below|just under)\s*$', re.I)
+APPROX = re.compile(r'(?:about|approximately|approx\.?|around|circa|c\.|nearly|almost|roughly|some|close to|~|estimated|an estimated)\s*$', re.I)
+BETWEEN = re.compile(r'between\s*$', re.I)
+RANGE_AFTER = re.compile(r'^\s*(?:-|–|—|to|and)\s*(' + NUM + r')', re.I)
+JOB_CREATION = re.compile(r'\b(?:creat\w*|new|additional|extra|announc\w*|add(?:ing|ed|s)?|recruit\w*|hire|hiring)\b', re.I)
+FORECAST = re.compile(r'\b(?:will|plans? to|planned|expects? to|expected to|aims? to|target(?:s|ed|ing)?|is set to|are set to|forecast|projected|anticipat\w*|hopes? to|intends? to|over the next|by the end of|scheduled to|due to (?:be|open|create))\b', re.I)
+CURRENCY = {'€': 'EUR', 'eur': 'EUR', 'euro': 'EUR', 'euros': 'EUR', '£': 'GBP', 'gbp': 'GBP', 'stg': 'GBP',
+            'sterling': 'GBP', '$': 'USD', 'usd': 'USD', 'us$': 'USD', 'dollars': 'USD'}
+MULT = {'k': 1e3, 'thousand': 1e3, 'm': 1e6, 'mn': 1e6, 'mln': 1e6, 'million': 1e6, 'bn': 1e9, 'billion': 1e9}
+MONEY = re.compile(r'(?P<c1>us\$|€|£|\$|\beur\b|\bgbp\b|\busd\b|\bstg\b)?\s?(?P<n>' + NUM + r')\s?(?P<m>bn|billion|mln|mn|million|thousand|m|k)?\b\s*(?P<c2>euros?\b|eur\b|gbp\b|sterling\b|stg\b|usd\b|dollars\b)?', re.I)
+REVENUE_WORDS = re.compile(r'turnover|revenues?|sales|income|top[- ]line', re.I)
+NOT_REVENUE = re.compile(r'invest|funding|grant|contract (?:worth|valued)|capital|loan|raised|acquisition|facility|expansion|project|profit|ebitda|loss', re.I)
+GROUP = re.compile(r'\bgroup\b|worldwide|globally|\bglobal\b|internationally|across (?:\d+|several|multiple) countries|group-wide', re.I)
+SITE = re.compile(r'\b(?:site|plant|factory|facility|warehouse|campus|depot)\b', re.I)
+DIVISION = re.compile(r'\bdivision\b', re.I)
+ERP_CATALOGUE = [
+    ('Microsoft Dynamics 365 Business Central', r'business\s*central|d365\s*bc\b|dynamics\s*365\s*bc\b'),
+    ('Microsoft Dynamics NAV', r'dynamics\s*nav\b|navision|\bnav\s*20\d\d'),
+    ('Microsoft Dynamics AX', r'dynamics\s*ax\b|axapta'),
+    ('Microsoft Dynamics 365 Finance and Operations', r'dynamics\s*365\s*(?:finance|f\s*&\s*o|for finance|supply chain)|d365\s*(?:f\s*&\s*o|fo|finance)\b'),
+    ('Microsoft Dynamics GP', r'dynamics\s*gp\b|great plains'),
+    ('Microsoft Dynamics 365', r'dynamics\s*365|microsoft dynamics'),
+    ('SAP S/4HANA', r's/?4\s*hana'),
+    ('SAP Business One', r'sap\s*business\s*one|sap\s*b1\b'),
+    ('SAP Business ByDesign', r'bydesign'),
+    ('SAP ECC', r'sap\s*ecc\b|sap\s*r/3'),
+    ('SAP', r'\bsap\b'),
+    ('Oracle NetSuite', r'netsuite'),
+    ('Oracle JD Edwards', r'jd\s*edwards|\bjde\b'),
+    ('Oracle E-Business Suite', r'e-business suite|oracle\s*ebs\b'),
+    ('Oracle Fusion Cloud ERP', r'oracle\s*(?:fusion|cloud\s*erp)'),
+    ('Oracle', r'\boracle\b'),
+    ('Sage X3', r'sage\s*x3|sage\s*enterprise\s*management'),
+    ('Sage 200', r'sage\s*200'), ('Sage 300', r'sage\s*300'), ('Sage 50', r'sage\s*50\b'),
+    ('Sage Intacct', r'sage\s*intacct'), ('Sage', r'\bsage\b'),
+    ('Epicor', r'epicor'), ('Infor', r'\binfor\b|syteline'), ('SYSPRO', r'syspro'), ('Odoo', r'\bodoo\b'),
+    ('Acumatica', r'acumatica'), ('IFS', r'\bifs\s*(?:cloud|applications|erp)\b'), ('QAD', r'\bqad\b'),
+    ('Exact', r'\bexact\s*(?:globe|online|synergy)\b'), ('Unit4', r'\bunit\s?4\b'), ('Workday', r'\bworkday\b'),
+    ('Kerridge', r'kerridge'), ('abas ERP', r'\babas\b'), ('Priority ERP', r'priority\s*erp'),
+]
+REPORTING_CATALOGUE = [
+    ('Microsoft Power BI', r'power\s*bi'), ('Tableau', r'tableau'), ('Qlik', r'\bqlik'),
+    ('Microsoft Excel', r'microsoft excel|\bexcel\b(?=\s*(?:spreadsheets?|reports?|reporting|workbooks?|files?|models?|based|sheets?|-based))|\bspreadsheets?\b'),
+    ('SQL Server Reporting Services', r'\bssrs\b|sql server reporting services'), ('Looker', r'\blooker\b'),
+    ('Jet Reports', r'jet\s*(?:reports|analytics)'), ('Zebra BI', r'zebra\s*bi'), ('IBM Cognos', r'cognos'),
+    ('Microsoft Fabric', r'microsoft\s*fabric'), ('Snowflake', r'snowflake'), ('Databricks', r'databricks'),
+    ('Sisense', r'sisense'), ('Domo', r'\bdomo\b'), ('Board', r'board international'),
+]
+_ERP = [(n, re.compile(p, re.I)) for n, p in ERP_CATALOGUE]
+_REPORTING = [(n, re.compile(p, re.I)) for n, p in REPORTING_CATALOGUE]
+REPLACED_BEFORE = re.compile(r'(?:\bfrom|replac\w*|legacy|previous(?:ly)?|old|outdated|retir\w*|sunset\w*|moving off|away from)\b[^.;]{0,40}$', re.I)
+STATUS_CUES = {
+    'implementing': re.compile(r'\bimplementing\b|is (?:being )?(?:rolled out|implemented|deployed)|rolling out|migration (?:is )?(?:underway|in progress)|currently migrating|in the process of|project (?:is )?underway', re.I),
+    'live': re.compile(r'went live|go[- ]live|gone live|is (?:now )?live|now live|live on|runs? on|running|\buses\b|\busing\b|use of|utilis\w+|utiliz\w+|operat(?:es|ing) (?:on|with)|implemented|deployed|rolled out|powered by|relies on|(?:upgraded|migrated|moved|switched|transitioned) (?:\w+ ){0,4}to|standardised on|standardized on|in place|our (?:erp|system|reporting)', re.I),
+    'selected': re.compile(r'\bselected\b|\bchose\b|\bchosen\b|\bsigned\b|will (?:implement|move|migrate|deploy|go live)|plans? to (?:implement|move|migrate|deploy)|decided to|has opted|awarded', re.I),
+}
+RELATIONSHIP_CUES = {
+    'parent_company': r'part of|subsidiary of|owned by|member of the|a division of|a company of|wholly[- ]owned|parent compan|belongs to|acquired by',
+    'acquired_by': r'acquired by|bought by|purchased by|taken over by|sold to|acquisition (?:of [^.]{0,60} )?by',
+    'subsidiary': r'subsidiar|\bowns\b|group compan|sister compan|division|its companies',
+    'acquired': r'acquired|acquisition of|\bbought\b|purchased|takeover of|merged with|merger',
+    'group_member': r'\bgroup\b|sister compan|member of',
+    'supplier': r'supplier|supplies|supplied|provider|sourced from|supplied by|manufactur\w+ for',
+    'customer': r'customer|client|supplies? to|works? with|serves|supplier to',
+    'distributor': r'distribut|reseller|stockist|agent for|dealer|sole agent',
+    'erp_partner': r'partner|implemented by|implementation|consultan|reseller|worked with|delivered by|selected',
+    'association_member': r'\bmember|membership|accredited|certified|affiliate',
+}
+_REL = {k: re.compile(v, re.I) for k, v in RELATIONSHIP_CUES.items()}
+
+
+def norm(text: str) -> str:
+    text = (text or '').casefold()
+    text = text.translate(str.maketrans({'’': "'", '‘': "'", '“': '"', '”': '"', '–': '-', '—': '-', '\u00a0': ' ',
+                                          '‐': '-', '‑': '-', '′': "'"}))
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+def _words(text: str) -> str:
+    text = norm(text).replace('&', ' and ')
+    return ' ' + re.sub(r'[^a-z0-9áéíóú]+', ' ', text).strip() + ' '
+
+
+def name_variants(company: str, aliases=(), host: str = '') -> list[str]:
+    out = []
+    for name in (company, *aliases):
+        tokens = [t for t in _words(name).split() if t not in SUFFIXES]
+        if tokens and len(' '.join(tokens)) >= 3:
+            out.append(' '.join(tokens))
+    stem = (host or '').removeprefix('www.').split('.')[0]
+    if len(stem) >= 4:
+        out.append(stem)
+    return list(dict.fromkeys(out))
+
+
+def identity(text: str, variants) -> bool:
+    w = _words(text)
+    compact = w.replace(' ', '')
+    for v in variants:
+        if ' ' + v + ' ' in w:
+            return True
+        if ' ' not in v and len(v) >= 5 and v in compact:
+            return True
+    return False
+
+
+def _num(text: str) -> float:
+    return float(text.replace(',', ''))
+
+
+def _to_number(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        m = NUMBER.search(value)
+        return _num(m.group()) if m else None
+    return None
+
+
+def _qualifier(before: str, after: str) -> str:
+    if MORE_THAN.search(before):
+        return 'more_than'
+    if AT_LEAST.search(before) or re.match(r'^\s*(?:\+|plus\b)', after):
+        return 'at_least'
+    if UP_TO.search(before):
+        return 'up_to'
+    if BELOW.search(before):
+        return 'below'
+    if APPROX.search(before):
+        return 'approximate'
+    return 'exact'
+
+
+def _bounds(q: str, n: float, n2: float | None, integer: bool):
+    step = 1 if integer else 0
+    if n2 is not None:
+        return 'range', None, min(n, n2), max(n, n2)
+    if q == 'more_than':
+        return 'more_than', None, n + step, None
+    if q == 'at_least':
+        return 'at_least', None, n, None
+    if q == 'up_to':
+        return 'up_to', None, None, n
+    if q == 'below':
+        return 'up_to', None, None, n - step
+    if q == 'approximate':
+        return 'approximate', n, None, None
+    return 'exact', n, n, n
+
+
+def employee_figures(quote: str):
+    """All headcount-like expressions in a quote."""
+    out = []
+    for m in NUMBER.finditer(quote):
+        start, end = m.span()
+        if start and (quote[start - 1].isalnum() or quote[start - 1] in '€£$.'):
+            continue
+        before, after = quote[max(0, start - 70):start], quote[end:end + 60]
+        if YEAR.fullmatch(m.group()) and not EMPLOYEE_AFTER.match(after):
+            continue
+        rng = RANGE_AFTER.match(after)
+        tail = quote[end + rng.end():end + rng.end() + 60] if rng else after
+        linked = EMPLOYEE_AFTER.match(tail) or EMPLOYEE_BEFORE.search(before)
+        if not linked:
+            continue
+        noun = (EMPLOYEE_AFTER.match(tail) or EMPLOYEE_BEFORE.search(before)).group().casefold()
+        basis = 'jobs' if 'job' in noun else 'staff' if 'staff' in noun else 'employees'
+        n2 = _num(rng.group(1)) if rng and (BETWEEN.search(before) or rng.group().strip()[0] in '-–—t') else None
+        qualifier, value, lower, upper = _bounds(_qualifier(before, after), _num(m.group()), n2, True)
+        out.append({'start': start, 'number': _num(m.group()), 'value': value, 'lower': lower, 'upper': upper,
+                    'qualifier': qualifier, 'basis': basis, 'before': before})
+    return out
+
+
+def money_figures(quote: str):
+    out = []
+    for m in MONEY.finditer(quote):
+        c = (m.group('c1') or m.group('c2') or '').casefold()
+        if not c or not m.group('n'):
+            continue
+        start = m.start('n')
+        if start and quote[start - 1].isalnum() and not m.group('c1'):
+            continue
+        n = _num(m.group('n'))
+        mult = MULT.get((m.group('m') or '').casefold(), 1.0)
+        if mult == 1.0 and n < 10000:
+            continue
+        before, after = quote[max(0, m.start() - 70):m.start()], quote[m.end():m.end() + 50]
+        window = before[-60:] + ' ' + after[:40]
+        if not REVENUE_WORDS.search(window) or NOT_REVENUE.search(before[-35:] + ' ' + after[:25]):
+            continue
+        rng = RANGE_AFTER.match(after)
+        n2 = _num(rng.group(1)) * mult if rng and BETWEEN.search(before) else None
+        qualifier, value, lower, upper = _bounds(_qualifier(before, after), n * mult, n2, False)
+        out.append({'start': start, 'raw': n, 'multiplier': mult, 'amount': n * mult, 'value': value, 'lower': lower,
+                    'upper': upper, 'qualifier': qualifier, 'currency': CURRENCY.get(c) or CURRENCY.get(c.rstrip('s'))})
+    return out
+
+
+def _period(quote: str, near: int | None, published: str | None):
+    years = [(m.start(), m.group(1), m.group(2)) for m in YEAR.finditer(quote)]
+    for m in FY.finditer(quote):
+        y = m.group(1)
+        years.append((m.start(), y if len(y) == 4 else '20' + y, None))
+    if years:
+        pos, y, second = min(years, key=lambda t: abs(t[0] - (near or 0)))
+        period = y if not second else f'{y}/{second[-2:]}'
+        year = int(y) if not second else int(y[:2] + second[-2:]) if len(second) == 2 else int(second)
+        return period, year, 'quote'
+    if published and re.match(r'(19|20)\d\d', published):
+        return None, int(published[:4]), 'document_date'
+    return None, None, None
+
+
+def _classification(quote: str, year: int | None, today: date) -> str:
+    if FORECAST.search(quote):
+        return 'forecast'
+    if year is None:
+        return 'unknown'
+    return 'historical' if year <= today.year - 2 else 'current'
+
+
+def _scope(quote: str) -> str:
+    if GROUP.search(quote):
+        return 'group'
+    if DIVISION.search(quote):
+        return 'division'
+    if re.search(r'\b(?:at|in) (?:its|our|the|their|a) (?:[\w-]+ ){0,3}(?:site|plant|factory|facility|warehouse|campus|depot)\b', quote, re.I):
+        return 'site'
+    return 'company'
+
+
+def _product(catalogue, proposed: str | None, quote: str):
+    """(canonical, match) of the most specific catalogue product present in the quote."""
+    hits = [(name, rx.search(quote)) for name, rx in catalogue]
+    hits = [(n, m) for n, m in hits if m]
+    if not hits:
+        if proposed and norm(proposed) in norm(quote) and len(proposed) >= 3:
+            return proposed.strip(), None
+        return None, None
+    if proposed:
+        for n, m in hits:
+            if dict(catalogue)[n].search(proposed) or norm(proposed) in norm(n):
+                # prefer the most specific entry matching both
+                return n, m
+    return hits[0]
+
+
+def _status(quote: str, match) -> str:
+    if match is not None:
+        cue = REPLACED_BEFORE.search(quote[max(0, match.start() - 60):match.start()])
+        if cue and not re.search(r'\b(?:to|with|by|onto|into)\b', cue.group()[4:]):
+            return 'replaced'
+    if STATUS_CUES['implementing'].search(quote):
+        return 'implementing'
+    future = FORECAST.search(quote)
+    if STATUS_CUES['live'].search(quote) and not future:
+        return 'live'
+    if STATUS_CUES['selected'].search(quote) or future and STATUS_CUES['live'].search(quote):
+        return 'selected'
+    return 'mentioned'
+
+
+@dataclass
+class Ledger:
+    """All claims of one investigation (accepted and rejected)."""
+    claims: list = field(default_factory=list)
+    rejected: list = field(default_factory=list)
+
+    def to_json(self):
+        return {'claims': self.claims, 'rejected': self.rejected}
+
+    @classmethod
+    def from_json(cls, data):
+        return cls(list(data.get('claims', [])), list(data.get('rejected', [])))
+
+
+@dataclass
+class Context:
+    company: str
+    aliases: tuple
+    company_host: str
+    documents: dict          # sid -> agent_content.Document
+    sources: dict            # sid -> agent_web.Source
+    today: date = field(default_factory=date.today)
+
+
+def _reject(claim, reason, detail=None):
+    return None, {'field': claim.get('field'), 'source': claim.get('source'), 'passage': claim.get('passage'),
+                  'reason': reason, 'detail': detail}
+
+
+def validate(claim: dict, ctx: Context):
+    """Returns (accepted_claim or None, rejection or None). Pure and deterministic."""
+    field_name = claim.get('field')
+    if field_name not in FIELDS:
+        return _reject(claim, 'unknown_field')
+    source = ctx.sources.get(claim.get('source'))
+    document = ctx.documents.get(claim.get('source'))
+    if source is None or document is None or source.status != 'opened':
+        return _reject(claim, 'source_not_retrieved')
+    passage = next((p for p in document.passages if p['id'] == claim.get('passage')), None)
+    if passage is None:
+        return _reject(claim, 'passage_not_found')
+    quote = norm(claim.get('quote') or '').strip(' "\'')
+    if len(quote) < 8:
+        return _reject(claim, 'quote_too_short')
+    if quote not in norm(passage['text']):
+        return _reject(claim, 'quote_not_in_passage')
+    if '[redacted' in quote:
+        return _reject(claim, 'quote_contains_redacted_personal_data')
+    variants = name_variants(ctx.company, ctx.aliases, ctx.company_host)
+    first_party = source.source_type == 'first_party'
+    if not first_party and not identity(' '.join((passage['text'], passage.get('heading') or '', document.title or '')), variants):
+        return _reject(claim, 'identity_unconfirmed', 'independent source does not name the company near the evidence')
+    corrections = []
+    rec = {'field': field_name, 'value': None, 'lower': None, 'upper': None, 'qualifier': None, 'unit': None,
+           'currency': None, 'basis': None, 'period': None, 'period_source': None, 'classification': 'unknown',
+           'scope': None, 'product': None, 'status': None, 'relationship': None, 'counterparty': None, 'text': None,
+           'estimate': source.source_type == 'aggregator'}
+    near = None
+    if field_name == 'employees':
+        figures = employee_figures(quote)
+        if not figures:
+            return _reject(claim, 'no_headcount_figure_in_quote')
+        proposed = {n for n in (_to_number(claim.get(k)) for k in ('value', 'lower', 'upper')) if n is not None}
+        chosen = next((f for f in figures if proposed & {f['number'], f['number'] + 1, f['number'] - 1,
+                                                        f['lower'], f['upper'], f['value']} - {None}), None)
+        if chosen is None:
+            if proposed:
+                return _reject(claim, 'number_not_in_quote', sorted(proposed)[:3])
+            chosen = figures[0]
+        if chosen['basis'] == 'jobs' and JOB_CREATION.search(chosen['before'][-50:]):
+            return _reject(claim, 'job_creation_not_headcount', 'propose as historical_change instead')
+        near = chosen['start']
+        rec.update(value=chosen['value'], lower=chosen['lower'], upper=chosen['upper'], qualifier=chosen['qualifier'],
+                   unit='people', basis=chosen['basis'])
+        if claim.get('qualifier') not in (None, chosen['qualifier']) or \
+                (_to_number(claim.get('lower')), _to_number(claim.get('upper'))) not in ((chosen['lower'], chosen['upper']), (None, None)):
+            corrections.append('bounds_and_qualifier_from_quote')
+    elif field_name == 'revenue':
+        figures = money_figures(quote)
+        if not figures:
+            return _reject(claim, 'no_currency_revenue_figure_in_quote')
+        proposed = [n for n in (_to_number(claim.get(k)) for k in ('value', 'lower', 'upper')) if n is not None]
+
+        def matches(f, n):
+            return any(t and abs(n - t) <= 0.006 * t for t in (f['amount'], f['lower'], f['upper'], f['value'])) or \
+                abs(n - f['raw']) < 1e-9
+        chosen = next((f for f in figures if any(matches(f, n) for n in proposed)), None)
+        if chosen is None:
+            if proposed:
+                return _reject(claim, 'number_not_in_quote', proposed[:3])
+            chosen = figures[0]
+        if chosen['currency'] is None:
+            return _reject(claim, 'currency_missing')
+        near = chosen['start']
+        rec.update(value=chosen['value'], lower=chosen['lower'], upper=chosen['upper'], qualifier=chosen['qualifier'],
+                   unit=chosen['currency'], currency=chosen['currency'])
+        if claim.get('currency') not in (None, chosen['currency']):
+            corrections.append('currency_from_quote')
+        if proposed and not any(abs(n - chosen['amount']) <= 0.006 * chosen['amount'] for n in proposed):
+            corrections.append('amount_multiplier_from_quote')
+    elif field_name in ('erp_system', 'reporting_technology'):
+        catalogue = _ERP if field_name == 'erp_system' else _REPORTING
+        canonical, match = _product(catalogue, claim.get('product'), quote)
+        if canonical is None:
+            return _reject(claim, 'product_not_in_quote')
+        if field_name == 'erp_system' and match is None:
+            return _reject(claim, 'product_not_recognised_as_erp')
+        status = _status(quote, match)
+        if claim.get('status') not in (None, status):
+            corrections.append('status_from_quote')
+        if claim.get('product') and norm(claim['product']) != norm(canonical):
+            corrections.append('product_canonicalised')
+        near = match.start() if match else None
+        rec.update(product=canonical, status=status)
+    elif field_name == 'company_relationship':
+        relationship, counterparty = claim.get('relationship'), (claim.get('counterparty') or '').strip()
+        if relationship not in _REL or len(counterparty) < 2:
+            return _reject(claim, 'relationship_or_counterparty_missing')
+        cp = ' '.join(t for t in _words(counterparty).split() if t not in SUFFIXES)
+        if not cp or ' ' + cp + ' ' not in _words(quote):
+            return _reject(claim, 'counterparty_not_in_quote')
+        if not _REL[relationship].search(quote):
+            return _reject(claim, 'relationship_not_stated')
+        if identity(counterparty, variants):
+            return _reject(claim, 'counterparty_is_the_company')
+        rec.update(relationship=relationship, counterparty=counterparty[:160])
+    else:
+        text = (claim.get('text') or '').strip()[:240] or quote[:240]
+        for n in NUMBER.findall(text):
+            if n not in quote and n.replace(',', '') not in quote.replace(',', ''):
+                return _reject(claim, 'number_not_in_quote', [n])
+        rec['text'] = text
+    period, year, period_source = _period(quote, near, document.published)
+    rec['period'], rec['period_source'] = period, period_source
+    rec['classification'] = _classification(quote, year, ctx.today)
+    if field_name in ('employees', 'revenue') and rec['classification'] == 'forecast':
+        return _reject(claim, 'forecast_or_plan_not_achieved_figure', 'propose as historical_change instead')
+    if field_name in ('employees', 'revenue'):
+        rec['scope'] = _scope(quote)
+        if claim.get('scope') not in (None, 'unknown', rec['scope']):
+            corrections.append('scope_from_quote')
+    if claim.get('classification') not in (None, 'unknown', rec['classification']):
+        corrections.append('classification_from_quote')
+    if claim.get('period') and period and str(claim['period'])[:4] != period[:4]:
+        corrections.append('period_from_quote')
+    rec.update({
+        'validation': 'source_supported', 'review': 'pending', 'corrections': corrections,
+        'provenance': {'source': source.sid, 'url': source.url, 'host': source.host, 'source_type': source.source_type,
+                       'origin': source.origin, 'search': source.query, 'passage': passage['id'],
+                       'page': passage.get('page'), 'heading': (passage.get('heading') or '')[:80],
+                       'quote': claim['quote'][:400],
+                       'document_sha256': document.sha256, 'published': document.published,
+                       'identity': 'first_party' if first_party else 'named_in_source'},
+        'corroborations': [], 'conflicts': [],
+    })
+    return rec, None
+
+
+def claim_key(c: dict):
+    f = c['field']
+    if f in ('employees', 'revenue'):
+        return (f, c['value'], c['lower'], c['upper'], c['currency'], c['basis'], (c['period'] or '')[:4], c['scope'])
+    if f in ('erp_system', 'reporting_technology'):
+        return (f, c['product'], c['status'])
+    if f == 'company_relationship':
+        return (f, c['relationship'], _words(c['counterparty']))
+    return (f, _words(c['provenance']['quote'])[:200])
+
+
+def _interval(c, tolerance):
+    if c['qualifier'] == 'approximate':
+        return c['value'] * (1 - tolerance), c['value'] * (1 + tolerance)
+    lo = c['lower'] if c['lower'] is not None else (c['value'] if c['value'] is not None else 0)
+    hi = c['upper'] if c['upper'] is not None else (c['value'] if c['value'] is not None and c['qualifier'] == 'exact' else float('inf'))
+    return lo, hi
+
+
+def _comparable(a, b):
+    if a['field'] != b['field'] or a.get('scope') != b.get('scope') or a.get('currency') != b.get('currency'):
+        return False
+    if a['field'] == 'employees' and ('jobs' in (a['basis'], b['basis'])) and a['basis'] != b['basis']:
+        return False
+    pa, pb = (a['period'] or '')[:4], (b['period'] or '')[:4]
+    if pa or pb:
+        return pa == pb
+    return {a['classification'], b['classification']} <= {'current', 'unknown'}  # both undated
+
+
+def conflicting(a, b) -> bool:
+    if a['field'] in ('employees', 'revenue'):
+        if not _comparable(a, b):
+            return False
+        tol = 0.15 if a['field'] == 'employees' else 0.10
+        (alo, ahi), (blo, bhi) = _interval(a, tol), _interval(b, tol)
+        return ahi * (1 + tol / 2) < blo or bhi * (1 + tol / 2) < alo
+    if a['field'] == 'erp_system':
+        return a['status'] == b['status'] == 'live' and a['product'] != b['product'] and \
+            not (a['product'] in b['product'] or b['product'] in a['product'])
+    return False
+
+
+def add(ledger: Ledger, claim: dict) -> dict:
+    """Merge an accepted claim: duplicate/corroboration/conflict bookkeeping. Returns the outcome."""
+    key = claim_key(claim)
+    for prior in ledger.claims:
+        if claim_key(prior) == key:
+            if prior['provenance']['source'] == claim['provenance']['source'] or \
+                    any(c['source'] == claim['provenance']['source'] for c in prior['corroborations']):
+                return {'outcome': 'duplicate', 'claim': prior['cid']}
+            independent = prior['provenance']['host'] != claim['provenance']['host'] and \
+                all(c['host'] != claim['provenance']['host'] for c in prior['corroborations'])
+            prior['corroborations'].append({'source': claim['provenance']['source'], 'host': claim['provenance']['host'],
+                                            'url': claim['provenance']['url'], 'passage': claim['provenance']['passage'],
+                                            'quote': claim['provenance']['quote'], 'independent': independent})
+            return {'outcome': 'corroborated' if independent else 'same_host_repeat', 'claim': prior['cid']}
+    claim['cid'] = f'C{len(ledger.claims) + 1}'
+    for prior in ledger.claims:
+        if conflicting(prior, claim):
+            prior['conflicts'].append(claim['cid'])
+            claim['conflicts'].append(prior['cid'])
+    ledger.claims.append(claim)
+    return {'outcome': 'accepted', 'claim': claim['cid'], 'conflicts': list(claim['conflicts'])}
+
+
+def describe(c: dict) -> str:
+    f = c['field']
+    if f in ('employees', 'revenue'):
+        unit = c['basis'] if f == 'employees' else c['currency']
+        if c['qualifier'] == 'range':
+            v = f"{c['lower']:,.0f}–{c['upper']:,.0f}"
+        elif c['qualifier'] in ('more_than', 'at_least'):
+            v = f">= {c['lower']:,.0f}"
+        elif c['qualifier'] == 'up_to':
+            v = f"<= {c['upper']:,.0f}"
+        else:
+            v = ('~' if c['qualifier'] == 'approximate' else '') + f"{c['value']:,.0f}"
+        return f"{v} {unit} ({c['period'] or 'period unknown'}, {c['classification']}, {c['scope']})"
+    if f in ('erp_system', 'reporting_technology'):
+        return f"{c['product']} [{c['status']}]"
+    if f == 'company_relationship':
+        return f"{c['relationship']}: {c['counterparty']}"
+    return c['text']
+
+
+def cross_check(ledger: Ledger, field_name: str) -> dict:
+    rows = [c for c in ledger.claims if c['field'] == field_name]
+    hosts = {c['provenance']['host'] for c in rows} | {x['host'] for c in rows for x in c['corroborations']}
+    return {'field': field_name, 'claims': [{'claim': c['cid'], 'summary': describe(c), 'source': c['provenance']['source'],
+                                              'source_type': c['provenance']['source_type'], 'estimate': c['estimate'],
+                                              'corroborations': len(c['corroborations']), 'conflicts': c['conflicts']}
+                                             for c in rows],
+            'independent_hosts': len(hosts), 'conflicts': sum(1 for c in rows if c['conflicts']) // 2 or
+            (1 if any(c['conflicts'] for c in rows) else 0),
+            'rejections': [r['reason'] for r in ledger.rejected if r['field'] == field_name][-5:]}
+
+
+def gaps(ledger: Ledger, existing: dict | None = None) -> dict:
+    """Priority facts: missing | weak | historical_only | conflicting | resolved."""
+    existing = existing or {}
+    out = {}
+    for f in (*PRIORITY, 'reporting_technology', 'business_activity', 'company_relationship', 'historical_change'):
+        rows = [c for c in ledger.claims if c['field'] == f]
+        if not rows:
+            out[f] = 'known_from_graph' if existing.get(f) else 'missing'
+        elif any(c['conflicts'] for c in rows):
+            out[f] = 'conflicting'
+        elif all(c['estimate'] for c in rows):
+            out[f] = 'weak_estimate_only'
+        elif f in ('employees', 'revenue') and all(c['classification'] == 'historical' for c in rows):
+            out[f] = 'historical_only'
+        elif f == 'erp_system' and all(c['status'] == 'mentioned' for c in rows):
+            out[f] = 'weak_mention_only'
+        else:
+            out[f] = 'resolved'
+    return out
+
+
+def open_gaps(state: dict) -> list:
+    return [f for f, s in state.items() if s != 'resolved' and s != 'known_from_graph']
+
+
+def graph_batch(company: dict, ledger: Ledger, investigation_id: str) -> dict:
+    """Graph-compatible candidate batch. Promotion requires owner review; nothing is auto-merged."""
+    nodes = [{'type': 'company', 'id': company.get('company_id'), 'name': company['company'],
+              'website': company.get('website')}]
+    claims, edges = [], []
+    for c in ledger.claims:
+        claims.append({'claim_id': f"{investigation_id}:{c['cid']}", 'subject': company.get('company_id'),
+                       'predicate': c['field'], 'object': describe(c),
+                       'value': {k: c[k] for k in ('value', 'lower', 'upper', 'qualifier', 'unit', 'currency', 'basis',
+                                                   'period', 'classification', 'scope', 'product', 'status')},
+                       'estimate': c['estimate'], 'validation': c['validation'], 'review': 'pending',
+                       'provenance': c['provenance'], 'corroborations': c['corroborations'], 'conflicts': c['conflicts']})
+        if c['field'] == 'company_relationship':
+            edges.append({'from': company.get('company_id'), 'relation': c['relationship'], 'to_name': c['counterparty'],
+                          'claim_id': f"{investigation_id}:{c['cid']}", 'review': 'pending'})
+    return {'schema': 'kli-graph-candidates-v1', 'investigation': investigation_id, 'nodes': nodes, 'claims': claims,
+            'edges': edges, 'promotion': 'none: owner review required'}

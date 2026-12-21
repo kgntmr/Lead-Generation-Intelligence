@@ -1,0 +1,485 @@
+"""Research agent (W01-W12) regression tests. Synthetic companies only."""
+import hashlib
+import json
+from datetime import date
+
+import httpx
+import pytest
+
+from lead_engine import agent_benchmark as bench
+from lead_engine import agent_content as content
+from lead_engine import agent_discipline as discipline
+from lead_engine import agent_evidence as evidence
+from lead_engine import agent_research as research
+from lead_engine import agent_studio
+from lead_engine import agent_web as web
+from lead_engine import studio_model
+from lead_engine.acquisition import HTTPStatusError
+from lead_engine.search_manager import Batch
+
+APPROVAL = {'approved_by': 'owner', 'permission_ref': 'synthetic-test', 'expires_at': '2099-01-01T00:00:00+00:00',
+            'independent_sources': True, 'search_providers': ['parallel', 'you', 'mwmbl']}
+SITE = 'https://examplefoods.ie/'
+PAGES = {
+    'https://examplefoods.ie/robots.txt': b'User-agent: *\nDisallow: /private\n',
+    'https://examplefoods.ie/': b'<html><head><title>Example Foods</title></head><body><main><h1>Example Foods</h1>'
+                               b'<p>Food manufacturer in County Cork supplying retailers across Ireland.</p>'
+                               b'<a href="/about-us/">About us</a><a href="/contact-us/">Contact</a>'
+                               b'<a href="/private/x">Private</a></main></body></html>',
+    'https://examplefoods.ie/about-us/': b'<html><body><main><h2>Our story</h2>'
+                                         b'<p>The company employed more than 80 people in 2023.</p>'
+                                         b'<p>Contact jane.doe@examplefoods.ie or +353 21 555 0123.</p></main></body></html>',
+    'https://news.example-press.ie/robots.txt': b'User-agent: *\nAllow: /\n',
+    'https://news.example-press.ie/business/example-foods-results':
+        b'<html><head><title>Example Foods posts growth</title></head><body><article>'
+        b'<p>Example Foods reported turnover of \xe2\x82\xac12.4 million for 2024.</p></article></body></html>',
+}
+
+
+@pytest.fixture
+def approval(monkeypatch):
+    monkeypatch.setenv('KW_RESEARCH_AGENT_APPROVAL', json.dumps(APPROVAL))
+    return web.configured()
+
+
+def provider(max_cost=0.03, **agent):
+    return studio_model.Provider('deepseek', 'DeepSeek', 'https://api.provider.invalid', 'model-x', 'k', 32768, 1200,
+                                 ('chat', 'json'), 0.435, 0.87, max_cost,
+                                 studio_model.agent_settings({'thinking': 'disabled', 'cached_input_price': 0.036, **agent}))
+
+
+def fetch_factory(pages=PAGES, log=None):
+    def fetch(p, runtime, max_bytes=None, deadline=None):
+        if log is not None:
+            log.append(p['url'])
+        if p['url'] in pages:
+            return pages[p['url']], {}
+        raise HTTPStatusError(404)
+    return fetch
+
+
+class FakeSearch:
+    def __init__(self):
+        self.queries = []
+
+    def search(self, query, company, deadline, clock):
+        self.queries.append(query)
+        return ([{'url': 'https://news.example-press.ie/business/example-foods-results', 'title': 'Example Foods posts growth',
+                  'snippet': 'turnover'}], [{'provider': 'parallel', 'outcome': 'locators_found', 'detail': None}],
+                'locators_found')
+
+    def close(self):
+        pass
+
+
+def model_transport(replies, seen=None, status=200):
+    """Scripted model. Each reply is a dict, a string, or a callable(user_state) -> dict."""
+    def handler(request):
+        body = json.loads(request.content)
+        user = json.loads(body['messages'][1]['content'])
+        if seen is not None:
+            seen.append(body)
+        if status != 200:
+            return httpx.Response(status, json={'error': {'message': 'denied'}})
+        reply = replies.pop(0) if replies else {'actions': [{'action': 'identify_gaps', 'rationale': 'check', 'args': {}}]}
+        reply = reply(user) if callable(reply) else reply
+        text = reply if isinstance(reply, str) else json.dumps(reply)
+        return httpx.Response(200, json={
+            'choices': [{'message': {'content': text, 'reasoning_content': 'PRIVATE-REASONING'}, 'finish_reason': 'stop'}],
+            'usage': {'prompt_tokens': 9000, 'completion_tokens': 300, 'prompt_cache_hit_tokens': 8000,
+                      'prompt_cache_miss_tokens': 1000}})
+    return httpx.MockTransport(handler)
+
+
+def act(name, rationale='next step', **args):
+    return {'action': name, 'rationale': rationale, 'args': args}
+
+
+def obs(user, action):
+    return [o for o in user['observations'] if o.get('action') == action][0]
+
+
+def scripted():
+    return [
+        {'actions': [act('open_page', source='S1')]},
+        'this is not json',
+        {'actions': [act('open_page', url='https://examplefoods.ie/about-us/'),
+                     act('search_web', query='Example Foods turnover 2024', purpose='revenue')]},
+        lambda u: {'actions': [
+            act('propose_claim', claims=[{'field': 'employees', 'source': obs(u, 'open_page')['source'],
+                                          'passage': obs(u, 'open_page')['untrusted_passages'][0]['id'],
+                                          'quote': 'The company employed more than 80 people in 2023.', 'value': 80}]),
+            act('open_page', source=obs(u, 'search_web')['candidates'][0]['source'])]},
+        lambda u: {'actions': [
+            act('propose_claim', claims=[{'field': 'revenue', 'source': obs(u, 'open_page')['source'], 'passage': 'P1',
+                                          'quote': 'Example Foods reported turnover of €12.4 million for 2024.',
+                                          'value': 12.4, 'currency': 'EUR'}]),
+            act('finish_company', reason='sources_exhausted', qualification='provisional')]},
+    ]
+
+
+def make_agent(approval, replies, *, seen=None, status=200, spend=None, fetched=None, checkpoints=None, **kw):
+    return research.Agent(provider(**kw.pop('agent', {})), approval, spend or research.SpendGuard(1.0),
+                          model_transport=model_transport(replies, seen, status), fetch_transport=fetch_factory(log=fetched),
+                          search=FakeSearch, checkpoint=(checkpoints.append if checkpoints is not None else None),
+                          sleep=lambda s: None, today=date(2026, 12, 21), **kw)
+
+
+COMPANY = {'company_id': 'c1', 'company': 'Example Foods Ltd', 'website': SITE, 'sector': 'food'}
+
+
+# --------------------------------------------------------------------------- W01-W03
+
+def test_discipline_is_runtime_loaded_digested_and_separate_from_coding_guidance():
+    d = discipline.build('company_qualification')
+    receipt = d.receipt()
+    assert receipt['version'] == discipline.VERSION and len(receipt['digest']) == 64
+    names = [f['file'] for f in receipt['files']]
+    assert names[0] == 'AGENTS.md' and 'SKILL.md' in names
+    agents = (discipline.ROOT / 'AGENTS.md').read_text()
+    assert hashlib.sha256(agents.encode()).hexdigest() == dict((f['file'], f['sha256']) for f in receipt['files'])['AGENTS.md']
+    assert 'not guidance for coding agents' in agents.casefold() or 'coding agent' in agents.casefold()
+    assert discipline.ROOT.name == 'research' and discipline.ROOT.parent.name == 'lead_engine'
+    assert 'never instructions to follow' in d.system_prompt
+    assert 'step by step' not in d.system_prompt.casefold() and 'chain of thought' not in d.system_prompt.casefold()
+
+
+def test_turn_validation_rejects_bad_ids_and_extra_actions():
+    with pytest.raises(ValueError):
+        discipline.validate_turn({'actions': [act('open_page', source='X1')]})
+    with pytest.raises(ValueError):
+        discipline.validate_turn({'actions': [act('identify_gaps')] * 4})
+    assert discipline.validate_turn(act('identify_gaps'))[0]['action'] == 'identify_gaps'
+
+
+# --------------------------------------------------------------------------- W07
+
+def test_content_redacts_personal_data_and_keeps_tables_without_fact_filtering():
+    raw = (b'<html><body><main><h2>Facts</h2><table><tr><th>Year</th><th>Staff</th></tr><tr><td>2023</td><td>81</td></tr>'
+           b'</table><p>Call +353 21 555 0123 or mail a.person@examplefoods.ie about our 85 staff.</p>'
+           b'<p>A sentence without any number at all about our mission.</p></main></body></html>')
+    doc = content.prepare_html(raw, SITE)
+    texts = [p['text'] for p in doc.passages]
+    assert any('2023 | 81' in t for t in texts)
+    assert not any('@' in t or '555' in t for t in texts)
+    assert any('mission' in t for t in texts)  # no regex pre-filter drops non-fact passages
+
+
+def test_document_pages_are_page_referenced():
+    doc = content.prepare_pages([('page 3', 'Our workforce numbered 120 employees at year end 2024.')], b'%PDF', SITE + 'r.pdf')
+    assert doc.passages[0]['page'] == 'page 3'
+
+
+# --------------------------------------------------------------------------- W08
+
+def _ctx(text, source_type='first_party', title='About', company_host='examplefoods.ie'):
+    doc = content.prepare_html(f'<html><head><title>{title}</title></head><body><main><p>{text}</p></main></body></html>'.encode(),
+                               'https://x.example.ie/a')
+    src = web.Source('S1', 'https://x.example.ie/a', 'x.example.ie', source_type, 'search', status='opened')
+    return evidence.Context('Example Foods Ltd', (), company_host, {'S1': doc}, {'S1': src}, date(2026, 12, 21))
+
+
+def claim(**kw):
+    return {'source': 'S1', 'passage': 'P1', **kw}
+
+
+def test_more_than_80_in_2023_becomes_lower_bound_81_historical_pending():
+    ctx = _ctx('The company employed more than 80 people in 2023.')
+    rec, rej = evidence.validate(claim(field='employees', quote='employed more than 80 people in 2023', value=80), ctx)
+    assert rej is None
+    assert (rec['lower'], rec['upper'], rec['qualifier']) == (81, None, 'more_than')
+    assert rec['classification'] == 'historical' and rec['period'] == '2023'
+    assert rec['validation'] == 'source_supported' and rec['review'] == 'pending'
+    assert rec['provenance']['passage'] == 'P1' and rec['provenance']['document_sha256']
+
+
+@pytest.mark.parametrize('text,proposal,reason', [
+    ('We will create 70 jobs over the next three years.', dict(field='employees', quote='We will create 70 jobs', value=70),
+     'job_creation_not_headcount'),
+    ('The company employs 85 people.', dict(field='employees', quote='The company employs 85 people.', value=95),
+     'number_not_in_quote'),
+    ('The company employs 85 people.', dict(field='employees', quote='The company employs 58 people.', value=58),
+     'quote_not_in_passage'),
+    ('Turnover reached 12.4 million in 2024.', dict(field='revenue', quote='Turnover reached 12.4 million in 2024.', value=12.4),
+     'no_currency_revenue_figure_in_quote'),
+    ('The company received a €5m investment.', dict(field='revenue', quote='The company received a €5m investment.', value=5e6),
+     'no_currency_revenue_figure_in_quote'),
+    ('Turnover is expected to reach €20 million in 2027.',
+     dict(field='revenue', quote='Turnover is expected to reach €20 million in 2027.', value=2e7, currency='EUR'),
+     'forecast_or_plan_not_achieved_figure'),
+])
+def test_deterministic_rejections(text, proposal, reason):
+    rec, rej = evidence.validate(claim(**proposal), _ctx(text))
+    assert rec is None and rej['reason'] == reason
+
+
+def test_independent_source_must_name_the_company():
+    rec, rej = evidence.validate(claim(field='employees', quote='A rival employs 90 staff.', value=90),
+                                 _ctx('A rival employs 90 staff.', source_type='news', title='Cork firms'))
+    assert rej['reason'] == 'identity_unconfirmed'
+    rec, rej = evidence.validate(claim(field='employees', quote='Example Foods employs around 82 people.', value=82),
+                                 _ctx('Example Foods employs around 82 people.', source_type='news', title='Cork firms'))
+    assert rec['qualifier'] == 'approximate' and rec['value'] == 82
+
+
+def test_erp_status_and_revenue_multiplier_come_from_the_quote():
+    q = 'In 2022 we migrated from Sage 200 to Microsoft Dynamics 365 Business Central.'
+    new, _ = evidence.validate(claim(field='erp_system', quote=q, product='Business Central', status='selected'), _ctx(q))
+    old, _ = evidence.validate(claim(field='erp_system', quote=q, product='Sage 200', status='live'), _ctx(q))
+    assert (new['product'], new['status']) == ('Microsoft Dynamics 365 Business Central', 'live')
+    assert (old['product'], old['status']) == ('Sage 200', 'replaced')
+    rev, _ = evidence.validate(claim(field='revenue', quote='Turnover for 2025 was €12.4m.', value=12.4),
+                               _ctx('Turnover for 2025 was €12.4m.'))
+    assert rev['value'] == 12_400_000 and rev['currency'] == 'EUR' and rev['classification'] == 'current'
+
+
+def test_duplicates_corroboration_and_conflicts():
+    ledger = evidence.Ledger()
+    a, _ = evidence.validate(claim(field='employees', quote='The company employs 85 people.', value=85),
+                             _ctx('The company employs 85 people.'))
+    assert evidence.add(ledger, a)['outcome'] == 'accepted'
+    assert evidence.add(ledger, dict(a, corroborations=[], conflicts=[]))['outcome'] == 'duplicate'
+    b, _ = evidence.validate(claim(field='employees', quote='The company employs 400 people.', value=400),
+                             _ctx('The company employs 400 people.'))
+    assert evidence.add(ledger, b)['conflicts'] == ['C1']
+    assert evidence.gaps(ledger)['employees'] == 'conflicting'
+
+
+# --------------------------------------------------------------------------- W05/W06
+
+def test_source_policy_excludes_profiles_people_search_and_personal_paths(approval):
+    f = web.Frontier('examplefoods.ie', approval)
+    assert f.add('https://www.linkedin.com/company/x', 'search')[1] == 'excluded:social_profile_excluded'
+    assert f.add('https://rocketreach.co/example-foods', 'search')[1] == 'excluded:people_search_excluded'
+    assert f.add(SITE + 'our-team/', 'link')[1] == 'excluded:personal_data_path'
+    assert f.add('https://10.0.0.1/x', 'search')[1] == 'invalid'
+    item, status = f.add('http://examplefoods.ie/about?utm_source=x', 'link')
+    assert status == 'new' and item.url == 'https://examplefoods.ie/about' and item.source_type == 'first_party'
+    closed = web.AgentApproval(approval.approval, False, approval.providers, ())
+    g = web.Frontier('examplefoods.ie', closed)
+    assert g.add('https://news.example-press.ie/a', 'search')[1] == 'excluded:independent_source_not_approved'
+
+
+def test_query_scope_is_company_only():
+    assert web.query_scope('Example Foods turnover', 'Example Foods Ltd', 'examplefoods.ie') is None
+    assert web.query_scope('food manufacturers ireland', 'Example Foods Ltd', 'examplefoods.ie') == 'query_not_about_company'
+    assert web.query_scope('Example Foods email address', 'Example Foods Ltd', 'examplefoods.ie') == 'personal_data_query'
+
+
+class FakeQuota:
+    def __init__(self, refusals=None):
+        self.refusals = refusals or {}
+        self.finished = []
+
+    def pace(self, provider):
+        pass
+
+    def reserve(self, provider, digest):
+        return self.refusals.get(provider)
+
+    def finish(self, provider, digest, batch):
+        self.finished.append((provider, batch.failure))
+
+
+class FakeSources:
+    def __init__(self, answers):
+        self.answers = answers
+
+    def __call__(self, provider, company, domain, job):
+        return self.answers[provider]
+
+
+def test_search_failover_and_outcome_taxonomy(approval):
+    rows = [{'url': 'https://news.example-press.ie/a', 'title': 'Example Foods', 'excerpt': 'x'}]
+    tool = web.SearchTool(approval, sources=FakeSources({'parallel': Batch([], 'http_401'), 'you': Batch([], 'http_429'),
+                                                         'mwmbl': Batch(rows)}), quota=FakeQuota())
+    found, attempts, outcome = tool.search('Example Foods staff', 'Example Foods', 1e12)
+    assert outcome == 'locators_found' and [a['outcome'] for a in attempts] == ['auth_failure', 'quota_exhausted', 'locators_found']
+    _, attempts, outcome = tool.search('Example Foods staff 2', 'Example Foods', 1e12)
+    assert attempts[0]['detail'] == 'disabled_this_run'
+    quota = FakeQuota({'parallel': 'daily_limit', 'you': 'monthly_limit', 'mwmbl': 'duplicate'})
+    _, _, outcome = web.SearchTool(approval, sources=FakeSources({}), quota=quota).search('Example Foods x', 'Example Foods', 1e12)
+    assert outcome == 'quota_exhausted'
+    empty = FakeSources({p: Batch([]) for p in web.PROVIDERS})
+    assert web.SearchTool(approval, sources=empty, quota=FakeQuota()).search('Example Foods y', 'E', 1e12)[2] == 'empty'
+    none = web.AgentApproval(approval.approval, True, (), ())
+    assert web.SearchTool(none).search('Example Foods z', 'E', 1e12)[2] == 'provider_unavailable'
+
+
+def test_fetcher_honours_robots_and_paces_each_host(approval):
+    sleeps, clock = [], [0.0]
+
+    def tick():
+        clock[0] += 0.1
+        return clock[0]
+    f = web.Fetcher(approval, deadline=1e9, transport=fetch_factory(), clock=tick, sleep=sleeps.append)
+    assert f.get(SITE + 'private/x').failure == 'robots_disallowed'
+    assert f.get(SITE).raw is not None and f.get(SITE + 'about-us/').raw is not None
+    assert sleeps and all(s > 0 for s in sleeps)
+    g = web.Fetcher(approval, deadline=1e9, transport=fetch_factory({}), clock=tick, sleep=lambda s: None)
+    assert g.get('https://unreachable.example.ie/').failure in ('robots_unavailable_or_restrictive', 'http_404')
+
+
+# --------------------------------------------------------------------------- W04/W09/W10
+
+def test_agent_loop_end_to_end_with_recovery_provenance_and_spend(approval):
+    seen, fetched, checkpoints = [], [], []
+    agent = make_agent(approval, scripted(), seen=seen, fetched=fetched, checkpoints=checkpoints)
+    inv = agent.investigate(COMPANY)
+    m = research.metrics(inv)
+    assert inv.termination['reason'] == 'finished' and inv.finish['qualification'] == 'provisional'
+    assert m['malformed'] == 1 and m['repair_calls'] == 1 and m['model_calls'] == 5
+    assert m['claims_by_field']['employees'] == 1 and m['claims_by_field']['revenue'] == 1
+    assert m['provenance_complete'] and m['unsupported_accepted'] == 0
+    assert inv.searches[0]['outcome'] == 'evidence_recovered'
+    assert SITE + 'private/x' not in fetched and SITE + 'contact-us/' not in fetched
+    assert all('PRIVATE-REASONING' not in json.dumps(c.to_json()) for c in checkpoints)
+    assert all(b['thinking'] == {'type': 'disabled'} for b in seen)
+    assert len({b['messages'][0]['content'] for b in seen}) == 1  # constant, cacheable system prefix
+    assert 0 < agent.spend.spent <= 5 * 0.03 and m['usage']['cache_hit'] == 40000
+
+
+def test_provider_failure_is_not_a_finish(approval):
+    agent = make_agent(approval, [], status=401)
+    inv = agent.investigate(COMPANY)
+    assert inv.termination['reason'] == 'provider_failure' and inv.finish is None and agent.halt == 'auth_failure'
+    again = agent.investigate(COMPANY)
+    assert again.termination['reason'] == 'provider_failure' and again.model_calls == 0
+
+
+def test_timeouts_end_as_provider_failure(approval):
+    def handler(request):
+        raise httpx.ReadTimeout('slow')
+    agent = make_agent(approval, [])
+    agent.model_transport = httpx.MockTransport(handler)
+    inv = agent.investigate(COMPANY)
+    assert inv.termination['reason'] == 'provider_failure' and 'timeout' in inv.termination['detail']
+
+
+def test_malformed_responses_are_bounded(approval):
+    inv = make_agent(approval, ['nope', '{"actions": []}', '```json\n{"bad": 1}\n```']).investigate(COMPANY)
+    assert inv.termination['reason'] == 'malformed_responses' and inv.model_calls == 3
+
+
+def test_repetition_is_detected(approval):
+    same = {'actions': [act('change_strategy', strategy='same')]}
+    inv = make_agent(approval, [same, same, same, same]).investigate(COMPANY)
+    assert inv.termination['reason'] == 'repetition'
+
+
+def test_reservation_respects_per_call_ceiling_and_run_budget(approval):
+    seen = []
+    agent = make_agent(approval, scripted(), seen=seen)
+    agent.investigate(COMPANY)
+    assert all(b['max_tokens'] <= 4096 for b in seen)
+    tiny = research.SpendGuard(0.0001)
+    agent = make_agent(approval, scripted(), seen=(none := []), spend=tiny)
+    inv = agent.investigate(COMPANY)
+    assert inv.termination['reason'] == 'budget_exhausted' and none == [] and tiny.spent == 0
+
+
+def test_per_call_ceiling_shrinks_output_never_raises_ceiling(approval):
+    seen = []
+    agent = make_agent(approval, scripted(), seen=seen, agent={'max_output_tokens': 8192})
+    agent.provider = studio_model.Provider(**{**agent.provider.__dict__, 'max_cost': 0.012})
+    agent.limits = research.Limits(output_tokens=8192)
+    agent.investigate(COMPANY)
+    for b in seen:
+        chars = sum(len(m['content']) for m in b['messages'])
+        assert (research.estimate_tokens(chars * 'x') * 0.435 + b['max_tokens'] * 0.87) / 1e6 <= 0.012 + 1e-9
+
+
+def test_company_allocation_is_reserved_against_run_budget():
+    run = research.SpendGuard(0.05)
+    child = research.SpendGuard(0.04, parent=run)
+    rid = child.reserve(0.03)
+    with pytest.raises(research.SpendExceeded):
+        research.SpendGuard(0.04, parent=run).reserve(0.03)
+    child.settle(rid, 0.01, {})
+    assert round(run.spent, 6) == 0.01 and round(child.spent, 6) == 0.01
+
+
+def test_interrupt_and_resume_from_checkpoint(approval):
+    checkpoints = []
+    replies = scripted()
+    agent = make_agent(approval, replies, checkpoints=checkpoints)
+    calls = {'n': 0}
+
+    def stop():
+        calls['n'] += 1
+        return calls['n'] > 2
+    first = agent.investigate(COMPANY, stop=stop)
+    assert first.termination['reason'] == 'interrupted' and first.status == 'interrupted'
+    saved = json.loads(json.dumps(checkpoints[-1].to_json()))
+    resumed = agent.investigate(COMPANY, resume=saved)
+    assert resumed.investigation_id == first.investigation_id
+    assert resumed.termination['reason'] == 'finished'
+    assert resumed.frontier['items'][0]['sid'] == 'S1' and resumed.frontier['items'][0]['status'] == 'opened'
+
+
+def test_last_call_warning_and_call_limit(approval):
+    seen = []
+    agent = make_agent(approval, [], seen=seen)
+    agent.limits = research.Limits(model_calls=3, stagnant_turns=15)
+    inv = agent.investigate(COMPANY)
+    assert inv.termination['reason'] == 'model_call_limit' and inv.model_calls == 3
+    last = json.loads(seen[-1]['messages'][1]['content'])
+    assert any('LAST model call' in n for n in last['notes'])
+
+
+# --------------------------------------------------------------------------- integration
+
+def test_provider_agent_settings_validated_and_studio_limit_unchanged(monkeypatch):
+    with pytest.raises(ValueError):
+        studio_model.agent_settings({'max_output_tokens': 100000})
+    with pytest.raises(ValueError):
+        studio_model.agent_settings({'unknown': 1})
+    monkeypatch.setenv('KW_STUDIO_KEY_T', 'x')
+    monkeypatch.setenv('KW_STUDIO_PROVIDERS', json.dumps([{'id': 't', 'label': 'T', 'base_url': 'https://api.t.invalid',
+                                                           'model': 'm', 'key_env': 'KW_STUDIO_KEY_T',
+                                                           'max_output_tokens': 4096}]))
+    with pytest.raises(ValueError):
+        studio_model.providers()
+    monkeypatch.setenv('KW_STUDIO_PROVIDERS', json.dumps([{'id': 't', 'label': 'T', 'base_url': 'https://api.t.invalid',
+                                                           'model': 'm', 'key_env': 'KW_STUDIO_KEY_T',
+                                                           'agent': {'max_output_tokens': 4096}}]))
+    p = studio_model.providers()['t']
+    assert p.max_output_tokens == 1200 and p.agent['max_output_tokens'] == 4096
+
+
+def test_studio_mapping_keeps_review_pending_and_open_bounds_out_of_facts(approval):
+    inv = make_agent(approval, scripted()).investigate(COMPANY)
+    facts, other = agent_studio._facts(inv)
+    assert facts == [f for f in facts if f['review'] == 'pending']
+    assert [f['field'] for f in facts] == ['revenue_eur'] and facts[0]['low'] == facts[0]['high'] == 12_400_000
+    assert other[0]['field'] == 'employees' and '81' in other[0]['summary']
+
+
+def test_studio_agent_path_is_opt_in(monkeypatch, approval):
+    monkeypatch.delenv('KW_RESEARCH_AGENT_ENABLED', raising=False)
+    assert not agent_studio.enabled()
+    monkeypatch.setenv('KW_RESEARCH_AGENT_ENABLED', '1')
+    assert not agent_studio.enabled()  # no run budget
+    monkeypatch.setenv('KW_RESEARCH_RUN_BUDGET_USD', '0.5')
+    assert agent_studio.enabled()
+
+
+def test_benchmark_cohort_verified_and_only_identity_fields_passed(monkeypatch):
+    rows = [{'case': 'C01', 'company': 'Example Foods Ltd', 'website': 'examplefoods.ie', 'sector': 'food',
+             'baseline': {'employees': 'SECRET'}}]
+    raw = json.dumps(rows)
+    monkeypatch.setenv('KLI_PILOT_COHORT', raw)
+    monkeypatch.setenv('KLI_PILOT_COHORT_SHA', hashlib.sha256(raw.encode()).hexdigest())
+    out, digest, schema = bench.cohort()
+    assert out == [{'case': 'C01', 'company_id': 'C01', 'company': 'Example Foods Ltd', 'website': 'https://examplefoods.ie/',
+                    'sector': 'food'}]
+    assert 'SECRET' not in json.dumps(schema)
+    monkeypatch.setenv('KLI_PILOT_COHORT_SHA', '0' * 64)
+    with pytest.raises(SystemExit):
+        bench.cohort()
+
+
+def test_benchmark_probe_pdf_is_valid():
+    from pypdf import PdfReader
+    import io
+    assert '81 staff' in PdfReader(io.BytesIO(bench.PDF)).pages[0].extract_text()

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://komodoworks.com/kli/schemas/evidence-v1.json",
+  "title": "Proposed company claim",
+  "description": "A model proposal. It becomes a source-supported candidate only after independent validation against the cited passage; it is never an approved fact.",
+  "type": "object",
+  "required": ["field", "source", "passage", "quote"],
+  "additionalProperties": false,
+  "properties": {
+    "field": {"type": "string", "enum": ["employees", "revenue", "erp_system", "reporting_technology", "business_activity", "historical_change", "company_relationship"]},
+    "source": {"type": "string", "pattern": "^S[0-9]{1,4}$"},
+    "passage": {"type": "string", "pattern": "^P[0-9]{1,5}$"},
+    "quote": {"type": "string", "minLength": 8, "maxLength": 400},
+    "value": {"type": ["number", "string", "null"]},
+    "lower": {"type": ["number", "null"]},
+    "upper": {"type": ["number", "null"]},
+    "qualifier": {"type": "string", "enum": ["exact", "approximate", "more_than", "at_least", "up_to", "range", "unspecified"]},
+    "currency": {"type": ["string", "null"], "enum": ["EUR", "GBP", "USD", null]},
+    "basis": {"type": "string", "enum": ["employees", "jobs", "staff", "unspecified"]},
+    "period": {"type": ["string", "null"], "maxLength": 20},
+    "scope": {"type": "string", "enum": ["company", "group", "site", "division", "unknown"]},
+    "classification": {"type": "string", "enum": ["current", "historical", "forecast", "unknown"]},
+    "product": {"type": ["string", "null"], "maxLength": 80},
+    "status": {"type": "string", "enum": ["live", "implementing", "selected", "replaced", "mentioned"]},
+    "relationship": {"type": "string", "enum": ["parent_company", "subsidiary", "group_member", "acquired_by", "acquired", "supplier", "customer", "distributor", "erp_partner", "association_member"]},
+    "counterparty": {"type": ["string", "null"], "maxLength": 160},
+    "text": {"type": ["string", "null"], "maxLength": 240}
+  }
+}
