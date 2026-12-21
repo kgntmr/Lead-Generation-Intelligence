@@ -501,6 +501,25 @@ def test_benchmark_smoke_needs_a_company_and_only_tightens_limits(monkeypatch, a
     assert (limits.model_calls, limits.pages, limits.searches) == (4, 30, 10)
 
 
+def test_benchmark_sectors_mapping_is_consumed(monkeypatch):
+    rows = [{'case': 'C01', 'company': 'Example Foods Ltd', 'website': 'examplefoods.ie'},
+            {'case': 'C02', 'company': 'Example Tools Ltd', 'website': 'https://www.exampletools.ie/'}]
+    raw = json.dumps(rows)
+    monkeypatch.setenv('KLI_PILOT_COHORT', raw)
+    monkeypatch.setenv('KLI_PILOT_COHORT_SHA', hashlib.sha256(raw.encode()).hexdigest())
+    monkeypatch.setenv('KLI_PILOT_SECTORS', json.dumps({'C01': 'Food manufacturing', 'exampletools.ie': {'sector': 'Tooling'}}))
+    out, _, _ = bench.cohort()
+    assert [r['sector'] for r in out] == ['Food manufacturing', 'Tooling']
+    monkeypatch.setenv('KLI_PILOT_SECTORS', json.dumps([{'case': 'C01', 'sector': 'Food', 'baseline': 'SECRET'}]))
+    with pytest.raises(SystemExit, match='rows_without_sector'):
+        bench.cohort()
+    monkeypatch.setenv('KLI_PILOT_SECTORS', json.dumps([{'case': 'C01', 'sector': 'Food'}, {'case': 'C02', 'sector': 'Tools'}]))
+    out, _, _ = bench.cohort()
+    assert [r['sector'] for r in out] == ['Food', 'Tools'] and 'SECRET' not in json.dumps(out)
+    monkeypatch.delenv('KLI_PILOT_SECTORS')
+    assert [r['sector'] for r in bench.cohort()[0]] == ['', '']
+
+
 def test_benchmark_probe_pdf_is_valid():
     from pypdf import PdfReader
     import io

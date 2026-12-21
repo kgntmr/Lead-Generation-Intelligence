@@ -99,7 +99,80 @@ def cohort():
         if site and not site.startswith('http'):
             site = 'https://' + site.strip('/') + '/'
         out.append({'case': case, 'company_id': case, 'company': name.strip(), 'website': site, 'sector': sector.strip()})
+    _apply_sectors(out)
     return out, digest, _schema(rows[0]) if rows else {}
+
+
+SECTOR_KEYS = ('sector', 'label', 'name', 'industry', 'segment', 'value')
+
+
+def _sector_label(value):
+    """A plain sector label from a mapping value; nothing else is passed on."""
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, dict):
+        return next((value[k].strip() for k in SECTOR_KEYS if isinstance(value.get(k), str) and value[k].strip()), None)
+    return None
+
+
+def _host(site):
+    return (httpx.URL(site).host or '').removeprefix('www.') if site else ''
+
+
+def sectors():
+    """Parse KLI_PILOT_SECTORS -> {key: label}. Keys may be case ids, company names or website hosts."""
+    raw = os.environ.get('KLI_PILOT_SECTORS', '')
+    if not raw.strip():
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise SystemExit(json.dumps({'event': 'sectors_rejected', 'reason': 'not_json'}))
+    if isinstance(data, dict) and isinstance(data.get('sectors') or data.get('cases') or data.get('mapping'), (dict, list)):
+        data = data.get('sectors') or data.get('cases') or data.get('mapping')
+    mapping = {}
+    if isinstance(data, dict):
+        for key, value in data.items():
+            label = _sector_label(value)
+            if label:
+                mapping[str(key)] = label
+    elif isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            label = _sector_label({k: v for k, v in item.items() if k in SECTOR_KEYS and k != 'name'}) \
+                or _sector_label({'sector': item.get('sector')})
+            for key in ('case', 'case_id', 'id', 'company_id', 'company', 'company_name', 'website', 'domain', 'url'):
+                if label and isinstance(item.get(key), str) and item[key].strip():
+                    mapping[item[key].strip()] = label
+    if not mapping:
+        raise SystemExit(json.dumps({'event': 'sectors_rejected', 'reason': 'unrecognised_shape', 'schema': _schema(data)}))
+    return mapping
+
+
+def _apply_sectors(rows):
+    """Fill each row's sector from KLI_PILOT_SECTORS; every row must match when the mapping is set."""
+    mapping = sectors()
+    if mapping is None:
+        return {'configured': False}
+    folded = {k.casefold().strip(): v for k, v in mapping.items()}
+    for key, value in list(folded.items()):
+        h = _host(key if key.startswith('http') else 'https://' + key) if '.' in key and ' ' not in key else ''
+        if h:
+            folded.setdefault(h, value)
+    unmatched = []
+    for row in rows:
+        keys = (row['case'], row['company'], _host(row['website']))
+        label = next((folded[k.casefold()] for k in keys if k and k.casefold() in folded), None)
+        if label is None:
+            unmatched.append(row['case'])
+        else:
+            row['sector_source'] = 'KLI_PILOT_SECTORS'
+            row['sector'] = label
+    if unmatched:
+        raise SystemExit(json.dumps({'event': 'sectors_rejected', 'reason': 'rows_without_sector',
+                                     'cases': unmatched, 'mapping_entries': len(mapping)}))
+    return {'configured': True, 'matched': len(rows)}
 
 
 def provider():
@@ -183,8 +256,11 @@ def preflight():
     except Exception as exc:  # report, never crash the preflight
         emit('document_probe', ok=False, failure=type(exc).__name__)
     rows, digest, schema = cohort()
-    emit('cohort', companies=len(rows), sha256_prefix=digest[:8], schema=schema,
-         passed_to_agent=['company', 'website', 'sector'])
+    emit('cohort', companies=len(rows), sha256_prefix=digest[:8], sha256=digest, schema=schema,
+         passed_to_agent=['company', 'website', 'sector'],
+         sectors={'from_mapping': sum(1 for r in rows if r.get('sector_source')),
+                  'distinct': len({r['sector'] for r in rows}), 'missing': sum(1 for r in rows if not r['sector'])},
+         cases=[r['case'] for r in rows])
 
 
 def run():
