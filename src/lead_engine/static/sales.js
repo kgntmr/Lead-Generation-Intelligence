@@ -384,11 +384,14 @@ async function studioView(current){
             details.append(el('p',ctx.observed_role_people+' observed role identities · '+ctx.pending_role_people+' pending · '+ctx.conflicting_role_people+' conflicting · '+ctx.historical_role_people+' historical','small muted'));
             const ch=ctx.eligible_direct_people_by_channel;details.append(el('p','Eligible existing direct channels: '+ch.mobile+' mobile · '+ch.email+' email · '+ch.office+' office (distinct people per type)','small muted'));
             details.append(el('p',ctx.existing_company_relationship_claims+' company relationship claims · Company fallbacks: '+(ctx.company_fallback_types.map(label).join(', ')||'None recorded'),'small muted'));
+            if(ctx.professional_evidence_action)details.append(el('p',label(ctx.professional_evidence_action)+' · Existing evidence only; no new contact collection.','small muted'));
+            if(ctx.account_review_available)details.append(btn('Review existing account evidence',()=>openAccount(company.company_id).catch(e=>toast(e.message,true))));
             item.append(details);
           }
+          if(company.unresolved_relationships)item.append(el('p',company.unresolved_relationships+' unresolved company relationship observations (not retained)','small muted'));
           for(const fact of company.facts){
             const entry=el('div',null,'studio-fact');
-            entry.append(el('p',(fact.field==='erp_product'?'Technology: '+fact.value:(fact.field==='employees'?'Employees':'Annual revenue (€)')+': '+fact.low+' – '+fact.high)+' · '+label(fact.review)),el('p',label(fact.method)+(fact.page?' · '+fact.page:'')+(fact.historical_context?' · Dated publication '+fact.published+' (context only)':'')+(fact.conflict?' · Conflicting observations':'')+(fact.differs_from_graph?' · Differs from imported evidence':'')+' · Measurement period unknown','small muted'),safeLink(fact.source,'Review public source'));
+            entry.append(el('p',(fact.field==='company_relationship'?label(fact.relationship)+' · '+fact.counterparty_name+(fact.existing_relationship?' (existing link)':' (proposed link)'):fact.field==='erp_product'?'Technology: '+fact.value:(fact.field==='employees'?'Employees':'Annual revenue (€)')+': '+fact.low+' – '+fact.high)+' · '+label(fact.review)),el('p',label(fact.method)+(fact.page?' · '+fact.page:'')+(fact.historical_context?' · Dated publication '+fact.published+' (context only)':'')+(fact.conflict?' · Conflicting observations':'')+(fact.differs_from_graph?' · Differs from imported evidence':'')+' · Measurement period unknown','small muted'),safeLink(fact.source,'Review public source'));
             if(fact.reviewable){
               const actions=el('div',null,'studio-review-actions');
               for(const [decision,caption] of [['approved','Accept as supplemental evidence'],['rejected','Reject']]){

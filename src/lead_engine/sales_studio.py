@@ -75,6 +75,7 @@ def public(r,c=None):
         reviews={row['id']:row for row in c.execute(select(s.studio_evidence).where(s.studio_evidence.c.run_id==r['id'],s.studio_evidence.c.actor==r['actor'])).mappings()}
         result['companies']=[x for x in result.get('companies',[]) if company_available(c,x['company_id'],version)]
         for x in result['companies']:
+            x['facts']=[f for f in x['facts'] if f['field']!='company_relationship' or company_available(c,f.get('counterparty_id'),version)]
             x['graph_context']=studio_p2.graph_context(c,x['company_id'],version)
             n=market.nodes
             fit=dict(c.execute(select(n.c.employees_low,n.c.employees_high,n.c.revenue_low,n.c.revenue_high).where(
@@ -96,7 +97,8 @@ def overlay(c,u,company_id,version):
     out=[];seen=set()
     for r in rows:
         f=json.loads(r['fact_json'])
-        key=(f['field'],f.get('low'),f.get('high'),f.get('value'),f['source'],f['sha256'])
+        if f['field']=='company_relationship' and not company_available(c,f.get('counterparty_id'),version):continue
+        key=(f['field'],f.get('low'),f.get('high'),f.get('value'),f.get('relationship'),f.get('counterparty_id'),f['source'],f['sha256'])
         if key in seen:continue
         seen.add(key)
         out.append(f|{'reviewed_at':r['reviewed_at'],'graph_version':r['graph_version'],'current_version':r['graph_version']==version})
@@ -145,6 +147,18 @@ def complete(store,u,ident,job,provider,rows,local,version,approval,recent_hosts
         if job.mode=='web' and (current(c)!=version or web.configured()!=approval or (state=='completed' and studio_pdf.configured()!=pdf_config)):
             result={'reason':'Graph version or source approval changed during run'};state='interrupted'
         if job.mode=='web' and state=='completed':
+            for x in result['companies']:
+                accepted=[];unresolved=0
+                for f in x['facts']:
+                    if f['field']=='company_relationship':
+                        relation=studio_p2.resolve_relationship(c,x['company_id'],f,version)
+                        if relation is None:unresolved+=1;continue
+                        f=relation
+                    accepted.append(f)
+                x['facts']=accepted
+                x['unresolved_relationships']=unresolved
+                if not accepted and x['state']=='review_required':
+                    x['state']='no_supported_evidence';x['next_action']='seek_alternate_approved_source'
             # Suppressed or already-known exact company names never count as discovery.
             candidates=result.get('discovery_candidates',[])
             # Include blocked companies in deduplication (never rediscover them).
@@ -247,6 +261,8 @@ def review(store,u,body):
             for f in item['facts']:
                 if f['id']==body.fact_id:fact=f;company=item['company_id']
         if not fact or not company_available(c,company,r['graph_version']):raise HTTPException(404,'Evidence unavailable')
+        if fact['field']=='company_relationship' and not company_available(c,fact.get('counterparty_id'),r['graph_version']):
+            raise HTTPException(404,'Evidence unavailable')
         old=c.execute(select(t).where(t.c.id==body.fact_id,t.c.actor==u['sub'])).mappings().first()
         revision=old['revision'] if old else 0
         if revision!=body.expected_revision:raise HTTPException(409,'Review changed; refresh')

@@ -299,3 +299,23 @@ accuracy. The existing separate professional research pipeline is preserved;
 Studio does not automatically invoke new contact discovery or mailbox
 verification. Independently labelled live quality and the P3 integration
 remain separate acceptance work.
+
+### P2 professional and relationship evidence integration
+
+The existing graph context holds same-name distinct IDs and competing current
+role titles for owner review rather than merging identities. Coverage counts
+distinct people with eligible existing channels and non-conflicting role evidence
+for the exact company; company fallbacks are separate. The owner can open the
+existing account evidence when available. This is not new person discovery or
+contact collection, nor a claim of independent attribution accuracy.
+
+Matched first-party organization structured data can propose explicit parent
+and subsidiary relationships. Both counterpart name and self-attributed website
+must uniquely resolve to an existing unsuppressed company. The source URL,
+digest, unknown measurement period, direction and existing-link indicator are
+retained for owner review. An inverse existing parent/subsidiary link is counted
+as existing evidence, not a new relationship. Unresolved parties are counted,
+not retained. Suppressions apply on review and subsequent reads. Accepted
+evidence appears in the company inspector as a supplemental relationship
+proposal, never an automatic canonical edge or change to the imported graph.
+No additional network requests or sources are introduced.

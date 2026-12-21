@@ -7,9 +7,11 @@ import hashlib
 import json
 from datetime import date
 from bs4 import BeautifulSoup
-from sqlalchemy import func, select, or_
+from sqlalchemy import and_, func, select, or_
 from . import market_research_store as market, sales_store as s
 from .sales_import import ACTIVE, BAD
+from .titles import normalized
+from .email_patterns import person_token
 
 ARTICLE_TYPES={'Article','NewsArticle','Report','BlogPosting','ScholarlyArticle'}
 COMPANY_RELATIONS={'company_relationship','documented_project','subsidiary','association_member','erp_partner',
@@ -77,10 +79,10 @@ def graph_context(c,ident,version):
     from .sales_graph import eligible
     rc=market.claims;n=market.nodes
     blocks=select(s.blocks.c.id)
-    roles=c.execute(select(rc.c.subject_id,rc.c.payload_json,rc.c.basis,rc.c.status).join(n,n.c.id==rc.c.subject_id).where(
+    roles=c.execute(select(rc.c.subject_id,rc.c.payload_json,rc.c.basis,rc.c.status,n.c.label).join(n,n.c.id==rc.c.subject_id).where(
         rc.c.version==version,rc.c.object_id==ident,rc.c.predicate=='candidate_role',
         rc.c.status.in_(ACTIVE),n.c.version==version,n.c.kind=='research_person',~n.c.id.in_(blocks))).mappings()
-    observed=set();pending=set();historical=set();conflicting=set()
+    observed=set();pending=set();historical=set();conflicting=set();names={};titles={}
     for r in roles:
         try:
             v=json.loads(json.loads(r['payload_json'])['value_json'])
@@ -88,11 +90,24 @@ def graph_context(c,ident,version):
             if r['basis']=='historical':historical.add(r['subject_id']);continue
             if r['basis']=='conflicting' or BAD.search(str(v.get('caveat',''))):conflicting.add(r['subject_id']);continue
             if r['basis'] not in ('observed','corroborated'):continue
-            (pending if r['status']=='pending' else observed).add(r['subject_id'])
+            pid=r['subject_id']
+            title=v.get('title') or v.get('reported')
+            if not isinstance(title,str) or not normalized(title):continue
+            key=person_token(r['label'])
+            if not key:conflicting.add(pid);continue
+            names.setdefault(key,set()).add(pid)
+            titles.setdefault(pid,set()).add(normalized(title))
+            (pending if r['status']=='pending' else observed).add(pid)
         except (ValueError,TypeError,KeyError):continue
+    # Same-name distinct identities or competing current titles are review
+    # blockers, not a basis for a merge or assigning a contact by proximity.
+    for ids in names.values():
+        if len(ids)>1:conflicting.update(ids)
+    conflicting.update(pid for pid,values in titles.items() if len(values)>1)
     observed-=conflicting;pending-=observed|conflicting
+    attributable=observed|pending
     e=eligible()
-    channels=dict(c.execute(select(e.c.channel,func.count(func.distinct(e.c.person_id))).where(e.c.account_id==ident,e.c.person_id.not_in(conflicting),e.c.id.in_(select(s.contacts.c.id).where(s.contacts.c.source_version==version))).group_by(e.c.channel)).all())
+    channels=dict(c.execute(select(e.c.channel,func.count(func.distinct(e.c.person_id))).where(e.c.account_id==ident,e.c.person_id.in_(attributable),e.c.id.in_(select(s.contacts.c.id).where(s.contacts.c.source_version==version))).group_by(e.c.channel)).all())
     # Fallbacks remain company-level observations; never report their values.
     fallbacks=set(c.execute(select(rc.c.predicate).where(rc.c.version==version,rc.c.subject_id==ident,
         rc.c.object_id.is_(None),rc.c.predicate.in_(('office_phone','department_phone','general_inbox')),
@@ -101,10 +116,13 @@ def graph_context(c,ident,version):
     relationship_count=c.execute(select(func.count(func.distinct(rc.c.id))).where(rc.c.version==version,
         or_(rc.c.subject_id==ident,rc.c.object_id==ident),rc.c.relation_kind.in_(COMPANY_RELATIONS),
         rc.c.status.in_(ACTIVE),rc.c.basis.in_(('observed','corroborated')),~rc.c.subject_id.in_(blocks),~rc.c.object_id.in_(blocks),rc.c.subject_id.in_(companies),rc.c.object_id.in_(companies))).scalar_one()
-    return {'graph_version':version,'observed_role_people':len(observed),'pending_role_people':len(pending),'historical_role_people':len(historical),
+    account_review_available=c.execute(select(s.accounts.c.id).where(s.accounts.c.id==ident,s.accounts.c.active.is_(True))).first() is not None
+    return {'account_review_available':account_review_available,'graph_version':version,'observed_role_people':len(observed),'pending_role_people':len(pending),'historical_role_people':len(historical),
             'conflicting_role_people':len(conflicting),'eligible_direct_people_by_channel':{k:channels.get(k,0) for k in ('mobile','email','office')},
             'company_fallback_types':sorted(fallbacks),'existing_company_relationship_claims':relationship_count,
-            'new_contact_discovery':False}
+            'new_contact_discovery':False,
+            'identity_review_required':bool(conflicting),
+            'professional_evidence_action':'review_identity_conflicts' if conflicting else 'review_existing_role_and_channel_evidence' if attributable else 'use_existing_authorized_research_workflow'}
 
 def prioritize(rows,recent_hosts,limit):
     """Prioritise eligible unvisited sites and missing numeric evidence in the
@@ -131,3 +149,46 @@ def source_order(urls,receipts):
             count,requests=stats.get(url,(0,0))
             stats[url]=(count+n,requests+max(1,cost))
     return sorted(urls,key=lambda u:(u in stats,-stats.get(u,(0,1))[0]/stats.get(u,(0,1))[1]))
+
+RELATION_FIELDS={'parentOrganization':'parent_company','subOrganization':'subsidiary'}
+
+def relationship_proposals(org,source,digest):
+    """Explicit structured corporate relationships, never person relations."""
+    from . import studio_web as web
+    out=[]
+    for field,kind in RELATION_FIELDS.items():
+        targets=org.get(field,[])
+        if isinstance(targets,dict):targets=[targets]
+        if not isinstance(targets,list):continue
+        for target in targets[:10]:
+            if not isinstance(target,dict) or not isinstance(target.get('@type'),str) or target['@type'] not in web.ORG_TYPES:continue
+            name=target.get('name')
+            if not isinstance(name,str) or not web.COMPANY_NAME.fullmatch(name) or not web.name_key(name):continue
+            try:website=web.clean_url(target['url'])
+            except (ValueError,TypeError,KeyError,AttributeError,PermissionError):continue
+            item={'field':'company_relationship','relationship':kind,'counterparty_name':name,
+                  'counterparty_website':website,'method':'organization.'+field,'source':source,'sha256':digest,
+                  'period':'unknown','conflict':False,'differs_from_graph':False}
+            if item not in out:out.append(item)
+    return out
+
+def resolve_relationship(c,subject,fact,version):
+    """Only a unique existing company with matching name AND self-attributed
+    domain can be reviewed. No unknown or blocked counterparty is persisted."""
+    from . import studio_web as web
+    n=market.nodes
+    matches=[]
+    for r in c.execute(select(n.c.id,n.c.label).where(n.c.version==version,n.c.kind=='research_company')).mappings():
+        if r['id']==subject or web.name_key(r['label'])!=web.name_key(fact['counterparty_name']):continue
+        site=web.website(c,r['id'],version)
+        if site and web.origin(site)==web.origin(fact['counterparty_website']):matches.append(r['id'])
+    if len(matches)!=1:return None
+    target=matches[0]
+    if c.execute(select(s.blocks.c.id).where(s.blocks.c.id==target)).first():return None
+    # Existing relation is distinct from a genuinely new proposed edge.
+    rc=market.claims
+    inverse={'parent_company':'subsidiary','subsidiary':'parent_company'}[fact['relationship']]
+    known=c.execute(select(rc.c.id).where(rc.c.version==version,rc.c.status.in_(ACTIVE),rc.c.basis.in_(('observed','corroborated')),
+        or_(and_(rc.c.subject_id==subject,rc.c.object_id==target,rc.c.relation_kind==fact['relationship']),
+            and_(rc.c.subject_id==target,rc.c.object_id==subject,rc.c.relation_kind==inverse)))).first()
+    return fact|{'counterparty_id':target,'existing_relationship':known is not None}

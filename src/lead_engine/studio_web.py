@@ -139,6 +139,9 @@ def extract(raw,url,company,*,include_pdf=False):
         add('employees',numbers(obj.get('numberOfEmployees'),1_000_000),'organization.numberOfEmployees')
         rev=obj.get('annualRevenue')
         if isinstance(rev,dict) and rev.get('currency')=='EUR':add('revenue_eur',numbers(rev,10**12),'organization.annualRevenue')
+        from . import studio_p2
+        for relation in studio_p2.relationship_proposals(obj,url,digest):
+            if relation not in facts and len(facts)<MAX_FACTS:facts.append(relation)
     # Fixed first-person phrases are leads for owner review, not independently verified metrics.
     for e in soup(['script','style','nav','footer','header','aside','form','noscript']):e.decompose()
     for element in soup.select('main p, article p, body p')[:200]:
