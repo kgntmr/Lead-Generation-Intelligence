@@ -33,7 +33,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
@@ -319,16 +319,35 @@ def parse_turn(text: str | None):
 
 # --------------------------------------------------------------------------- journal
 
-class MethodJournal:
-    """Cross-company method yields (counts only; never company facts)."""
+LESSON_DAYS = 30
+MAX_LESSONS = 200
 
-    def __init__(self, path: str | None = None):
+
+class MethodJournal:
+    """Cross-company memory of methods, never of companies.
+
+    ``stats``: yield per method. ``access``: how a known publisher or search provider last failed
+    (outcome code, count, last seen). Hosts outside the publisher lists, URLs, queries, names and
+    figures are refused, so nothing about a researched company can be carried to another one.
+    """
+
+    def __init__(self, path: str | None = None, *, today=None):
         self.path = path
+        self.today = today or date.today
         self.stats: dict[str, dict] = {}
+        self.access: dict[str, dict] = {}
         if path and os.path.exists(path):
             with open(path, encoding='utf-8') as fh:
-                self.stats = json.load(fh)
+                data = json.load(fh)
+            self.stats = data.get('methods', {}) if 'methods' in data else data  # older files held methods only
+            self.access = data.get('access', {})
         self.lock = threading.Lock()
+        self._expire()
+
+    def _expire(self):
+        cutoff = (self.today() - timedelta(days=LESSON_DAYS)).isoformat()
+        kept = sorted(((k, v) for k, v in self.access.items() if v['last'] >= cutoff), key=lambda kv: kv[1]['last'])
+        self.access = dict(kept[-MAX_LESSONS:])
 
     def record(self, method: str, *, attempts=0, successes=0, evidence_count=0):
         with self.lock:
@@ -337,19 +356,41 @@ class MethodJournal:
             s['successes'] += successes
             s['evidence'] += evidence_count
 
+    def learn(self, key: str, outcome: str | None, *, company_host: str = '') -> bool:
+        """Remember that a publisher or provider failed; ``outcome=None`` (it worked) clears the entry."""
+        provider = key in web.PROVIDERS
+        if not provider and (not web.known_publisher(key) or (company_host and web.family(key).endswith(company_host))):
+            return False
+        if outcome is not None and not re.fullmatch(r'[a-z][a-z0-9_]{2,40}', outcome):
+            return False
+        with self.lock:
+            if outcome is None:
+                self.access.pop(key, None)
+                return True
+            prior = self.access.get(key)
+            count = prior['count'] + 1 if prior and prior['outcome'] == outcome else 1
+            self.access[key] = {'outcome': outcome, 'count': count, 'last': self.today().isoformat()}
+        return True
+
     def save(self):
         if self.path:
             with self.lock:
+                self._expire()
                 tmp = self.path + '.tmp'
                 with open(tmp, 'w', encoding='utf-8') as fh:
-                    json.dump(self.stats, fh, sort_keys=True)
+                    json.dump({'methods': self.stats, 'access': self.access}, fh, sort_keys=True)
                 os.replace(tmp, self.path)
 
-    def lessons(self, limit: int = 10) -> list[str]:
+    def lessons(self, limit: int = 5, hosts=()) -> list[str]:
+        """At most ``limit`` lines: failing publishers among ``hosts`` first, then method yields, then the rest."""
         with self.lock:
-            rows = sorted(self.stats.items(), key=lambda kv: (-kv[1]['attempts'], kv[0]))[:limit]
-        return [f"{m}: {s['attempts']} tried, {s['successes']} produced candidates, {s['evidence']} accepted claims"
-                for m, s in rows if s['attempts']]
+            access = sorted(self.access.items(), key=lambda kv: (-kv[1]['count'], kv[0]))
+            rows = sorted(self.stats.items(), key=lambda kv: (-kv[1]['attempts'], kv[0]))
+        line = lambda k, v: f"{k}: {v['outcome']}, {v['count']} times, last {v['last']}"
+        relevant = [line(k, v) for k, v in access if k in hosts][:max(1, limit - 2)]
+        methods = [f"{m}: {s['attempts']} tried, {s['successes']} produced candidates, {s['evidence']} accepted claims"
+                   for m, s in rows if s['attempts']]
+        return (relevant + methods + [line(k, v) for k, v in access if k not in hosts])[:limit]
 
 
 # --------------------------------------------------------------------------- working memory
@@ -480,7 +521,8 @@ class Agent:
             'opened_sources': [{'source': s.sid, 'url': s.url, 'type': s.source_type, 'yielded': s.yielded}
                                for s in frontier.items.values() if s.status == 'opened'][-12:],
             'recent_actions': [{k: e[k] for k in ('turn', 'action', 'outcome')} for e in inv.journal[-10:]],
-            'lessons_from_previous_companies': self.journal.lessons(8),
+            'lessons_from_previous_companies': self.journal.lessons(5, {s.host for s in frontier.items.values() if s.status == 'pending'}),
+            'searches_done': [{'query': r['query'], 'outcome': r['outcome']} for r in inv.searches],
             'unclaimed_evidence': evidence.unclaimed(ledger, ctx) if ctx else [],
             'observations': inv.observations,
         }
@@ -635,6 +677,18 @@ class Agent:
             self.journal.record(f"search:{record['purpose'] or 'unspecified'}", attempts=1,
                                 successes=1 if record['locators'] else 0, evidence_count=record['evidence'])
             record['_journaled'] = True
+            for a in record['attempts']:
+                if a['provider'] and a['outcome'] in ('locators_found', 'empty'):
+                    self.journal.learn(a['provider'], None)
+                elif a['provider'] and (a['detail'] or '').startswith('http_'):
+                    self.journal.learn(a['provider'], a['detail'])
+        opened = {s.host for s in frontier.items.values() if s.status == 'opened'}
+        failed = {s.host: s.detail for s in frontier.items.values() if s.status == 'failed' and s.host not in opened
+                  and re.match(r'access_denied|robots_|http_202|host_closed|network_error|timeout', s.detail or '')}
+        for host in opened:
+            self.journal.learn(host, None)
+        for host, detail in failed.items():
+            self.journal.learn(host, detail, company_host=frontier.company_host)
         for s in frontier.items.values():
             if s.status in ('opened', 'failed'):
                 self.journal.record(f'open:{s.origin}:{s.source_type}', attempts=1,
@@ -665,6 +719,11 @@ class Agent:
                     obs = getattr(self, '_do_' + name)(inv, args, frontier, documents, ledger, ctx, fetcher, search, deadline)
                 except web.BudgetExhausted:
                     obs = {'action': name, 'outcome': 'request_budget_exhausted'}
+            if name == 'search_web' and obs.get('outcome') in ('quota_exhausted', 'provider_unavailable') and \
+                    key + ':retry' not in inv.action_hashes:
+                # It never ran, so asking once more later is not a repetition.
+                inv.action_hashes[key + ':retry'] = 1
+                inv.action_hashes.pop(key)
             obs.setdefault('action', name)
             progress = progress or bool(obs.pop('_progress', False))
             inv.journal.append({'turn': inv.turn, 'action': name, 'rationale': item['rationale'][:300],
@@ -708,6 +767,12 @@ class Agent:
         reason = web.query_scope(query, inv.company['company'], frontier.company_host)
         if reason:
             return {'outcome': 'policy_excluded', 'detail': reason}
+        signature = web.search_signature(query)
+        earlier = next((r for r in inv.searches if web.search_signature(r['query']) == signature and
+                        any(a['outcome'] in ('locators_found', 'empty') for a in r['attempts'])), None)
+        if earlier:
+            return {'outcome': 'near_duplicate', 'detail': f"same search as {earlier['qid']} ({earlier['outcome']}); "
+                    'change the source type, name variant or publisher'}
         rows, attempts, outcome = search.search(query, inv.company['company'], deadline, self.clock)
         record = {'qid': qid, 'query': query, 'purpose': args.get('purpose'), 'outcome': outcome,
                   'attempts': attempts, 'locators': [], 'excluded': 0, 'duplicates': 0, 'evidence': 0}

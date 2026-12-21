@@ -558,6 +558,21 @@ def query_scope(query: str, company: str, website_host: str) -> str | None:
     return None
 
 
+SEARCH_FILLER = {'or', 'and', 'the', 'of', 'in', 'a', 'for', 'ireland', 'ltd', 'limited', 'dac', 'plc', 'uc', 'clg', 'company'}
+
+
+def search_signature(query: str) -> frozenset:
+    """What a query asks for, ignoring word order, OR, legal suffixes, 'Ireland' and years."""
+    words = re.findall(r'[^\W_]+', query.casefold())
+    return frozenset(w for w in words if w not in SEARCH_FILLER and not re.fullmatch(r'(?:19|20)\d\d', w))
+
+
+def known_publisher(hostname: str) -> bool:
+    """Public registers, news titles and data aggregators: hosts whose name says nothing about a researched company."""
+    h = family(hostname)
+    return h.endswith(GOVERNMENT_SUFFIX) or _matches(h, GOVERNMENT | NEWS | AGGREGATORS)
+
+
 @dataclass
 class SearchRecord:
     qid: str

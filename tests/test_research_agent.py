@@ -865,3 +865,79 @@ def test_new_method_rules_are_in_the_prompt_with_a_new_version():
     assert d.receipt()['version'].endswith('.2') and d.receipt()['prompt_version'].endswith('v3.2')
     for rule in ('unclaimed_evidence', 'Rewording the same search', 'failed twice', 'If search is unavailable', 'names\n  the company'):
         assert rule in d.system_prompt
+
+
+class QuotaSearch(FakeSearch):
+    """First call finds the quota exhausted; later calls return nothing."""
+    def search(self, query, company, deadline, clock):
+        self.queries.append(query)
+        outcome = 'quota_exhausted' if len(self.queries) == 1 else 'empty'
+        return [], [{'provider': 'parallel', 'outcome': outcome, 'detail': None}], outcome
+
+
+def test_reworded_searches_are_refused_before_using_quota(approval):
+    search = QuotaSearch()
+    find = lambda q: {'actions': [act('search_web', query=q, purpose='revenue')]}
+    seen = []
+    agent = make_agent(approval, [find('"Example Foods" turnover OR revenue'), find('"Example Foods" turnover OR revenue'),
+                                  find('Example Foods Ltd revenue turnover Ireland 2024'), find('"Example Foods" annual report'),
+                                  {'actions': [act('finish_company', reason='sources_exhausted', qualification='unknown')]}],
+                       seen=seen)
+    agent.search_factory = lambda: search
+    inv = agent.investigate(COMPANY)
+    assert [e['outcome'] for e in inv.journal][:4] == ['quota_exhausted', 'empty', 'near_duplicate', 'empty']
+    assert len(search.queries) == 3 and len(inv.searches) == 3
+    assert [s['outcome'] for s in json.loads(seen[-1]['messages'][1]['content'])['searches_done']] == \
+        ['quota_exhausted', 'empty', 'empty']
+
+
+def test_lessons_survive_restart_expire_and_keep_the_prompt_size_constant(tmp_path):
+    path, day = str(tmp_path / 'journal.json'), [date(2026, 12, 1)]
+    j = research.MethodJournal(path, today=lambda: day[0])
+    for i in range(300):
+        j.learn(f'office{i}.gov.ie', 'robots_timeout')
+    j.learn('core.cro.ie', 'access_denied_403')
+    j.learn('core.cro.ie', 'access_denied_403')
+    j.record('search:revenue', attempts=3, successes=2, evidence_count=1)
+    j.save()
+    again = research.MethodJournal(path, today=lambda: day[0])
+    lines = again.lessons(5, {'core.cro.ie'})
+    assert lines[0] == 'core.cro.ie: access_denied_403, 2 times, last 2026-12-01' and len(lines) == 5
+    assert any(l.startswith('search:revenue') for l in lines) and len(again.access) == research.MAX_LESSONS
+    again.learn('core.cro.ie', None)
+    assert 'core.cro.ie' not in again.access
+    day[0] = date(2027, 1, 15)
+    assert not research.MethodJournal(path, today=lambda: day[0]).access
+    old = tmp_path / 'old.json'
+    old.write_text(json.dumps({'search:revenue': {'attempts': 1, 'successes': 1, 'evidence': 0}}))
+    assert research.MethodJournal(str(old)).stats['search:revenue']['attempts'] == 1
+
+
+def test_lessons_refuse_company_data():
+    j = research.MethodJournal()
+    for key in ('examplefoods.ie', 'www.rival-dairies.ie', 'Example Foods Ltd', 'https://core.cro.ie/company/1234'):
+        assert not j.learn(key, 'robots_timeout')
+    assert not j.learn('core.cro.ie', 'Turnover was 12.4 million') and not j.access
+    assert not j.learn('irishtimes.com', 'robots_timeout', company_host='irishtimes.com')
+
+
+def test_agent_stores_publisher_failures_but_nothing_about_the_company(approval, tmp_path):
+    path = str(tmp_path / 'journal.json')
+
+    class Filings(FakeSearch):
+        def search(self, query, company, deadline, clock):
+            rows = [{'url': u, 'title': 't', 'snippet': ''} for u in
+                    ('https://core.cro.ie/filing/1', 'https://rival-dairies.ie/about')]
+            return rows, [{'provider': 'parallel', 'outcome': 'locators_found', 'detail': None}], 'locators_found'
+    agent = make_agent(approval, [
+        {'actions': [act('search_web', query='Example Foods accounts', purpose='revenue')]},
+        lambda u: {'actions': [act('open_page', source=c['source']) for c in obs(u, 'search_web')['candidates']]},
+        {'actions': [act('finish_company', reason='sources_exhausted', qualification='unknown')]}],
+        journal=research.MethodJournal(path))
+    agent.search_factory = Filings
+    agent.fetch_transport = _scripted_fetch({'https://core.cro.ie/robots.txt': [AccessDenied(403)],
+                                             'https://rival-dairies.ie/robots.txt': [AccessDenied(403)]}, [])
+    agent.investigate(COMPANY)
+    stored = open(path).read()
+    assert json.loads(stored)['access'].keys() == {'core.cro.ie'}
+    assert 'example' not in stored.casefold() and 'rival' not in stored
