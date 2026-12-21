@@ -1,4 +1,5 @@
 """Research agent (W01-W12) regression tests. Synthetic companies only."""
+import dataclasses
 import hashlib
 import json
 from datetime import date
@@ -780,3 +781,62 @@ def test_partial_document_is_announced_to_the_model(approval):
     fetcher = web.Fetcher(approval, deadline=1e9, sleep=lambda s: None,
                           transport=_scripted_fetch({ROBOTS: [ALLOW], SITE + 'report.pdf': [_pdf(60)]}, []))
     assert '60-page' in agent._open(inv, source, frontier, {}, fetcher, 1e9, [])['partial']
+
+
+def test_figure_seen_early_stays_visible_until_claimed_and_other_companies_are_not_listed(approval):
+    pages = {**PAGES, 'https://news.example-press.ie/business/example-foods-results':
+             b'<html><head><title>Cork firms</title></head><body><article><p>Example Foods reported turnover of '
+             b'\xe2\x82\xac12.4 million for 2024.</p><p>Rival Dairies reported turnover of \xe2\x82\xac90 million for 2024.</p>'
+             b'<p>Example Foods expects turnover to reach \xe2\x82\xac20 million.</p></article></body></html>'}
+    states = []
+    note = lambda reply: lambda u: (states.append(u), reply)[1]
+    idle = lambda i: note({'actions': [act('change_strategy', strategy=f'plan {i}')]})
+    replies = [note({'actions': [act('search_web', query='Example Foods turnover', purpose='revenue')]}),
+               lambda u: {'actions': [act('open_page', source=obs(u, 'search_web')['candidates'][0]['source'])]},
+               idle(1), idle(2),
+               lambda u: (states.append(u), {'actions': [act('propose_claim', claims=[
+                   {'field': 'revenue', 'source': u['unclaimed_evidence'][0]['source'],
+                    'passage': u['unclaimed_evidence'][0]['passage'],
+                    'quote': 'Example Foods reported turnover of €12.4 million for 2024.', 'value': 12.4}])]})[1],
+               note({'actions': [act('finish_company', reason='sources_exhausted', qualification='provisional')]})]
+    agent = make_agent(approval, replies)
+    agent.fetch_transport = fetch_factory(pages)
+    inv = agent.investigate(COMPANY)
+    assert inv.termination['reason'] == 'finished' and len(inv.ledger['claims']) == 1
+    lists = [[r['untrusted_text'] for r in s['unclaimed_evidence']] for s in states]
+    expected = ['Example Foods reported turnover of €12.4 million for 2024.']
+    assert lists == [[], expected, expected, expected, []]
+
+
+def test_unclaimed_evidence_is_bounded_and_ignores_herbs():
+    text = '</p><p>'.join(f'In {y} Example Foods employed {y - 1900} people at its sites.' for y in range(1995, 2020))
+    ctx = _ctx(text)
+    rows = evidence.unclaimed(evidence.Ledger(), ctx)
+    assert len(rows) == 2 and all(len(r['untrusted_text']) <= 240 for r in rows)
+    assert evidence.unclaimed(evidence.Ledger(), _ctx('Example Foods sells sage and onion stuffing to retailers')) == []
+    assert evidence.unclaimed(evidence.Ledger(), _ctx('Example Foods implemented Sage software last year'))[0]['field'] == 'erp_system'
+
+
+def test_more_page_text_is_shown_within_the_same_token_and_cost_limits(approval):
+    long = {**PAGES}
+    body = ''.join(f'<p>Statement {i} about Example Foods products, markets, customers and its plant in County Cork, '
+                   f'with further detail on supply number {i}.</p>' for i in range(200))
+    urls = [SITE + f'p{i}/' for i in range(3)]
+    for u in urls:
+        long[u] = f'<html><body><main>{body}</main></body></html>'.encode()
+    seen = []
+    agent = make_agent(approval, [{'actions': [act('open_page', url=urls[0])]},
+                                  {'actions': [act('open_page', url=urls[1]), act('open_page', url=urls[2])]}],
+                       seen=seen, limits=research.Limits(model_calls=3, context_tokens=32768))
+    agent.fetch_transport = fetch_factory(long)
+    agent.provider = dataclasses.replace(agent.provider, input_price=1.32, output_price=3.96)
+    inv = agent.investigate(COMPANY)
+    states = [json.loads(b['messages'][1]['content']) for b in seen]
+    size = lambda s: [sum(len(p['text']) for p in o['untrusted_passages']) for o in s['observations']]
+    assert 3200 < size(states[1])[0] <= 6000 and 9000 < sum(size(states[2])) <= 12000
+    assert all(o['passages_not_shown'] == o['passage_count'] - len(o['untrusted_passages'])
+               for s in states[1:] for o in s['observations'])
+    assert inv.termination['reason'] == 'model_call_limit' and not inv.model_failures
+    for b in seen:
+        tokens = sum(research.estimate_tokens(m['content']) for m in b['messages'])
+        assert tokens * 1.32e-6 + b['max_tokens'] * 3.96e-6 <= 0.03

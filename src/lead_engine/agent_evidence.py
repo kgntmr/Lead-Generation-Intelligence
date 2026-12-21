@@ -331,6 +331,7 @@ class Context:
     documents: dict          # sid -> agent_content.Document
     sources: dict            # sid -> agent_web.Source
     today: date = field(default_factory=date.today)
+    figures: dict = field(default_factory=dict)  # sid -> candidate lines, computed once per document
 
 
 def _correction(reason, name, before, after):
@@ -480,6 +481,65 @@ def validate(claim: dict, ctx: Context):
         'corroborations': [], 'conflicts': [],
     })
     return rec, None
+
+
+GENERIC_PRODUCT = {'SAP', 'Oracle', 'Sage', 'Workday', 'Infor'}
+SYSTEM_WORDS = re.compile(r'\berp\b|software|\bsystems?\b|implement|accounting|integrat|migrat', re.I)
+
+
+def _candidates(sid: str, ctx: Context) -> list:
+    """Passages of one opened source that state a headcount, turnover or ERP product about the company."""
+    doc, source, out = ctx.documents[sid], ctx.sources[sid], []
+    variants = name_variants(ctx.company, ctx.aliases, ctx.company_host)
+    for p in doc.passages:
+        text = p['text']
+        if source.source_type != 'first_party' and \
+                not identity(' '.join((text, p.get('heading') or '', doc.title or '')), variants):
+            continue
+        found = []
+        if not FORECAST.search(text):
+            found += [('employees', f['start'], f['number']) for f in employee_figures(text)
+                      if not (f['basis'] == 'jobs' and JOB_CREATION.search(f['before'][-50:]))][:1]
+            found += [('revenue', f['start'], f['amount']) for f in money_figures(text) if f['currency']][:1]
+        product, match = _product(_ERP, None, text)
+        if match and (product not in GENERIC_PRODUCT or SYSTEM_WORDS.search(text)):
+            found.append(('erp_system', match.start(), product))
+        for name, start, value in found:
+            begin = max(0, min(start - 120, len(text) - 240))
+            out.append({'field': name, 'source': sid, 'passage': p['id'], 'value': value,
+                        'text': text[begin:begin + 240].strip()})
+    return out
+
+
+def unclaimed(ledger: Ledger, ctx: Context, limit: int = 6) -> list:
+    """Evidence already read but neither claimed nor rejected. Code only points at it; the model decides."""
+    judged = {(r['field'], r['source'], r['passage']) for r in ledger.rejected}
+    known = set()
+    for c in ledger.claims:
+        for p in (c['provenance'], *c['corroborations']):
+            judged.add((c['field'], p['source'], p['passage']))
+            known |= {(c['field'], p['source'], v) for v in (c['value'], c['lower'], c['upper'], c['product']) if v is not None}
+            if c['qualifier'] == 'more_than' and c['lower'] is not None:
+                known.add((c['field'], p['source'], c['lower'] - 1))
+    rows, seen = [], set()
+    for sid in ctx.documents:
+        if sid not in ctx.figures:
+            ctx.figures[sid] = _candidates(sid, ctx)
+        for row in ctx.figures[sid]:
+            same = (row['field'], sid, row['value'])
+            if (row['field'], sid, row['passage']) not in judged and same not in known and same not in seen:
+                seen.add(same)
+                rows.append(row)
+    missing = open_gaps(gaps(ledger))
+    order = {'first_party': 0, 'government': 0, 'news': 1, 'case_study': 1, 'other': 2, 'aggregator': 3}
+    rows.sort(key=lambda r: (r['field'] not in missing, order.get(ctx.sources[r['source']].source_type, 2)))
+    shown, counts = [], {}
+    for r in rows:
+        k = (r['field'], r['source'])
+        counts[k] = counts.get(k, 0) + 1
+        if counts[k] <= 2 and len(shown) < limit:  # one long report may not crowd out every other source
+            shown.append({'field': r['field'], 'source': r['source'], 'passage': r['passage'], 'untrusted_text': r['text']})
+    return shown
 
 
 def claim_key(c: dict):

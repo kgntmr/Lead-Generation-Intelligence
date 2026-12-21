@@ -22,6 +22,8 @@ from .discovery_scope import clean_url
 MAX_PASSAGES = 600
 MAX_PASSAGE = 700
 MAX_LINKS = 300
+PAGE_TEXT = 6000    # passage characters shown from one page
+TURN_TEXT = 12000   # and from all pages read in one turn
 EMAIL = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
 PHONE = re.compile(r'(?<![\w€£$.,])(?:\+\d{1,3}[\s().-]*\(?\d{1,4}\)?|\(?0\d{1,4}\)?)[\s.-]*\d{2,4}[\s.-]?\d{3,4}(?![\w%])')
 BOILERPLATE = re.compile(r'(?:^|[\s_-])(cookie|consent|gdpr|navbar|nav|menu|breadcrumbs?|share|social|newsletter|subscribe|popup|modal|sidebar|widget|skip-link|search-form)(?:$|[\s_-])', re.I)
@@ -304,7 +306,7 @@ def relevance(passage: dict, gaps, company_tokens=()) -> float:
     return score
 
 
-def ranked(document: Document, gaps, company_tokens=(), limit=8, max_chars=3200):
+def ranked(document: Document, gaps, company_tokens=(), limit=40, max_chars=PAGE_TEXT):
     """Most relevant passages first, without dropping the rest from the store."""
     scored = sorted(document.passages, key=lambda p: (-relevance(p, gaps, company_tokens), int(p['id'][1:])))
     shown, total = [], 0
@@ -316,7 +318,7 @@ def ranked(document: Document, gaps, company_tokens=(), limit=8, max_chars=3200)
     return sorted(shown, key=lambda p: int(p['id'][1:]))
 
 
-def search_passages(document: Document, keyword: str | None, offset: int = 0, limit: int = 8, max_chars=3200):
+def search_passages(document: Document, keyword: str | None, offset: int = 0, limit: int = 40, max_chars=PAGE_TEXT):
     pool = document.passages
     if keyword:
         k = keyword.casefold()

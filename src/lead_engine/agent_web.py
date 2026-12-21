@@ -338,6 +338,7 @@ class Fetcher:
         self.reports: dict[str, dict] = {}     # exact host -> why its robots step ended as it did
         self.twins: dict[str, str] = {}        # unreachable company host -> working www/apex twin
         self.denials: dict[str, int] = {}
+        self.page_text = content.PAGE_TEXT     # passage characters one page may show this turn
         self.timeout = None
         self.sitemaps: dict[str, list] = {}
         self.delays: dict[str, float] = {}

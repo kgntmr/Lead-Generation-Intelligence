@@ -454,7 +454,7 @@ class Agent:
                 'searches_left': self.limits.searches - len(inv.searches),
                 'seconds_left': max(0, int(deadline - self.clock()))}
 
-    def _state_message(self, inv, frontier, ledger, deadline) -> str:
+    def _state_message(self, inv, frontier, ledger, deadline, ctx=None) -> str:
         left = self._limits_left(inv, deadline)
         gap_state = evidence.gaps(ledger, inv.existing)
         frontier.rescore(evidence.open_gaps(gap_state))
@@ -481,6 +481,7 @@ class Agent:
                                for s in frontier.items.values() if s.status == 'opened'][-12:],
             'recent_actions': [{k: e[k] for k in ('turn', 'action', 'outcome')} for e in inv.journal[-10:]],
             'lessons_from_previous_companies': self.journal.lessons(8),
+            'unclaimed_evidence': evidence.unclaimed(ledger, ctx) if ctx else [],
             'observations': inv.observations,
         }
         text = json.dumps(state, ensure_ascii=False, separators=(',', ':'))
@@ -491,6 +492,7 @@ class Agent:
             passages = biggest.get('untrusted_passages')
             if passages and len(passages) > 1:
                 passages.pop()
+                biggest['passages_not_shown'] = biggest.get('passages_not_shown', 0) + 1
             else:
                 state['observations'].remove(biggest)
             text = json.dumps(state, ensure_ascii=False, separators=(',', ':'))
@@ -548,7 +550,7 @@ class Agent:
                 if inv.model_calls >= self.limits.model_calls:
                     self._terminate(inv, 'model_call_limit')
                     break
-                user = self._state_message(inv, frontier, ledger, deadline)
+                user = self._state_message(inv, frontier, ledger, deadline, ctx)
                 repair = inv.malformed_in_a_row > 0
                 reply = model.complete(self.discipline.system_prompt, user, deadline=deadline,
                                             call_id=f'{inv.investigation_id}:{inv.model_calls + 1}')
@@ -643,6 +645,8 @@ class Agent:
     def _execute(self, inv, actions, frontier, documents, ledger, ctx, fetcher, search, deadline, stop, guard):
         observations = []
         progress = False
+        reads = sum(a['action'] in ('open_page', 'read_document', 'inspect_evidence') for a in actions)
+        fetcher.page_text = min(content.PAGE_TEXT, content.TURN_TEXT // max(reads, 1))
         for item in actions:
             if stop() or not guard():
                 observations.append({'action': item['action'], 'outcome': 'skipped', 'detail': 'interrupted'})
@@ -786,12 +790,13 @@ class Agent:
         frontier.rescore(gaps_open)
         added.sort(key=lambda s: -s.score)
         tokens = [t for t in evidence.name_variants(inv.company['company'], inv.company.get('aliases') or ())]
-        shown = content.ranked(doc, gaps_open, tokens)
+        shown = content.ranked(doc, gaps_open, tokens, max_chars=fetcher.page_text)
         return {'outcome': 'retrieved', 'source': source.sid, 'url': source.url, 'kind': doc.kind,
                 'untrusted_title': doc.title or None, 'published': doc.published,
                 **({'partial': f'only the first pages of a {doc.pages_total}-page document could be read'}
                    if doc.pages_total else {}),
-                'passage_count': len(doc.passages), 'untrusted_passages': _untrusted(shown),
+                'passage_count': len(doc.passages), 'passages_not_shown': len(doc.passages) - len(shown),
+                'untrusted_passages': _untrusted(shown),
                 'more': 'inspect_evidence(source, keyword|offset) shows passages not listed here.',
                 'new_link_candidates': len(added),
                 'top_links': [{'source': s.sid, 'type': s.source_type, 'url': s.url,
@@ -861,13 +866,15 @@ class Agent:
                 rows.append({'url': link['url'][:200], 'excluded': status.split(':', 1)[1]})
         return {'outcome': 'ok', 'links_matching': len(links), 'links': rows[:20]}
 
-    def _do_inspect_evidence(self, inv, args, frontier, documents, ledger, *rest):
+    def _do_inspect_evidence(self, inv, args, frontier, documents, ledger, ctx, fetcher, *rest):
         source = frontier.get(args['source'])
         if source is None or source.status != 'opened':
             return {'outcome': 'source_not_retrieved'}
-        window, total = content.search_passages(documents[source.sid], args.get('keyword'), args.get('offset', 0))
+        window, total = content.search_passages(documents[source.sid], args.get('keyword'), args.get('offset', 0),
+                                                max_chars=fetcher.page_text)
         return {'outcome': 'ok' if window else 'no_matching_passages', 'source': source.sid, 'matching': total,
-                'offset': args.get('offset', 0), 'untrusted_passages': _untrusted(window), '_progress': bool(window)}
+                'offset': args.get('offset', 0), 'passages_not_shown': max(0, total - args.get('offset', 0) - len(window)),
+                'untrusted_passages': _untrusted(window), '_progress': bool(window)}
 
     def _do_propose_claim(self, inv, args, frontier, documents, ledger, ctx, *rest):
         results = []
