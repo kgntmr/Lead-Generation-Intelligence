@@ -301,10 +301,11 @@ class Records:
         return found[:limit]
 
     def cases(self, variants, limit=3):
-        """Reseller customer pages whose title or address names the company."""
+        """Reseller customer pages whose title or address names the company. Addresses are always lower case,
+        so they are capitalised first: a shortened name counts only where it is written as a name."""
         rows = self._rows('SELECT url,title,reseller FROM cases ORDER BY url')
         return [dict(zip(('url', 'title', 'reseller'), r)) for r in rows
-                if evidence.identity(r[1] + ' | ' + re.sub(r'[-_/]+', ' ', httpx.URL(r[0]).path), variants)][:limit]
+                if evidence.identity(r[1] + ' | ' + re.sub(r'[-_/]+', ' ', httpx.URL(r[0]).path).title(), variants)][:limit]
 
     def documents(self, names):
         """Official records of one company as readable documents: [(url, label, Document)]."""

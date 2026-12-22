@@ -1075,7 +1075,7 @@ AWARDS = ('Tender ID,Contracting Authority,Tender/Contract Name,Award Published,
 def store(tmp_path):
     def cases(db):
         db.executemany('INSERT INTO cases VALUES(?,?,?,?)', [
-            ('https://reseller.example.com/case-studies/example-foods/', 'Example Foods | example foods', 'Good', '2026-12-22'),
+            ('https://reseller.example.com/case-studies/example-foods/', 'example foods', 'Good', '2026-12-22'),
             ('https://reseller.example.com/case-studies/other-bakery/', 'Other Bakery | other bakery', 'Good', '2026-12-22')])
         return {'pages': 2}
     register = tmp_path / 'companies.csv'
@@ -1097,6 +1097,11 @@ def test_register_matches_only_one_active_company_with_the_exact_name(store):
     assert store.company(['Keystone']) is None              # one bare word could be anyone
     assert store.company(['Keystone Ltd'])['number'] == '105'
     assert b'Private Road' not in store.path.read_bytes()
+
+
+def test_a_shortened_company_name_is_found_in_a_lower_case_address(store):
+    page = store.cases(evidence.name_variants('Example Foods (Intl) Limited'))
+    assert [p['url'] for p in page] == ['https://reseller.example.com/case-studies/example-foods/']
 
 
 def test_a_failed_refresh_keeps_the_previous_rows_of_that_source(store):
