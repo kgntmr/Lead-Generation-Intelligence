@@ -117,22 +117,42 @@ def _words(text: str) -> str:
     return ' ' + re.sub(r'[^a-z0-9áéíóú]+', ' ', text).strip() + ' '
 
 
+class ProperName(str):
+    """A shortened name made of ordinary words: it counts only where the page writes it capitalised."""
+
+
 def name_variants(company: str, aliases=(), host: str = '') -> list[str]:
     out = []
     for name in (company, *aliases):
         tokens = [t for t in _words(name).split() if t not in SUFFIXES]
         if tokens and len(' '.join(tokens)) >= 3:
             out.append(' '.join(tokens))
+        if len(tokens) >= 3 and tokens[-1] in ('intl', 'international'):
+            out.append(ProperName(' '.join(tokens[:-1])))
     stem = (host or '').removeprefix('www.').split('.')[0]
     if len(stem) >= 4:
         out.append(stem)
+        if len(_words(stem).split()) >= 2:
+            out.append(ProperName(_words(stem).strip()))
     return list(dict.fromkeys(out))
+
+
+def _written_as_name(text: str, name: str) -> bool:
+    words = [r'(?:and|&)' if t == 'and' else re.escape(t) for t in name.split()]
+    for m in re.finditer(r'(?<!\w)' + r'[\s-]+'.join(f'({w})' for w in words) + r'(?!\w)', text, re.I):
+        if not any(g[0].islower() for g in m.groups() if g.casefold() != 'and'):
+            return True
+    return False
 
 
 def identity(text: str, variants) -> bool:
     w = _words(text)
     compact = w.replace(' ', '')
     for v in variants:
+        if isinstance(v, ProperName):
+            if _written_as_name(text, v):
+                return True
+            continue
         if ' ' + v + ' ' in w:
             return True
         if ' ' not in v and len(v) >= 5 and v in compact:
@@ -343,6 +363,17 @@ def _reject(claim, reason, detail=None):
                   'reason': reason, 'detail': detail}
 
 
+def _without_wrong_ending(quote: str, passage: dict | None, document):
+    """(quote, passages) when only the closing punctuation differs from the page; every word and number matches."""
+    trimmed = quote.strip(' "\'').rstrip(' .,;:')
+    if len(norm(trimmed)) < 8:
+        return None, []
+    ending = re.compile(re.escape(norm(trimmed)) + r'\s*(?:[.,;:](?!\d)|$)')
+    if passage is not None and ending.search(norm(passage['text'])):
+        return trimmed, [passage]
+    return trimmed, [p for p in document.passages if ending.search(norm(p['text']))]
+
+
 def validate(claim: dict, ctx: Context):
     """Returns (accepted_claim or None, rejection or None). Pure and deterministic."""
     field_name = claim.get('field')
@@ -360,12 +391,18 @@ def validate(claim: dict, ctx: Context):
     if passage is None or quote not in norm(passage['text']):
         # Right quote, wrong passage id: cite the one passage of this source that holds the exact quote.
         holders = [p for p in document.passages if quote in norm(p['text'])]
+        if not holders:
+            trimmed, holders = _without_wrong_ending(claim['quote'], passage, document)
+            if len(holders) == 1:
+                corrections.append(_correction('quote_punctuation', 'quote', claim['quote'][-20:], trimmed[-20:]))
+                claim, quote = {**claim, 'quote': trimmed}, norm(trimmed)
         if len(holders) > 1:
             return _reject(claim, 'quote_in_several_passages', [p['id'] for p in holders[:5]])
         if not holders:
             return _reject(claim, 'passage_not_found' if passage is None else 'quote_not_in_passage')
         passage = holders[0]
-        corrections.append(_correction('passage_from_quote', 'passage', claim.get('passage'), passage['id']))
+        if passage['id'] != claim.get('passage'):
+            corrections.append(_correction('passage_from_quote', 'passage', claim.get('passage'), passage['id']))
     if '[redacted' in quote:
         return _reject(claim, 'quote_contains_redacted_personal_data')
     variants = name_variants(ctx.company, ctx.aliases, ctx.company_host)

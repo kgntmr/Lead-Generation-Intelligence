@@ -961,3 +961,31 @@ def test_case_filter_runs_after_the_full_cohort_check(monkeypatch):
     monkeypatch.setenv('KW_RESEARCH_CASES', 'C04')
     with pytest.raises(SystemExit):
         bench.cohort()
+
+
+def test_wrong_closing_punctuation_is_corrected_but_words_and_numbers_must_match():
+    page = 'Example Foods employs 85 people, with a turnover of €15.5 million in 2023, most of it from exports.'
+    rec, rej = evidence.validate(claim(field='employees', quote='Example Foods employs 85 people.', value=85), _ctx(page))
+    assert rej is None and rec['provenance']['quote'] == 'Example Foods employs 85 people'
+    assert [c['reason'] for c in rec['corrections']] == ['quote_punctuation']
+    for quote in ('Example Foods employs 86 people.', 'Example Foods employs 85 staff.', 'with a turnover of €15,',
+                  'Example Foods employs 85 people, with a turnover.'):
+        _, rej = evidence.validate(claim(field='employees', quote=quote, value=85), _ctx(page))
+        assert rej['reason'] == 'quote_not_in_passage', quote
+    elsewhere = 'Our bakery range is made in Cork.</p><p>' + page
+    rec, _ = evidence.validate(claim(field='employees', quote='Example Foods employs 85 people.', value=85), _ctx(elsewhere))
+    assert [c['reason'] for c in rec['corrections']] == ['quote_punctuation', 'passage_from_quote']
+    twice = elsewhere + '</p><p>Again: Example Foods employs 85 people, as stated.'
+    _, rej = evidence.validate(claim(field='employees', quote='Example Foods employs 85 people.', value=85), _ctx(twice))
+    assert rej['reason'] == 'quote_in_several_passages'
+
+
+def test_shortened_company_names_count_only_when_written_as_a_name():
+    v = evidence.name_variants('Example Foods Intl Ltd')
+    for text in ('Example Foods employs 85', 'EXAMPLE Foods is a maker', "Example Foods International's plant", 'the Example Foods Intl site'):
+        assert evidence.identity(text, v), text
+    for text in ('an example foods page', 'Example foods for lunch', 'Rival Dairies employs 85', 'Example. Foods'):
+        assert not evidence.identity(text, v), text
+    assert evidence.name_variants('Acme International') == ['acme international']
+    hyphen = evidence.name_variants('EFI Holdings Ltd', host='example-foods.com')
+    assert evidence.identity('Example Foods grew', hyphen) and not evidence.identity('for example foods grew', hyphen)
