@@ -51,6 +51,26 @@ class Provider:
     input_price: float | None = None  # USD per million tokens, operator declared
     output_price: float | None = None
     max_cost: float | None = None  # USD per call, operator declared
+    agent: dict | None = None  # research-agent settings; ignored by the Studio planner
+
+AGENT_KEYS={'max_output_tokens','context_length','timeout_s','thinking','reasoning_effort','cached_input_price',
+            'json_mode','temperature'}
+
+def agent_settings(value):
+    """Optional research-agent limits. The Studio 1200-token planner limit is unchanged."""
+    if value is None:return None
+    if not isinstance(value,dict) or set(value)-AGENT_KEYS:raise ValueError('Invalid agent configuration')
+    d={'max_output_tokens':4096,'context_length':32768,'timeout_s':90,'thinking':'omit','reasoning_effort':None,
+       'cached_input_price':None,'json_mode':True,'temperature':None,**value}
+    num=lambda v,lo,hi:type(v) in (int,float) and not isinstance(v,bool) and math.isfinite(v) and lo<=v<=hi
+    if (type(d['max_output_tokens']) is not int or not 256<=d['max_output_tokens']<=8192 or
+        type(d['context_length']) is not int or not 4096<=d['context_length']<=131072 or
+        not num(d['timeout_s'],5,120) or d['thinking'] not in ('omit','disabled','enabled') or
+        d['reasoning_effort'] not in (None,'low','medium','high','max') or
+        (d['cached_input_price'] is not None and not num(d['cached_input_price'],0,10000)) or
+        type(d['json_mode']) is not bool or (d['temperature'] is not None and not num(d['temperature'],0,2))):
+        raise ValueError('Invalid agent configuration')
+    return d
 
 def providers(*, local=False):
     """Only operator-configured destinations; missing secrets disable a provider."""
@@ -59,7 +79,7 @@ def providers(*, local=False):
     result = {}
     for p in raw:
         required={'id','label','base_url','model','key_env'}
-        optional={'context_length','max_output_tokens','capabilities','input_price','output_price','max_cost'}
+        optional={'context_length','max_output_tokens','capabilities','input_price','output_price','max_cost','agent'}
         if not isinstance(p,dict) or not required<=set(p) or set(p)-required-optional: raise ValueError('Invalid provider configuration')
         if any(not isinstance(p[k],str) or len(p[k])>240 for k in required): raise ValueError('Invalid provider configuration')
         ctx=p.get('context_length',8192); out=p.get('max_output_tokens',1200)
@@ -79,7 +99,8 @@ def providers(*, local=False):
             raise ValueError('Invalid provider configuration')
         key=os.getenv(p['key_env'])
         if key or (local and u.scheme=='http'):
-            result[p['id']]=Provider(p['id'],p['label'],p['base_url'].rstrip('/'),p['model'],key or '',ctx,out,tuple(sorted(caps)),*prices)
+            result[p['id']]=Provider(p['id'],p['label'],p['base_url'].rstrip('/'),p['model'],key or '',ctx,out,tuple(sorted(caps)),*prices,
+                                     agent_settings(p.get('agent')))
     return result
 
 def expected(row):

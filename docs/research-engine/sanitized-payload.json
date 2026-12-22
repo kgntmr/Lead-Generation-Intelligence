@@ -1,0 +1,194 @@
+{
+  "note": "Sanitized request payload from the synthetic test company (tests/test_research_agent.py). The user message is shown parsed; on the wire it is compact JSON. No real company, credential or private result.",
+  "request": {
+    "model": "model-x",
+    "stream": false,
+    "max_tokens": 4096,
+    "messages": [
+      {
+        "role": "system",
+        "content": "<system prompt: 29381 characters, sha256 80bd8b3058ce0910b5963cb35ab5ccfe7fcd6f8c13a47be841c074f6749b8f77; rendered by agent_discipline.build(\"company_qualification\") from src/lead_engine/research/>"
+      },
+      {
+        "role": "user",
+        "content": {
+          "turn": 3,
+          "limits": {
+            "model_calls_left": 12,
+            "pages_left": 28,
+            "searches_left": 9,
+            "seconds_left": 599
+          },
+          "notes": [],
+          "company": {
+            "company": "Example Foods Ltd",
+            "website": "https://examplefoods.ie/",
+            "sector": "food"
+          },
+          "gaps": {
+            "employees": "missing",
+            "revenue": "missing",
+            "erp_system": "missing",
+            "reporting_technology": "missing",
+            "business_activity": "missing",
+            "company_relationship": "missing",
+            "historical_change": "missing"
+          },
+          "claims": [],
+          "frontier": [
+            {
+              "source": "S3",
+              "type": "other",
+              "origin": "search",
+              "document": false,
+              "url": "https://news.example-press.ie/business/example-foods-results",
+              "untrusted_title": "Example Foods posts growth",
+              "untrusted_snippet": "turnover"
+            }
+          ],
+          "opened_sources": [
+            {
+              "source": "S1",
+              "url": "https://examplefoods.ie/",
+              "type": "first_party",
+              "yielded": 0
+            },
+            {
+              "source": "S2",
+              "url": "https://examplefoods.ie/about-us/",
+              "type": "first_party",
+              "yielded": 0
+            }
+          ],
+          "recent_actions": [
+            {
+              "turn": 1,
+              "action": "open_page",
+              "outcome": "retrieved"
+            },
+            {
+              "turn": 2,
+              "action": "open_page",
+              "outcome": "retrieved"
+            },
+            {
+              "turn": 2,
+              "action": "search_web",
+              "outcome": "locators_found"
+            }
+          ],
+          "lessons_from_previous_companies": [],
+          "observations": [
+            {
+              "outcome": "retrieved",
+              "source": "S2",
+              "url": "https://examplefoods.ie/about-us/",
+              "kind": "html",
+              "untrusted_title": null,
+              "published": null,
+              "passage_count": 2,
+              "untrusted_passages": [
+                {
+                  "id": "P1",
+                  "page": null,
+                  "heading": "Our story",
+                  "text": "The company employed more than 80 people in 2023."
+                },
+                {
+                  "id": "P2",
+                  "page": null,
+                  "heading": "Our story",
+                  "text": "Contact [email] or [phone]."
+                }
+              ],
+              "more": "inspect_evidence(source, keyword|offset) shows passages not listed here.",
+              "new_link_candidates": 0,
+              "top_links": [],
+              "action": "open_page"
+            },
+            {
+              "outcome": "locators_found",
+              "search": "Q1",
+              "providers": [
+                {
+                  "provider": "parallel",
+                  "outcome": "locators_found"
+                }
+              ],
+              "excluded_by_policy": 0,
+              "already_known": 0,
+              "candidates": [
+                {
+                  "source": "S3",
+                  "type": "other",
+                  "url": "https://news.example-press.ie/business/example-foods-results",
+                  "document": false,
+                  "untrusted_title": "Example Foods posts growth",
+                  "untrusted_snippet": "turnover"
+                }
+              ],
+              "note": "Snippets are locators only; open a source to obtain citable passages.",
+              "_progress": true,
+              "action": "search_web"
+            }
+          ]
+        }
+      }
+    ],
+    "response_format": {
+      "type": "json_object"
+    },
+    "thinking": {
+      "type": "disabled"
+    }
+  },
+  "discipline_receipt": {
+    "version": "kli-research-discipline-2026-12-21.1",
+    "prompt_version": "kli-research-prompt-v3.1",
+    "objective": "company_qualification",
+    "digest": "aa8f7d13157b0ab4b8fddac59ece6fd78d37d0b75c197e24fefaf87be558d63d",
+    "files": [
+      {
+        "file": "AGENTS.md",
+        "sha256": "cdd94732ca256c4eec43823775699c8c589885535543f221809b819abbfd72f7"
+      },
+      {
+        "file": "SKILL.md",
+        "sha256": "f8a9d8f4f7ef32eb8be8bc4b20b83bb73df8ce827e5e7f8e3a13fb15b7d4a088"
+      },
+      {
+        "file": "references/commercial-qualification.md",
+        "sha256": "690555081dea7c05e5a27019e98c12bf03db0c20450d9f6c3e06a1114141082b"
+      },
+      {
+        "file": "references/adaptive-research.md",
+        "sha256": "25d4f01cdfe0a7608a25cb68d4c6cb49e223345f5379d81fa4a12d0f5fe9dd53"
+      },
+      {
+        "file": "references/source-discovery.md",
+        "sha256": "ede943ead1a56584d92e3731daff7b6ac4b2091d64dfeb02a42185755153f2a8"
+      },
+      {
+        "file": "references/evidence-validation.md",
+        "sha256": "38cdc3e4bb4bd4adab647d898141950d4bc90e6a477537aafb0dddcd7b9b0f9d"
+      },
+      {
+        "file": "references/technology-intelligence.md",
+        "sha256": "2dabc0a65588b3a59cf2970e1bb2ac2d91a1efeae55ba20d8e91ccc330011d67"
+      },
+      {
+        "file": "references/research-lessons.md",
+        "sha256": "da8b0e555429276d7a74cd794a9391bb0178d964f5e706d11829251a60ee3356"
+      },
+      {
+        "file": "schemas/research-action.json",
+        "sha256": "479b05f076438be29c064ea376f029a2cc27a6dcde9732b9af53f4936ed8fcc0"
+      },
+      {
+        "file": "schemas/evidence.json",
+        "sha256": "64d0f4ebe86e58f59461235514a0e6fcb5e13dece8d803d28f3ba826b37e47d2"
+      }
+    ],
+    "system_prompt_sha256": "80bd8b3058ce0910b5963cb35ab5ccfe7fcd6f8c13a47be841c074f6749b8f77"
+  }
+}

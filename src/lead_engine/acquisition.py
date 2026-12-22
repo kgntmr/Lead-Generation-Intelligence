@@ -48,9 +48,16 @@ class HTTPStatusError(IOError):
         super().__init__('Source HTTP failure');self.status=status
 
 
+class AccessDenied(PermissionError):
+    """401, 403, 429 or an unusable redirect (still a PermissionError for existing callers)."""
+    def __init__(self,status):
+        super().__init__('Access denied, rate limited or redirect');self.status=status
+
+
 def public_ips(host, resolver=socket.getaddrinfo):
     records=resolver(host,443,type=socket.SOCK_STREAM)
-    ips=sorted({x[4][0] for x in records})
+    # IPv4 first: sorting addresses as text could put an IPv6 address first on hosts without IPv6 egress.
+    ips=sorted({x[4][0] for x in records},key=lambda x:(':' in x,x))
     if not ips or any(not ipaddress.ip_address(x).is_global or ipaddress.ip_address(x).is_multicast or getattr(ipaddress.ip_address(x),'ipv4_mapped',None) for x in ips):raise PermissionError('Non-public destination')
     return ips
 
@@ -71,7 +78,7 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         except BaseException:sock.close();raise
 
 
-def fetch(p,runtime,*,resolver=socket.getaddrinfo,connection=PinnedHTTPS,max_bytes=MAX_BYTES,deadline=None):
+def fetch(p,runtime,*,resolver=socket.getaddrinfo,connection=PinnedHTTPS,max_bytes=MAX_BYTES,deadline=None,timeout=None):
     if type(max_bytes) is not int or not 1<=max_bytes<=MAX_BYTES:raise ValueError('Invalid payload limit')
     if deadline is not None and time.monotonic()>=deadline:raise TimeoutError('Source deadline')
     validate_policy(p,runtime);u=checked_url(p['url']);ip=public_ips(u.hostname,resolver)[0]
@@ -79,6 +86,7 @@ def fetch(p,runtime,*,resolver=socket.getaddrinfo,connection=PinnedHTTPS,max_byt
     if p.get('etag'):h['If-None-Match']=p['etag']
     if p.get('modified'):h['If-Modified-Since']=p['modified']
     client=connection(u.hostname,ip)
+    if timeout is not None:client.timeout=timeout
     try:
         client.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers=h)
         response=client.getresponse();meta={'etag':response.getheader('ETag'),'modified':response.getheader('Last-Modified')}
@@ -95,7 +103,7 @@ def fetch(p,runtime,*,resolver=socket.getaddrinfo,connection=PinnedHTTPS,max_byt
             else:raise PermissionError('Non-domain redirect target')
             if host.endswith(('.internal','.local','.localhost','.invalid')):raise PermissionError('Non-public redirect target')
             return None,{**meta,'redirect_target':target,'redirect_status':response.status}
-        if response.status in (401,403,429) or 300<=response.status<400:raise PermissionError('Access denied, rate limited or redirect')
+        if response.status in (401,403,429) or 300<=response.status<400:raise AccessDenied(response.status)
         if response.status!=200:raise HTTPStatusError(response.status)
         if response.getheader('Content-Encoding','identity').lower()!='identity':raise ValueError('Compressed payload rejected')
         size=response.getheader('Content-Length')

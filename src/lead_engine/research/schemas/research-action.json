@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://komodoworks.com/kli/schemas/research-action-v1.json",
+  "title": "KLI research agent turn",
+  "description": "One model turn: up to three actions executed in order. Untrusted until validated by the orchestrator.",
+  "type": "object",
+  "required": ["actions"],
+  "additionalProperties": false,
+  "properties": {
+    "actions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "required": ["action", "rationale"],
+        "additionalProperties": false,
+        "properties": {
+          "action": {"type": "string", "enum": ["inspect_company", "inspect_existing_evidence", "identify_gaps", "search_web", "open_page", "inspect_links", "read_document", "inspect_evidence", "propose_claim", "cross_check", "change_strategy", "finish_company"]},
+          "rationale": {"type": "string", "maxLength": 300},
+          "args": {"type": "object"}
+        }
+      }
+    }
+  },
+  "x-actions": {
+    "inspect_company": {
+      "description": "Show the company identity, aliases, website and sector being investigated.",
+      "args": {"type": "object", "additionalProperties": false, "properties": {}}
+    },
+    "inspect_existing_evidence": {
+      "description": "Show graph bounds, reviewed evidence, prior investigations and claims accepted so far.",
+      "args": {"type": "object", "additionalProperties": false, "properties": {}}
+    },
+    "identify_gaps": {
+      "description": "Show which priority facts are missing, weak, historical-only or conflicting.",
+      "args": {"type": "object", "additionalProperties": false, "properties": {}}
+    },
+    "search_web": {
+      "description": "Run one web search through the approved keyless providers. Results become source candidates (locators only).",
+      "args": {"type": "object", "required": ["query"], "additionalProperties": false, "properties": {
+        "query": {"type": "string", "minLength": 3, "maxLength": 200},
+        "purpose": {"type": "string", "enum": ["identity", "employees", "revenue", "technology", "activity", "history", "relationships", "documents"]}
+      }}
+    },
+    "open_page": {
+      "description": "Retrieve a source candidate (by id) or a URL on the company's own website, then read its prepared passages and links. PDFs and documents are read automatically.",
+      "args": {"type": "object", "additionalProperties": false, "properties": {
+        "source": {"type": "string", "pattern": "^S[0-9]{1,4}$"},
+        "url": {"type": "string", "maxLength": 500}
+      }}
+    },
+    "inspect_links": {
+      "description": "List more links discovered on a retrieved source, optionally filtered by a keyword. Keyword \"sitemap\" reads the XML sitemaps of that source's host. Links become source candidates.",
+      "args": {"type": "object", "required": ["source"], "additionalProperties": false, "properties": {
+        "source": {"type": "string", "pattern": "^S[0-9]{1,4}$"},
+        "keyword": {"type": "string", "maxLength": 40}
+      }}
+    },
+    "read_document": {
+      "description": "Retrieve and parse a document source candidate (PDF or Office document) into page-referenced passages.",
+      "args": {"type": "object", "required": ["source"], "additionalProperties": false, "properties": {
+        "source": {"type": "string", "pattern": "^S[0-9]{1,4}$"}
+      }}
+    },
+    "inspect_evidence": {
+      "description": "Search the passages of a retrieved source for a keyword, or show further passages from a section, to find statements not shown yet.",
+      "args": {"type": "object", "required": ["source"], "additionalProperties": false, "properties": {
+        "source": {"type": "string", "pattern": "^S[0-9]{1,4}$"},
+        "keyword": {"type": "string", "maxLength": 40},
+        "offset": {"type": "integer", "minimum": 0, "maximum": 2000}
+      }}
+    },
+    "propose_claim": {
+      "description": "Propose up to six claims, each citing source, passage and an exact quote. Each is validated independently and returns accepted or rejected with a reason.",
+      "args": {"type": "object", "required": ["claims"], "additionalProperties": false, "properties": {
+        "claims": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"$ref": "evidence.json"}}
+      }}
+    },
+    "cross_check": {
+      "description": "Compare all candidate claims for one field: values, periods, scopes, source independence and conflicts.",
+      "args": {"type": "object", "required": ["field"], "additionalProperties": false, "properties": {
+        "field": {"type": "string", "enum": ["employees", "revenue", "erp_system", "reporting_technology", "business_activity", "historical_change", "company_relationship"]}
+      }}
+    },
+    "change_strategy": {
+      "description": "Record a deliberate change of research strategy and its reason (no network use).",
+      "args": {"type": "object", "required": ["strategy"], "additionalProperties": false, "properties": {
+        "strategy": {"type": "string", "maxLength": 200}
+      }}
+    },
+    "finish_company": {
+      "description": "Conclude the investigation with a reason, qualification view and next steps.",
+      "args": {"type": "object", "required": ["reason", "qualification"], "additionalProperties": false, "properties": {
+        "reason": {"type": "string", "enum": ["priorities_resolved", "sources_exhausted", "budget_insufficient", "identity_unresolved", "outside_target"]},
+        "qualification": {"type": "string", "enum": ["confirmed", "provisional", "outside", "unknown"]},
+        "basis": {"type": "string", "maxLength": 400},
+        "next_steps": {"type": "string", "maxLength": 400}
+      }}
+    }
+  }
+}
