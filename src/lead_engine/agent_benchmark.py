@@ -13,12 +13,15 @@ must match ``KLI_PILOT_COHORT_SHA`` before anything runs.
 """
 from __future__ import annotations
 
+import csv
 import dataclasses
 import hashlib
+import io
 import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -28,9 +31,11 @@ import httpx
 
 from . import agent_discipline as discipline
 from . import acquisition
+from . import agent_records as records
 from . import agent_research as research
 from . import agent_web as web
-from . import studio_model
+from . import live_cro, studio_model
+from .ingestion import csv_input
 
 TARGETS = {'investigated': 20, 'employees': 16, 'revenue': 9, 'erp_system': 6,
            'provenance': 1.0}
@@ -301,6 +306,92 @@ def access_check():
     emit('access_check_summary', outcomes=outcomes)
 
 
+def source_check():
+    """Which free sources can be used at all: fixed public hosts only. No cohort data, model or search calls."""
+    approval = web.configured()
+    if approval is None:
+        raise SystemExit(json.dumps({'event': 'approval_missing'}))
+    fetcher = lambda host='', n=12: web.Fetcher(approval, deadline=time.monotonic() + 240, max_requests=n, company_host=host)
+
+    def attempt(source, check):
+        try:
+            emit('source_check', source=source, **check())
+        except (OSError, ValueError, KeyError, StopIteration, httpx.HTTPError) as exc:
+            emit('source_check', source=source, failure=f'{type(exc).__name__}: {exc}'[:300])
+
+    def catalogue():
+        with tempfile.TemporaryFile() as out:
+            live_cro.download(live_cro.BASE + '/api/3/action/package_search?rows=50', out, 2_000_000)
+            out.seek(0)
+            packages = json.load(out)['result']['results']
+        return {'packages': [{'name': p['name'], 'licence': p.get('license_id'), 'notes': (p.get('notes') or '')[:500],
+                              'resources': [{k: r.get(k) for k in ('id', 'name', 'format', 'size', 'url', 'last_modified')}
+                                            for r in p['resources']]} for p in packages]}
+
+    def cro_file(dataset):
+        pkg, resource, name = live_cro.DATASETS[dataset]
+        allowed = live_cro.Approval(dataset, f'{live_cro.BASE}/dataset/{pkg}/resource/{resource}/download/{name}',
+                                    approval.approval.approved_by, approval.approval.expires_at)
+        with tempfile.NamedTemporaryFile() as out:
+            receipt = live_cro.download(allowed.resource_url, out, live_cro.MAX_COMPRESSED, approval=allowed)
+            out.flush()
+            live_cro.validate_file(out.name, dataset)
+            with csv_input(out.name) as reader:
+                row = next(reader)
+                shown = ('file_name', 'submission_num', 'submissions_accounts_to_date', 'company_status', 'nace_v2_code',
+                         'company_reg_date', 'last_accounts_date')
+                return {**receipt, 'columns': reader.fieldnames, 'sample': {k: row[k] for k in shown if k in row}}
+
+    def tenders():
+        f = fetcher()
+        page = f.get(records.TENDER_PAGE)
+        if page.raw is None:
+            return {'failure': page.failure}
+        text = page.raw.decode('utf-8', 'replace')
+        links = list(dict.fromkeys(records.TENDER_FILE.findall(text)))
+        licence = re.search(r'Creative Commons[^<]{0,60}|CC-BY[-\w.]*', text)
+        if not links:
+            return {'failure': 'no_file_link'}
+        rules = f.rules('assets.gov.ie')
+        if rules is None or not rules.can_fetch(links[0], web.USER_AGENT):
+            return {'failure': 'robots', 'links': links, 'robots': f.reports}
+        with tempfile.TemporaryFile() as out:
+            receipt = records.stream(links[0], 'assets.gov.ie', out, 300_000_000, first=200_000)
+            out.seek(0)
+            head = out.read().decode('utf-8-sig', 'replace')
+        reader = csv.reader(io.StringIO(head))
+        return {**receipt, 'links': links, 'licence': licence and licence.group(), 'columns': next(reader), 'row': next(reader)}
+
+    def ted():
+        data, failure = records.ted_search('PFH Technology Group')
+        return {'failure': failure} if failure else {'total': data.get('totalNoticeCount'),
+                                                     'sample': json.dumps(data.get('notices', [])[:1])[:1500]}
+
+    def reseller(site):
+        host = httpx.URL(site).host
+        f = fetcher(web.family(host))
+        home = f.get(site)
+        if home.raw is None:
+            return {'failure': home.failure, 'robots': f.reports}
+        doc, _ = web.prepare(home.raw, home.url)
+        listed, missing = f.sitemap(httpx.URL(home.url).host)
+        found = records.customer_pages(listed + [link['url'] for link in (doc.links if doc else [])])
+        first = f.get(found[0]) if found else None
+        page = web.prepare(first.raw, first.url)[0] if first is not None and first.raw is not None else None
+        return {'sitemap_pages': len(listed), 'sitemap_failure': missing, 'customer_pages': len(found),
+                'examples': [httpx.URL(u).path for u in found[:12]], 'first_page': page and page.title,
+                'first_failure': first and first.failure}
+
+    attempt('cro_catalogue', catalogue)
+    for dataset in live_cro.DATASETS:
+        attempt('cro_' + dataset, lambda: cro_file(dataset))
+    attempt('etenders', tenders)
+    attempt('ted', ted)
+    for name, site in records.RESELLERS.items():
+        attempt('reseller ' + name, lambda: reseller(site))
+    emit('source_check_done')
+
+
 def selected(rows):
     """Rows named in ``KW_RESEARCH_CASES`` (comma-separated case ids), in cohort order; all rows when unset.
 
@@ -495,8 +586,10 @@ def main(argv=None):
         smoke()
     elif command == 'access-check':
         access_check()
+    elif command == 'source-check':
+        source_check()
     else:
-        raise SystemExit('usage: python -m lead_engine.agent_benchmark preflight|access-check|smoke|run')
+        raise SystemExit('usage: python -m lead_engine.agent_benchmark preflight|access-check|source-check|smoke|run')
 
 
 if __name__ == '__main__':

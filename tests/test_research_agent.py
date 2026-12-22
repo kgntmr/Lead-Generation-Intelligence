@@ -731,6 +731,27 @@ def test_access_check_reads_only_robots_and_homepages(monkeypatch, approval, cap
     assert {httpx.URL(u).path for u, _ in log} == {'/robots.txt', '/'}
 
 
+def test_source_check_reports_each_source_and_goes_on_after_a_refusal(monkeypatch, approval, capsys):
+    pages = {'https://good.example.com/robots.txt': [ALLOW],
+             'https://good.example.com/': [b'<html><title>Good ERP</title><body><p>We sell business software in Ireland.</p>'
+                                           b'<a href="/case-studies/acme-foods/">Acme Foods</a><a href="/case-studies/">All</a></body></html>'],
+             'https://good.example.com/case-studies/acme-foods/': [b'<html><title>Acme Foods runs on SAP</title><body><p>Acme Foods runs on SAP.</p></body></html>'],
+             'https://closed.example.com/robots.txt': [b'User-agent: *\nDisallow: /\n']}
+    monkeypatch.setattr(web.acquisition, 'fetch', _scripted_fetch(pages, []))
+    monkeypatch.setattr(bench.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(bench.records, 'RESELLERS', {'Good': 'https://good.example.com/', 'Closed': 'https://closed.example.com/'})
+    def refuse(*a, **k):
+        raise PermissionError('refused')
+    monkeypatch.setattr(bench.live_cro, 'download', refuse)
+    monkeypatch.setattr(bench.records, 'ted_search', lambda name: (None, 'http_400: bad field'))
+    bench.main(['source-check'])
+    rows = {r.get('source'): r for r in map(json.loads, capsys.readouterr().out.splitlines())}
+    assert rows['reseller Good']['examples'] == ['/case-studies/acme-foods/']
+    assert rows['reseller Good']['first_page'] == 'Acme Foods runs on SAP'
+    assert rows['reseller Closed']['failure'] == 'robots_disallowed'
+    assert 'refused' in rows['cro_companies']['failure'] and rows['ted']['failure'].startswith('http_400')
+
+
 def _pdf(pages, filler=0):
     """Small valid PDF with one line of text per page."""
     objs = ['<< /Type /Catalog /Pages 2 0 R >>',
