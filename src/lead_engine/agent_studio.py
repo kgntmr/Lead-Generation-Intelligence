@@ -19,6 +19,7 @@ import os
 import time
 
 from . import agent_evidence as evidence
+from . import agent_records
 from . import agent_research as research
 from . import agent_web as web
 
@@ -63,6 +64,7 @@ def run(provider, rows, eligible, running, *, agent_factory=None) -> dict:
     started = time.monotonic()
     spend = research.SpendGuard(budget, path=os.getenv('KW_RESEARCH_SPEND_LEDGER'))
     journal = research.MethodJournal(os.getenv('KW_RESEARCH_JOURNAL_PATH'))
+    records = agent_records.from_env()
     companies, pages, hosts = [], 0, set()
     receipt = None
     for i, row in enumerate(rows):
@@ -77,7 +79,8 @@ def run(provider, rows, eligible, running, *, agent_factory=None) -> dict:
             continue
         share = remaining / (len(rows) - i)
         company_limits = dataclasses.replace(limits, seconds=max(30.0, min(limits.seconds, share)))
-        agent = (agent_factory or research.Agent)(provider, approval, spend, limits=company_limits, journal=journal)
+        agent = (agent_factory or research.Agent)(provider, approval, spend, limits=company_limits, journal=journal,
+                                                 **({} if records is None else {'records': records}))
         receipt = agent.discipline.receipt()
         inv = agent.investigate({k: row.get(k) for k in ('company_id', 'company', 'website', 'sector')},
                                 existing={}, guard=lambda: eligible(row) and running())

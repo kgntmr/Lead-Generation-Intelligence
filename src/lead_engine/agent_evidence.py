@@ -16,6 +16,8 @@ from datetime import date
 FIELDS = ('employees', 'revenue', 'erp_system', 'reporting_technology', 'business_activity',
           'historical_change', 'company_relationship')
 PRIORITY = ('employees', 'revenue', 'erp_system')
+PRODUCTS = ('erp_system', 'reporting_technology')
+TENDER_HOSTS = {'etenders.gov.ie', 'ted.europa.eu', 'data.gov.ie'}
 SUFFIXES = {'ltd', 'limited', 'dac', 'plc', 'uc', 'clg', 'unlimited', 'company', 'co', 'teoranta', 'teo', 'cuideachta',
             'gníomhaíochta', 'ainmnithe', 'inc', 'llc', 'gmbh', 'bv', 'sa', 'the'}
 NUM = r'\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?'
@@ -336,8 +338,22 @@ def _status(quote: str, match, proposed: str | None = None) -> str:
     return 'mentioned' if proposed == 'replaced' and status == 'live' else status
 
 
+# A job advert asking for skills in a product: the company may use it, but the advert does not say so.
+SKILL_BEFORE = re.compile(r'\b(?:experience|experienced|knowledge|familiarity|familiar|proficien\w+|skills?|competen\w+|expertise|understanding|'
+                          r'working knowledge|ability to use|exposure)\b[^.;!?]{0,60}$', re.I)
+SKILL_AFTER = re.compile(r'^[^.;!?]{0,60}\b(?:experience|knowledge|skills?|essential|desirable|required|preferred|an advantage|a plus|beneficial)\b', re.I)
+
+
+STATED_USE = re.compile(r'\b(?:we|company|business|team|group|site|which|that) (?:currently |now )?(?:uses?|runs?|operates?|(?:is|are) using)\b|\bruns? on\b|\b(?:went|gone|is|now) live\b'
+                        r'|\b(?:implemented|deployed|migrated|moved|switched|upgraded|relies)\b|\bpowered by\b|\bour (?:erp|systems?|reporting)\b', re.I)
+
+
 def _stated_status(quote: str, match) -> str:
     if match is not None:
+        lead = re.split(r'[.;!?]\s', quote[:match.start()])[-1]
+        skill = SKILL_BEFORE.search(lead)
+        if skill and not STATED_USE.search(skill.group()) or SKILL_AFTER.search(quote[match.end():]) and not STATED_USE.search(lead):
+            return 'mentioned'
         before = quote[max(0, match.start() - 60):match.start()]
         for cues, status in ((REPLACED_BEFORE, 'replaced'), (UNCLEAR_BEFORE, 'mentioned')):
             cue = cues.search(before)
@@ -443,6 +459,9 @@ def validate(claim: dict, ctx: Context):
     quote = norm(claim.get('quote') or '').strip(' "\'')
     if len(quote) < 8:
         return _reject(claim, 'passage_not_found' if passage is None else 'quote_too_short')
+    if field_name in ('employees', 'revenue', *PRODUCTS) and (source.origin == 'record' or source.host in TENDER_HOSTS):
+        # A contract's value, size or subject says nothing about the supplier's own turnover, staff or systems.
+        return _reject(claim, 'public_record_cannot_support_field', 'registers and contract awards do not state this')
     corrections = []
     if passage is None or not _contains(norm(passage['text']), quote):
         # Right quote, wrong passage id: cite the one passage of this source that holds the exact quote.
@@ -593,6 +612,8 @@ def _candidates(sid: str, ctx: Context) -> list:
     variants = name_variants(ctx.company, ctx.aliases, ctx.company_host)
     for p in doc.passages:
         text = p['text']
+        if source.origin == 'record' or source.host in TENDER_HOSTS:
+            continue
         if source.source_type != 'first_party' and \
                 not identity(' '.join((text, p.get('heading') or '', doc.title or '')), variants):
             continue

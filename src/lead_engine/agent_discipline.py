@@ -15,8 +15,8 @@ from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).with_name('research')
-VERSION = 'kli-research-discipline-2026-12-21.2'
-PROMPT_VERSION = 'kli-research-prompt-v3.2'
+VERSION = 'kli-research-discipline-2026-12-22.1'
+PROMPT_VERSION = 'kli-research-prompt-v3.3'
 
 # Selective loading: each objective loads only the references it needs.
 OBJECTIVES = {

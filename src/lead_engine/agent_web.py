@@ -65,6 +65,13 @@ NEWS = {'irishtimes.com', 'independent.ie', 'businesspost.ie', 'rte.ie', 'irishe
 GOVERNMENT = {'cro.ie', 'core.cro.ie', 'enterprise-ireland.com', 'idaireland.com', 'revenue.ie', 'etenders.gov.ie',
               'oireachtas.ie', 'pobal.ie', 'cso.ie', 'ted.europa.eu', 'localenterprise.ie', 'sfi.ie', 'seai.ie',
               'epa.ie', 'teagasc.ie', 'bordbia.ie', 'companieshouse.gov.uk', 'find-and-update.company-information.service.gov.uk'}
+# Recruitment systems that host a company's own job pages. Readable only when the company's website links to them.
+JOB_HOSTS = {'bamboohr.com', 'workable.com', 'lever.co', 'greenhouse.io', 'teamtailor.com', 'personio.com', 'personio.de',
+             'smartrecruiters.com', 'recruitee.com', 'rezoomo.com', 'hirehive.com', 'candidatemanager.net', 'occupop.com',
+             'myworkdayjobs.com', 'breezy.hr', 'applytojob.com', 'jobvite.com', 'icims.com', 'peoplehr.net', 'hrlocker.com'}
+JOB_PAGE = re.compile(r'\b(?:jobs?|careers?|vacanc(?:y|ies)|join-us|work-with-us|current-openings|opportunities)\b', re.I)
+SYSTEM_ROLE = re.compile(r'\b(?:erp|it|systems?|data|analyst|finance|financial|accounts?|accountant|accounting|planner|planning|'
+                         r'supply|purchasing|buyer|procurement|stock|inventory|warehouse|logistics|production|operations)\b', re.I)
 GOVERNMENT_SUFFIX = ('.gov.ie', '.gov.uk', '.gov', '.europa.eu', '.gov.au', '.gc.ca')
 PRIVATE_SUFFIX = ('.local', '.internal', '.localhost', '.invalid', '.test', '.onion', '.lan', '.home.arpa')
 PERSONAL_SEGMENTS = {'contact', 'contact-us', 'contactus', 'team', 'our-team', 'meet-the-team', 'the-team', 'people',
@@ -193,6 +200,8 @@ def classify(url: str, company_host: str, approval: AgentApproval | None):
         kind = 'aggregator'
     elif _matches(h, NEWS) or re.search(r'/(?:news|press|article|story)/', p.path, re.I):
         kind = 'news'
+    elif _matches(h, JOB_HOSTS):
+        kind = 'company_jobs'
     elif CASE_STUDY.search(p.path):
         kind = 'case_study'
     else:
@@ -212,7 +221,7 @@ class Source:
     url: str
     host: str
     source_type: str
-    origin: str               # seed | link | search | sitemap | pagination | redirect | model
+    origin: str               # seed | record | directory | link | search | sitemap | pagination | redirect | model
     label: str = ''
     context: str = ''
     depth: int = 0
@@ -227,8 +236,8 @@ class Source:
 
 class Frontier:
     """Prioritised source candidates with stable S-ids for the model."""
-    BASE = {'seed': 5.0, 'model': 4.0, 'search': 3.0, 'redirect': 3.0, 'link': 2.0, 'pagination': 2.0, 'sitemap': 1.5}
-    TYPE = {'government': 2.0, 'case_study': 2.0, 'news': 1.5, 'first_party': 1.0, 'aggregator': 0.5, 'other': 0.5}
+    BASE = {'seed': 5.0, 'directory': 5.0, 'model': 4.0, 'search': 3.0, 'redirect': 3.0, 'link': 2.0, 'pagination': 2.0, 'sitemap': 1.5}
+    TYPE = {'government': 2.0, 'case_study': 2.0, 'news': 1.5, 'first_party': 1.0, 'company_jobs': 1.5, 'aggregator': 0.5, 'other': 0.5}
 
     def __init__(self, company_host: str, approval: AgentApproval | None, max_items: int = 400):
         self.company_host = company_host
@@ -253,6 +262,8 @@ class Frontier:
         if k in self.keys:
             return self.items[self.keys[k]], 'duplicate'
         kind, reason = classify(url, self.company_host, self.approval)
+        if kind == 'company_jobs' and reason is None and not self._linked_by_company(url, parent):
+            reason = 'job_page_not_linked_by_company'
         if reason:
             self.excluded += 1
             return None, 'excluded:' + reason
@@ -266,12 +277,21 @@ class Frontier:
         self.keys[k] = sid
         return item, 'new'
 
+    def _linked_by_company(self, url, parent):
+        """The company's own website links here, or a job page on the same host that it links to does."""
+        source = self.items.get(parent or '')
+        return source is not None and (source.source_type == 'first_party' or source.source_type == 'company_jobs'
+                                       and source.host == family(urlsplit(url).hostname))
+
     def rescore(self, gaps):
         for item in self.items.values():
             text = ' '.join((urlsplit(item.url).path, item.label, item.context)).casefold()
             score = self.BASE.get(item.origin, 1.0) + self.TYPE.get(item.source_type, 0.5)
             score += min(4.0, sum(1.5 for g in gaps if g in _GAP_RE and _GAP_RE[g].search(text)))
             score += 1.5 if item.document else 0.0
+            if item.source_type in ('first_party', 'company_jobs') and {'erp_system', 'reporting_technology'} & set(gaps):
+                # Job adverts name the software in use; office and stock roles most often.
+                score += (1.0 if JOB_PAGE.search(text) else 0.0) + (1.0 if JOB_PAGE.search(text) and SYSTEM_ROLE.search(text) else 0.0)
             score -= 0.5 * item.depth
             item.score = round(score, 2)
 
@@ -466,7 +486,7 @@ class Fetcher:
             return 'robots_disallowed'
         return self.reports.get(host, {}).get('outcome') or 'robots_unavailable'
 
-    def sitemap(self, hostname: str) -> tuple[list[str], str | None]:
+    def sitemap(self, hostname: str, limit: int = MAX_SITEMAP_FETCHES) -> tuple[list[str], str | None]:
         """Page URLs from a host's sitemaps (robots-listed first, then /sitemap.xml)."""
         key = family(hostname)
         try:
@@ -478,7 +498,7 @@ class Fetcher:
         candidates += [f'https://{hostname}/sitemap.xml', f'https://{hostname}/sitemap_index.xml']
         pages, seen, fetched, last = [], set(), 0, None
         queue = list(dict.fromkeys(candidates))
-        while queue and fetched < MAX_SITEMAP_FETCHES:
+        while queue and fetched < limit:
             url = queue.pop(0)
             if url in seen:
                 continue

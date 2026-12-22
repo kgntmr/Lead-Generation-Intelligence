@@ -31,6 +31,7 @@ import httpx
 
 from . import agent_discipline as discipline
 from . import acquisition
+from . import agent_evidence as evidence
 from . import agent_records as records
 from . import agent_research as research
 from . import agent_web as web
@@ -392,6 +393,75 @@ def source_check():
     emit('source_check_done')
 
 
+def build_records():
+    """Fill the local store of free public sources (KW_RESEARCH_RECORDS_PATH). No cohort data, model or search calls."""
+    approval = web.configured()
+    if approval is None:
+        raise SystemExit(json.dumps({'event': 'approval_missing'}))
+    fetcher_for = lambda site: web.Fetcher(approval, deadline=time.monotonic() + 420, max_requests=45,
+                                           company_host=web.family(httpx.URL(site).host))
+
+    def register(db):
+        pkg, resource, name = live_cro.DATASETS['companies']
+        allowed = live_cro.Approval('companies', f'{live_cro.BASE}/dataset/{pkg}/resource/{resource}/download/{name}',
+                                    approval.approval.approved_by, approval.approval.expires_at)
+        with tempfile.TemporaryFile() as meta, tempfile.NamedTemporaryFile() as out:
+            live_cro.download(f'{live_cro.BASE}/api/3/action/package_show?id={pkg}', meta, 2_000_000, approval=allowed)
+            meta.seek(0)
+            live_cro.check_catalogue(meta.read(), allowed)
+            receipt = live_cro.download(allowed.resource_url, out, live_cro.MAX_COMPRESSED, approval=allowed)
+            out.flush()
+            live_cro.validate_file(out.name, 'companies')
+            return {**receipt, 'licence': allowed.licence, 'active_companies': records.load_register(db, out.name)}
+
+    def tenders(db):
+        f = fetcher_for('https://data.gov.ie/')
+        page = f.get(records.TENDER_PAGE)
+        if page.raw is None:
+            raise PermissionError(page.failure)
+        links = records.TENDER_FILE.findall(page.raw.decode('utf-8', 'replace'))
+        rules = f.rules('assets.gov.ie')
+        if not links or rules is None or not rules.can_fetch(links[0], web.USER_AGENT):
+            raise PermissionError('tender file not offered or refused by robots')
+        with tempfile.TemporaryFile() as out:
+            receipt = records.stream(links[0], 'assets.gov.ie', out, 120_000_000)
+            out.seek(0)
+            raw = out.read()
+        return {**receipt, 'url': links[0], 'sha256': hashlib.sha256(raw).hexdigest(), 'licence': 'CC-BY-4.0',
+                'awards': records.load_awards(db, raw)}
+
+    receipts = records.build(os.environ['KW_RESEARCH_RECORDS_PATH'], {
+        'register': register, 'tenders': tenders, 'cases': lambda db: records.index_cases(db, fetcher_for)})
+    for name, receipt in receipts.items():
+        emit('records_built', source=name, receipt=receipt)
+
+
+def coverage():
+    """How many cohort companies each free source knows. No model or search calls; results stay in the private log."""
+    approval, store = web.configured(), records.from_env()
+    if approval is None or store is None:
+        raise SystemExit(json.dumps({'event': 'approval_or_records_missing'}))
+    rows, _, _ = cohort()
+    totals = dict.fromkeys(('register', 'case_pages', 'careers_page', 'awards', 'notices'), 0)
+    for r in rows:
+        variants = evidence.name_variants(r['company'], r.get('aliases') or ())
+        names = [r['company'], *(r.get('aliases') or ())]
+        awards = store.awards(names)
+        careers, failure = [], 'no_website'
+        if r['website']:
+            f = web.Fetcher(approval, deadline=time.monotonic() + 90, max_requests=8, company_host=web.family(httpx.URL(r['website']).host))
+            page = f.get(r['website'])
+            doc, failure = (None, page.failure) if page.raw is None else web.prepare(page.raw, page.url)
+            careers = [l['url'] for l in (doc.links if doc else []) if web.JOB_PAGE.search(l['url'] + ' ' + l['anchor'])
+                       and web.classify(l['url'], web.family(httpx.URL(page.url).host), approval)[1] is None]
+        found = {'register': store.company(names), 'case_pages': [p['url'] for p in store.cases(variants)],
+                 'careers_page': careers[:3], 'awards': awards, 'notices': [] if awards else store.notices(names)}
+        for k, v in found.items():
+            totals[k] += bool(v)
+        emit('coverage', case=r['case'], homepage=failure or 'opened', **found)
+    emit('coverage_summary', companies=len(rows), **totals)
+
+
 def selected(rows):
     """Rows named in ``KW_RESEARCH_CASES`` (comma-separated case ids), in cohort order; all rows when unset.
 
@@ -429,7 +499,7 @@ def run():
     limits = research.Limits.from_env(p)
     spend = research.SpendGuard(budget, path=os.environ.get('KW_RESEARCH_SPEND_LEDGER'))
     journal = research.MethodJournal(os.environ.get('KW_RESEARCH_JOURNAL_PATH'))
-    agent = research.Agent(p, approval, spend, limits=limits, journal=journal,
+    agent = research.Agent(p, approval, spend, limits=limits, journal=journal, records=records.from_env(),
                            log=lambda event, data: emit(event, **data))
     # Each company gets an even share of what is left when it starts (see company_share), so budget
     # an early finish does not use flows to later companies. KW_RESEARCH_COMPANY_BUDGET_USD caps it.
@@ -519,7 +589,7 @@ def smoke():
                  float(os.environ['KW_RESEARCH_RUN_BUDGET_USD']))
     limits = _tighten(research.Limits.from_env(p), json.loads(os.environ.get('KW_RESEARCH_SMOKE_LIMITS') or '{}'))
     spend = research.SpendGuard(budget, path=os.environ.get('KW_RESEARCH_SPEND_LEDGER'))
-    agent = research.Agent(p, approval, spend, limits=limits, journal=research.MethodJournal(None),
+    agent = research.Agent(p, approval, spend, limits=limits, journal=research.MethodJournal(None), records=records.from_env(),
                            log=lambda event, data: emit(event, **data))
     emit('smoke_start', engine=research.ENGINE_VERSION, model=p.model, budget_usd=budget, limits=limits.__dict__,
          discipline=agent.discipline.receipt())
@@ -588,8 +658,12 @@ def main(argv=None):
         access_check()
     elif command == 'source-check':
         source_check()
+    elif command == 'build-records':
+        build_records()
+    elif command == 'coverage':
+        coverage()
     else:
-        raise SystemExit('usage: python -m lead_engine.agent_benchmark preflight|access-check|source-check|smoke|run')
+        raise SystemExit('usage: python -m lead_engine.agent_benchmark preflight|access-check|source-check|build-records|coverage|smoke|run')
 
 
 if __name__ == '__main__':

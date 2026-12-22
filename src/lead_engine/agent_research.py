@@ -29,6 +29,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -462,7 +463,8 @@ class Agent:
 
     def __init__(self, provider, approval: web.AgentApproval, spend: SpendGuard, *, limits: Limits | None = None,
                  journal: MethodJournal | None = None, model_transport=None, fetch_transport=None, search=None,
-                 checkpoint=None, clock=time.monotonic, sleep=time.sleep, today: date | None = None, log=None):
+                 checkpoint=None, clock=time.monotonic, sleep=time.sleep, today: date | None = None, log=None,
+                 records=None):
         self.provider, self.approval, self.spend = provider, approval, spend
         self.limits = limits or Limits.from_env(provider)
         self.discipline = discipline.build('company_qualification')
@@ -474,6 +476,7 @@ class Agent:
         self.clock, self.sleep = clock, sleep
         self.today = today or date.today()
         self.log = log or (lambda event, data: None)
+        self.records = records                # free public sources looked up before the model starts
         self.halt: str | None = None          # run-wide stop (fatal provider failure)
 
     # ----------------------------------------------------------------- state helpers
@@ -554,6 +557,28 @@ class Agent:
             inv.termination = {'reason': reason, 'detail': detail, 'turn': inv.turn, 'at': now_iso()}
         inv.status = 'interrupted' if reason == 'interrupted' else 'finished'
 
+    def _public_records(self, inv, frontier, documents):
+        """Official records as already opened sources, and reseller customer pages as candidates to open."""
+        names = [n for n in (inv.company['company'], *(inv.company.get('aliases') or ())) if n]
+        try:
+            found = self.records.documents(names)
+            pages = self.records.cases(evidence.name_variants(inv.company['company'], inv.company.get('aliases') or ()))
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            self.log('public_records', {'investigation': inv.investigation_id, 'failure': type(exc).__name__})
+            return
+        for url, label, doc in found:
+            source, status = frontier.add(url, 'record', label)
+            if status != 'new':
+                continue
+            source.status = 'opened'
+            documents[source.sid] = doc
+            inv.observations.append({'action': 'public_records', 'outcome': 'retrieved', 'source': source.sid, 'url': url,
+                                     'untrusted_title': label, 'untrusted_passages': _untrusted(doc.passages)})
+        for page in pages:
+            frontier.add(page['url'], 'directory', page['title'], page['reseller'] + ' customer page')
+        self.log('public_records', {'investigation': inv.investigation_id, 'records': [u for u, _, _ in found],
+                                    'case_pages': [p['url'] for p in pages]})
+
     # ----------------------------------------------------------------- main loop
     def investigate(self, company: dict, *, existing: dict | None = None, resume: dict | None = None,
                     stop=lambda: False, guard=lambda: True, spend: SpendGuard | None = None) -> Investigation:
@@ -570,6 +595,8 @@ class Agent:
         frontier.company_host = company_host
         if not frontier.items and site:
             frontier.add(site, 'seed', 'company website')
+        if self.records is not None and not resume:
+            self._public_records(inv, frontier, documents)
         begin = self.clock()
         deadline = begin + max(0.0, self.limits.seconds - inv.elapsed)
         fetcher = web.Fetcher(self.approval, deadline=deadline, max_requests=self.limits.http_requests,
@@ -682,7 +709,7 @@ class Agent:
                     self.journal.learn(a['provider'], None)
                 elif a['provider'] and (a['detail'] or '').startswith('http_'):
                     self.journal.learn(a['provider'], a['detail'])
-        opened = {s.host for s in frontier.items.values() if s.status == 'opened'}
+        opened = {s.host for s in frontier.items.values() if s.status == 'opened' and s.origin != 'record'}
         failed = {s.host: s.detail for s in frontier.items.values() if s.status == 'failed' and s.host not in opened
                   and re.match(r'access_denied|robots_|http_202|host_closed|network_error|timeout', s.detail or '')}
         for host in opened:
@@ -690,7 +717,7 @@ class Agent:
         for host, detail in failed.items():
             self.journal.learn(host, detail, company_host=frontier.company_host)
         for s in frontier.items.values():
-            if s.status in ('opened', 'failed'):
+            if s.status in ('opened', 'failed') and s.origin != 'record':
                 self.journal.record(f'open:{s.origin}:{s.source_type}', attempts=1,
                                     successes=1 if s.status == 'opened' else 0, evidence_count=s.yielded)
         self.journal.save()

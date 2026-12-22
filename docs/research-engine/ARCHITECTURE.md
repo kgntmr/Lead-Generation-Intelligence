@@ -161,6 +161,7 @@ kept, because they are billed.
 | `KW_RESEARCH_AGENT_ENABLED=1` | Routes Studio `adaptive_web` runs to the agent. |
 | `KW_RESEARCH_AGENT_LIMITS` | JSON overrides for `Limits`, each validated against bounds. |
 | `KW_RESEARCH_JOURNAL_PATH`, `KW_RESEARCH_CHECKPOINT_DIR` | Optional persistence. |
+| `KW_RESEARCH_RECORDS_PATH` | Optional local store of free public sources (CRO register, eTenders awards, reseller customer pages). Built by `agent_benchmark build-records`; without it the agent works as before. EU tenders (TED) are looked up live, only when the store is configured and has no award. |
 | `KW_KLI_QUOTA_PATH` | Existing shared search quota ledger. Search fails closed without it. |
 | `KW_RESEARCH_PRICING_VERIFIED` | Benchmark only: `YYYY-MM-DD:<source>` record of the pricing check. `run` and `smoke` refuse to start without it. |
 | `KW_RESEARCH_COMPANY_BUDGET_USD` | Benchmark only: per-company share of the run budget (default twice the even share, capped at the run budget). |

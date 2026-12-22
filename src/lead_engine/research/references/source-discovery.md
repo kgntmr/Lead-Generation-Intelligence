@@ -31,6 +31,16 @@ eligible):
   EY Entrepreneur, Bord Bia Origin Green, chamber directories, exhibitor lists.
 - Procurement: etenders.gov.ie, TED.
 
+Looked up for you before you start (when available):
+
+- `public_records`: the Irish companies register entry and public contract
+  awards. They support activity, history and relationships. They never state
+  turnover, staff or software, and a contract value is not turnover.
+- Frontier items with origin `directory`: software reseller customer pages that
+  name the company. Open these early when ERP or reporting tools are unknown.
+- Job adverts on the company's own site often name its software. An advert that
+  asks for skills in a product shows it as mentioned, not live.
+
 Policy, enforced by software: social media, people-search sites, login and
 paywalled areas, contact and team directories are excluded; robots rules and
 host rate limits apply. Data aggregators are allowed for leads and their figures

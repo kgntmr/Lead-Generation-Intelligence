@@ -11,6 +11,7 @@ from lead_engine import agent_benchmark as bench
 from lead_engine import agent_content as content
 from lead_engine import agent_discipline as discipline
 from lead_engine import agent_evidence as evidence
+from lead_engine import agent_records as records
 from lead_engine import agent_research as research
 from lead_engine import agent_studio
 from lead_engine import agent_web as web
@@ -883,7 +884,7 @@ def test_citation_moves_only_to_the_single_passage_holding_the_exact_quote():
 
 def test_new_method_rules_are_in_the_prompt_with_a_new_version():
     d = discipline.build('company_qualification')
-    assert d.receipt()['version'].endswith('.2') and d.receipt()['prompt_version'].endswith('v3.2')
+    assert d.receipt()['version'].endswith('2026-12-22.1') and d.receipt()['prompt_version'].endswith('v3.3')
     for rule in ('unclaimed_evidence', 'Rewording the same search', 'failed twice', 'If search is unavailable', 'names\n  the company'):
         assert rule in d.system_prompt
 
@@ -1054,3 +1055,149 @@ def test_repeated_searches_on_any_topic_are_recognised():
         assert not same(a, b), (a, b)
     assert not web.same_search('Example Foods staff', 'Example Foods Intl staff', 'Example Foods Intl')
     assert not web.same_search('"Acme Systems" Sage', '"Acme Systems"', 'Acme Systems')
+
+
+# --------------------------------------------------------------------------- free public sources
+
+REGISTER = ('company_num,company_name,company_status,company_reg_date,last_accounts_date,nace_v2_code,company_address_1\n'
+            '100,EXAMPLE FOODS LIMITED,Normal,07/10/1998,31/12/2024,10.71,1 Private Road\n'
+            '101,TWIN TRADING LIMITED,Normal,2001-01-01,,46.90,\n'
+            '102,TWIN TRADING UNLIMITED COMPANY,Normal,2002-01-01,,46.90,\n'
+            '103,GONE GOODS LIMITED,Dissolved,2003-01-01,,,\n'
+            '104,NORTH MILLS DESIGNATED ACTIVITY COMPANY,Normal,2004-01-01,,10.61,\n'
+            '105,KEYSTONE LIMITED,Normal,2005-01-01,,,\n')
+AWARDS = ('Tender ID,Contracting Authority,Tender/Contract Name,Award Published,Sum of Awarded Value (€),Awarded Suppliers,TED CAN Link\n'
+          '7,Cork County Council,Supply of income management meals,30/09/2026,250000,"Other Ltd;Example Foods Ltd",https://ted.europa.eu/en/notice/-/detail/1-2026\n'
+          '8,Dublin City Council,Not ours,30/09/2026,9000000,Example Foods Holdings Ltd,\n')
+
+
+@pytest.fixture
+def store(tmp_path):
+    def cases(db):
+        db.executemany('INSERT INTO cases VALUES(?,?,?,?)', [
+            ('https://reseller.example.com/case-studies/example-foods/', 'Example Foods | example foods', 'Good', '2026-12-22'),
+            ('https://reseller.example.com/case-studies/other-bakery/', 'Other Bakery | other bakery', 'Good', '2026-12-22')])
+        return {'pages': 2}
+    register = tmp_path / 'companies.csv'
+    register.write_text(REGISTER)
+    path = tmp_path / 'records.sqlite'
+    receipts = records.build(path, {
+        'register': lambda db: {'sha256': 'a' * 64, 'active': records.load_register(db, register)},
+        'tenders': lambda db: {'sha256': 'b' * 64, 'awards': records.load_awards(db, AWARDS.encode('cp1252'))}, 'cases': cases})
+    assert receipts['register']['active'] == 5 and receipts['tenders']['awards'] == 2
+    return records.Records(path, ted=lambda name, limit=3: ({'notices': []}, None))
+
+
+def test_register_matches_only_one_active_company_with_the_exact_name(store):
+    assert store.company(['Example Foods Ltd'])['number'] == '100'
+    assert store.company(['North Mills DAC'])['number'] == '104'
+    assert store.company(['Example Food Ltd']) is None      # not the same name
+    assert store.company(['Twin Trading']) is None          # two active companies
+    assert store.company(['Gone Goods Ltd']) is None        # dissolved
+    assert store.company(['Keystone']) is None              # one bare word could be anyone
+    assert store.company(['Keystone Ltd'])['number'] == '105'
+    assert b'Private Road' not in store.path.read_bytes()
+
+
+def test_a_failed_refresh_keeps_the_previous_rows_of_that_source(store):
+    def refuse(db):
+        db.execute('INSERT INTO awards VALUES(?,?,?,?,?,?,?)', ('half', '9', '', '', '', '', ''))
+        raise PermissionError('refused')
+    receipts = records.build(store.path, {'tenders': refuse, 'cases': lambda db: {'pages': 0}})
+    assert 'refused' in receipts['tenders']['failure']
+    assert len(store.awards(['Example Foods Ltd'])) == 1 and store.source('tenders')['sha256'] == 'b' * 64
+    assert not store.cases(['example foods']) and not store._rows("SELECT 1 FROM awards WHERE supplier_key='half'")
+
+
+def test_ted_is_asked_once_and_only_exact_winner_names_count(store):
+    asked = []
+    def ted(name, limit=3):
+        asked.append(name)
+        return {'notices': [{'publication-number': '11-2026', 'winner-name': {'eng': ['North Mills Holdings DAC']}},
+                            {'publication-number': '12-2026', 'winner-name': {'eng': ['North Mills DAC']}, 'buyer-name': {'eng': ['HSE']},
+                             'notice-title': {'eng': 'Flour'}, 'publication-date': '2026-03-27+01:00'}]}, None
+    docs = records.Records(store.path, ted=ted).documents(['North Mills DAC'])
+    assert asked == ['North Mills DAC'] and [u for u, _, _ in docs] == [records.REGISTER_PAGE, 'https://ted.europa.eu/en/notice/-/detail/12-2026']
+    assert 'HSE' in docs[1][2].passages[0]['text'] and len(docs[1][2].passages) == 1
+
+
+def test_public_records_reach_the_model_and_cannot_prove_revenue(approval, store):
+    states, log = [], []
+    award = lambda u: next(o for o in u['observations'] if 'Contract' in o.get('untrusted_title', '') or 'contract' in o.get('untrusted_title', ''))
+    def first(u):
+        o = award(u)
+        text = o['untrusted_passages'][0]['text']
+        return {'actions': [act('propose_claim', claims=[
+            {'field': 'revenue', 'source': o['source'], 'passage': 'P1', 'quote': text[text.index('Supply of'):], 'value': 250000, 'currency': 'EUR'},
+            {'field': 'business_activity', 'source': o['source'], 'passage': 'P1', 'quote': text[:120], 'text': 'Named as a supplier on a public contract'}])]}
+    replies = [first, {'actions': [act('finish_company', reason='priorities_resolved', qualification='provisional', basis='b', next_steps='n')]}]
+    agent = make_agent(approval, replies, seen=states, records=store)
+    agent.log = lambda e, d: log.append((e, d))
+    inv = agent.investigate(COMPANY)
+    turn = next(d for e, d in log if e == 'turn')
+    assert [o['action'] for o in turn['state']['observations']] == ['public_records', 'public_records']
+    assert any(s['origin'] == 'directory' and 'example-foods' in s['url'] for s in turn['state']['frontier'])
+    assert not any('other-bakery' in s['url'] for s in turn['state']['frontier'])
+    assert [r['reason'] for r in inv.ledger['rejected']] == ['public_record_cannot_support_field']
+    assert [c['field'] for c in inv.ledger['claims']] == ['business_activity'] and inv.pages == 0
+
+
+def test_without_a_store_nothing_changes(approval, monkeypatch, tmp_path):
+    monkeypatch.setenv('KW_RESEARCH_RECORDS_PATH', str(tmp_path / 'missing.sqlite'))
+    assert records.from_env() is None
+    log = []
+    agent = make_agent(approval, [{'actions': [act('finish_company', reason='priorities_resolved', qualification='unknown', basis='b', next_steps='n')]}])
+    agent.log = lambda e, d: log.append((e, d))
+    agent.investigate(COMPANY)
+    state = next(d for e, d in log if e == 'turn')['state']
+    assert state['observations'] == [] and [s['origin'] for s in state['frontier']] == ['seed']
+
+
+def test_case_index_keeps_customer_pages_and_skips_a_closed_reseller(monkeypatch, approval, tmp_path):
+    pages = {'https://good.example.com/robots.txt': [ALLOW],
+             'https://good.example.com/': [b'<html><title>Good</title><body><p>We sell business software in Ireland.</p>'
+                                           b'<a href="/our-work/success-stories/">Stories</a></body></html>'],
+             'https://good.example.com/our-work/success-stories/': [b'<html><title>All</title><body><p>Our customers and their success stories.</p>'
+                                                                    b'<a href="/our-work/success-stories/acme-foods/">Acme Foods</a><a href="/about/">About</a></body></html>'],
+             'https://good.example.com/our-work/success-stories/acme-foods/': [b'<html><title>Acme Foods on Business Central</title><body><p>Acme Foods runs on Business Central.</p></body></html>'],
+             'https://closed.example.com/robots.txt': [b'User-agent: *\nDisallow: /\n']}
+    log = []
+    monkeypatch.setattr(records, 'RESELLERS', {'Good': 'https://good.example.com/', 'Closed': 'https://closed.example.com/'})
+    make = lambda site: web.Fetcher(approval, deadline=1e12, transport=_scripted_fetch(pages, log), sleep=lambda s: None)
+    out = records.build(tmp_path / 'r.sqlite', {'cases': lambda db: records.index_cases(db, make)})['cases']
+    assert out['Good']['pages'] == 1 and out['Closed'] == {'pages': 0, 'failure': 'robots_disallowed'}
+    assert records.Records(tmp_path / 'r.sqlite').cases(['acme foods'])[0]['reseller'] == 'Good'
+    assert [u for u, _ in log if 'closed' in u] == ['https://closed.example.com/robots.txt']
+
+
+@pytest.mark.parametrize('path,kept', [('/case-studies/acme/', True), ('/acme-foods-case-study/', True), ('/case-study-acme/', True),
+                                       ('/our-clients/success-stories/acme', True), ('/client-success-stories/acme', True), ('/cases/acme', True),
+                                       ('/our-clients/success-stories/', False), ('/case-studies/', False), ('/nl-NL/case-studies/acme', False),
+                                       ('/case-studies/page/2/', False), ('/about/', False)])
+def test_customer_page_addresses(path, kept):
+    assert bool(records.customer_pages(['https://r.example.com' + path])) is kept
+
+
+@pytest.mark.parametrize('quote,status', [
+    ('Experience using SAP is required for this role', 'mentioned'), ('The planner will have experience implementing SAP', 'mentioned'),
+    ('Using SAP: previous knowledge essential', 'mentioned'), ('We run on SAP across both of our plants', 'live'),
+    ('With 30 years of experience the bakery runs on SAP', 'live'), ('We are using SAP every day and experience is an advantage', 'live')])
+def test_job_advert_wording_is_not_proof_of_live_software(quote, status):
+    rec, rej = evidence.validate(claim(field='erp_system', quote=quote, product='SAP', status='live'), _ctx(quote + '.'))
+    assert rej is None and rec['status'] == status
+
+
+def test_hosted_job_pages_need_a_link_from_the_company_website(approval):
+    f = web.Frontier('examplefoods.ie', approval)
+    home, _ = f.add(SITE, 'seed')
+    assert f.add('https://apply.workable.com/examplefoods/', 'search')[1] == 'excluded:job_page_not_linked_by_company'
+    jobs, status = f.add('https://apply.workable.com/examplefoods/', 'link', 'Careers', parent=home.sid)
+    assert status == 'new' and jobs.source_type == 'company_jobs'
+    assert f.add('https://apply.workable.com/examplefoods/j/1', 'link', parent=jobs.sid)[1] == 'new'
+    assert f.add('https://other.bamboohr.com/jobs/', 'link', parent=jobs.sid)[1].startswith('excluded')
+    role, _ = f.add(SITE + 'careers/finance-analyst', 'link', 'Finance analyst', parent=home.sid)
+    about, _ = f.add(SITE + 'about-us', 'link', 'About us', parent=home.sid)
+    f.rescore(['erp_system'])
+    assert role.score > about.score + 2
+    f.rescore(['revenue'])
+    assert role.score <= about.score
