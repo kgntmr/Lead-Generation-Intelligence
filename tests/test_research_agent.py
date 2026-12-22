@@ -989,3 +989,47 @@ def test_shortened_company_names_count_only_when_written_as_a_name():
     assert evidence.name_variants('Acme International') == ['acme international']
     hyphen = evidence.name_variants('EFI Holdings Ltd', host='example-foods.com')
     assert evidence.identity('Example Foods grew', hyphen) and not evidence.identity('for example foods grew', hyphen)
+
+
+@pytest.mark.parametrize('quote,proposed,product,status', [
+    ('Under the manual system, there was excessive use of spreadsheets', 'replaced', 'Spreadsheets', 'replaced'),
+    ('Under the manual system, there was excessive use of spreadsheets', 'live', 'Spreadsheets', 'mentioned'),
+    ('The team had been using Excel reports for planning', 'live', 'Microsoft Excel', 'mentioned'),
+    ('The finance team uses spreadsheets every month', 'replaced', 'Spreadsheets', 'mentioned'),
+    ('The finance team uses Excel reports every month', 'live', 'Microsoft Excel', 'live'),
+    ('The company used to keep paper records but now runs on Power BI', 'live', 'Microsoft Power BI', 'live'),
+])
+def test_an_old_way_of_working_is_never_stored_as_live(quote, proposed, product, status):
+    rec, rej = evidence.validate(claim(field='reporting_technology', quote=quote, product=product, status=proposed), _ctx(quote + '.'))
+    assert rej is None and (rec['product'], rec['status']) == (product, status)
+
+
+@pytest.mark.parametrize('page,quote,ok', [
+    ('Turnover was €15.5 million in 2023.', 'Turnover was €15.', False),
+    ('Turnover was €15.5 million in 2023.', 'Turnover was €15', False),
+    ('Turnover was €15 million in 2023.', 'Turnover was €15', False),
+    ('Turnover was €15.5 million in 2023.', 'Turnover was €15.5 million', True),
+    ('Turnover was €1,500,000 in 2023.', 'Turnover was €1,500', False),
+    ('Turnover was €15-20 million in 2023.', 'Turnover was €15', False),
+    ('Group turnover was €15m.', 'Group turnover was €15m.', True),
+    ('In 2023 turnover was €15m from 2,500 orders.', '500 orders. In 2023', None),
+    ('Turnover was €9m in 2019 to 2020 terms.', 'Turnover was €9m in 2019', True),
+])
+def test_numbers_cut_short_in_a_quote_are_rejected(page, quote, ok):
+    rec, rej = evidence.validate(claim(field='revenue', quote=quote, value=15, currency='EUR'), _ctx(page))
+    reason = rej and rej['reason']
+    assert (reason == 'number_cut_off_in_quote') == (ok is False), reason
+
+
+def test_repeated_searches_on_any_topic_are_recognised():
+    same = lambda a, b, company='Example Foods Ltd': web.same_search('"Example Foods" ' + a, '"Example Foods" ' + b, company)
+    for a, b in (('ERP OR Sage', 'SAP OR "Business Central" OR "Power BI"'), ('staff', 'employees OR workforce 2024'),
+                 ('turnover', 'revenue OR profit Ireland'), ('careers', 'jobs OR vacancies'), ('annual report', 'accounts filings'),
+                 ('expansion', 'investment OR "new facility"'), ('"parent company"', 'subsidiary OR owned'),
+                 ('brands', 'products OR customers'), ('pallets cork export', 'pallets cork export dairy')):
+        assert same(a, b), (a, b)
+    for a, b in (('turnover', 'employees'), ('ERP case study', 'ERP'), ('staff Cork', 'staff'), ('staff site:gov.ie', 'staff'),
+                 ('annual report', 'turnover'), ('staff', 'staff OR turnover')):
+        assert not same(a, b), (a, b)
+    assert not web.same_search('Example Foods staff', 'Example Foods Intl staff', 'Example Foods Intl')
+    assert not web.same_search('"Acme Systems" Sage', '"Acme Systems"', 'Acme Systems')

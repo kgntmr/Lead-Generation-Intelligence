@@ -767,8 +767,7 @@ class Agent:
         reason = web.query_scope(query, inv.company['company'], frontier.company_host)
         if reason:
             return {'outcome': 'policy_excluded', 'detail': reason}
-        signature = web.search_signature(query)
-        earlier = next((r for r in inv.searches if web.search_signature(r['query']) == signature and
+        earlier = next((r for r in inv.searches if web.same_search(query, r['query'], inv.company['company']) and
                         any(a['outcome'] in ('locators_found', 'empty') for a in r['attempts'])), None)
         if earlier:
             return {'outcome': 'near_duplicate', 'detail': f"same search as {earlier['qid']} ({earlier['outcome']}); "

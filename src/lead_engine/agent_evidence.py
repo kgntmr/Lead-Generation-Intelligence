@@ -74,7 +74,8 @@ ERP_CATALOGUE = [
 ]
 REPORTING_CATALOGUE = [
     ('Microsoft Power BI', r'power\s*bi'), ('Tableau', r'tableau'), ('Qlik', r'\bqlik'),
-    ('Microsoft Excel', r'microsoft excel|\bexcel\b(?=\s*(?:spreadsheets?|reports?|reporting|workbooks?|files?|models?|based|sheets?|-based))|\bspreadsheets?\b'),
+    ('Microsoft Excel', r'microsoft excel|\bexcel\b(?=\s*(?:spreadsheets?|reports?|reporting|workbooks?|files?|models?|based|sheets?|-based))'),
+    ('Spreadsheets', r'\bspreadsheets?\b'),  # the product is not named, so it is not called Excel
     ('SQL Server Reporting Services', r'\bssrs\b|sql server reporting services'), ('Looker', r'\blooker\b'),
     ('Jet Reports', r'jet\s*(?:reports|analytics)'), ('Zebra BI', r'zebra\s*bi'), ('IBM Cognos', r'cognos'),
     ('Microsoft Fabric', r'microsoft\s*fabric'), ('Snowflake', r'snowflake'), ('Databricks', r'databricks'),
@@ -312,7 +313,30 @@ def _product(catalogue, proposed: str | None, quote: str):
     return hits[0]
 
 
-def _status(quote: str, match) -> str:
+OLD_WAY = re.compile(r'\b(?:previous|former|legacy|outdated|old|manual) (?:\w+ )?(?:systems?|process(?:es)?|software|solution|set-?up)\b'
+                     r'|\b(?:previously|formerly|used to|prior to|historically|in the past)\b|\bbefore (?:the |this |that )?(?:new|implement|introduc|mov|go-live)'
+                     r'|\bhad (?:been |previously )?(?:relied|relying|used|using|run|running)\b|\b(?:was|were) (?:still )?(?:using|running|relying)\b', re.I)
+NEW_WAY = re.compile(r'\bnow\b|\bbut\b|\btoday\b|replac|\b(?:moved|switched|migrated|upgraded|changed)\b|\bintroduc|\bimplement', re.I)
+
+
+def _old_way(quote: str, match) -> bool:
+    """The sentence naming the product describes how things were done before."""
+    if match is None:
+        return False
+    lead = re.split(r'[.;!?]\s', quote[:match.start()])[-1]
+    cues = list(OLD_WAY.finditer(lead))
+    return bool(cues) and not NEW_WAY.search(re.sub(r'^\S+ (?:the |this |that )?(?:new|implement|introduc|mov)\w*', '', lead[cues[-1].start():]))
+
+
+def _status(quote: str, match, proposed: str | None = None) -> str:
+    if _old_way(quote, match):
+        return 'replaced' if proposed == 'replaced' else 'mentioned'
+    status = _stated_status(quote, match)
+    # The model read a move away and the quote does not say so: unclear, not proof of use today.
+    return 'mentioned' if proposed == 'replaced' and status == 'live' else status
+
+
+def _stated_status(quote: str, match) -> str:
     if match is not None:
         before = quote[max(0, match.start() - 60):match.start()]
         for cues, status in ((REPLACED_BEFORE, 'replaced'), (UNCLEAR_BEFORE, 'mentioned')):
@@ -363,15 +387,47 @@ def _reject(claim, reason, detail=None):
                   'reason': reason, 'detail': detail}
 
 
+SCALE = r'(?:million|billion|thousand|hundred|bn|mn|m|k|%|per ?cent|percent)(?![a-z])'
+
+
+def _cut_number(text: str, start: int, end: int) -> bool:
+    '''The span starts or stops inside a number, or leaves out its scale or the rest of its range.'''
+    if re.match(r'\d', text[start:]) and re.search(r'\d[.,]?$', text[:start]):
+        return True
+    last = re.search(r'(\d[\d.,]*)\s*$', text[start:end])
+    if not last:
+        return False
+    rest = text[end:]
+    glued = last.group(1)[-1] in '.,' or text[end - 1].isdigit()
+    if glued and re.match(r'\d|[.,]\d', rest) or re.match(r'\s*' + SCALE, rest):
+        return True
+    year = re.fullmatch(r'(?:19|20)\d\d', last.group(1).rstrip('.,'))
+    return not year and bool(re.match(r'\s*(?:-|to)\s*[€£$]?\d', rest))
+
+
+def _contains(text: str, quote: str) -> bool:
+    '''The page text holds the quote without cutting a number short.'''
+    start = text.find(quote)
+    while start >= 0:
+        if not _cut_number(text, start, start + len(quote)):
+            return True
+        start = text.find(quote, start + 1)
+    return False
+
+
 def _without_wrong_ending(quote: str, passage: dict | None, document):
     """(quote, passages) when only the closing punctuation differs from the page; every word and number matches."""
     trimmed = quote.strip(' "\'').rstrip(' .,;:')
     if len(norm(trimmed)) < 8:
         return None, []
     ending = re.compile(re.escape(norm(trimmed)) + r'\s*(?:[.,;:](?!\d)|$)')
-    if passage is not None and ending.search(norm(passage['text'])):
+
+    def holds(p):
+        text = norm(p['text'])
+        return any(not _cut_number(text, m.start(), m.start() + len(norm(trimmed))) for m in ending.finditer(text))
+    if passage is not None and holds(passage):
         return trimmed, [passage]
-    return trimmed, [p for p in document.passages if ending.search(norm(p['text']))]
+    return trimmed, [p for p in document.passages if holds(p)]
 
 
 def validate(claim: dict, ctx: Context):
@@ -388,9 +444,9 @@ def validate(claim: dict, ctx: Context):
     if len(quote) < 8:
         return _reject(claim, 'passage_not_found' if passage is None else 'quote_too_short')
     corrections = []
-    if passage is None or quote not in norm(passage['text']):
+    if passage is None or not _contains(norm(passage['text']), quote):
         # Right quote, wrong passage id: cite the one passage of this source that holds the exact quote.
-        holders = [p for p in document.passages if quote in norm(p['text'])]
+        holders = [p for p in document.passages if _contains(norm(p['text']), quote)]
         if not holders:
             trimmed, holders = _without_wrong_ending(claim['quote'], passage, document)
             if len(holders) == 1:
@@ -398,6 +454,8 @@ def validate(claim: dict, ctx: Context):
                 claim, quote = {**claim, 'quote': trimmed}, norm(trimmed)
         if len(holders) > 1:
             return _reject(claim, 'quote_in_several_passages', [p['id'] for p in holders[:5]])
+        if not holders and any(quote in norm(p['text']) for p in document.passages):
+            return _reject(claim, 'number_cut_off_in_quote', 'quote the whole number with its scale')
         if not holders:
             return _reject(claim, 'passage_not_found' if passage is None else 'quote_not_in_passage')
         passage = holders[0]
@@ -465,7 +523,7 @@ def validate(claim: dict, ctx: Context):
             return _reject(claim, 'product_not_in_quote')
         if field_name == 'erp_system' and match is None:
             return _reject(claim, 'product_not_recognised_as_erp')
-        status = _status(quote, match)
+        status = _status(quote, match, claim.get('status'))
         if claim.get('status') not in (None, status):
             corrections.append(_correction('status_from_quote', 'status', claim['status'], status))
         if claim.get('product') and norm(claim['product']) != norm(canonical):

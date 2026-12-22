@@ -561,10 +561,37 @@ def query_scope(query: str, company: str, website_host: str) -> str | None:
 SEARCH_FILLER = {'or', 'and', 'the', 'of', 'in', 'a', 'for', 'ireland', 'ltd', 'limited', 'dac', 'plc', 'uc', 'clg', 'company'}
 
 
-def search_signature(query: str) -> frozenset:
-    """What a query asks for, ignoring word order, OR, legal suffixes, 'Ireland' and years."""
-    words = re.findall(r'[^\W_]+', query.casefold())
-    return frozenset(w for w in words if w not in SEARCH_FILLER and not re.fullmatch(r'(?:19|20)\d\d', w))
+# Words that ask the same question. Any other word (a place, publisher, site:, name variant) is a real change.
+SEARCH_TOPICS = {
+    '#employees': 'employee employees employs employing staff workforce headcount',
+    '#revenue': 'turnover revenue revenues sales profit profits results',
+    '#filings': 'accounts financial financials statement statements annual report reports filing filings',
+    '#systems': 'erp sap sage dynamics navision nav netsuite oracle infor epicor intact power_bi business_central microsoft_dynamics '
+                'software system systems reporting excel spreadsheet spreadsheets tableau qlik technology digital',
+    '#jobs': 'job jobs career careers vacancy vacancies hiring recruitment recruiting',
+    '#growth': 'expansion expands expanding investment invests investing growth facility new_facility new_plant',
+    '#structure': 'group parent parent_company subsidiary subsidiaries owner owned ownership part_of acquired acquisition acquires',
+    '#activity': 'product products brand brands range service services customer customers market markets',
+}
+TOPIC_OF = {w: topic for topic, words in SEARCH_TOPICS.items() for w in words.split()}
+SEARCH_PHRASES = re.compile(r'\b(power bi|business central|microsoft dynamics|new facility|new plant|parent company|part of)\b')
+
+
+def search_signature(query: str, company: str = '') -> frozenset:
+    """What a query asks for, ignoring word order, OR, legal suffixes, 'Ireland', years and synonyms.
+
+    Words of the company's own name are kept as they are ("Acme Systems" is not a systems search)."""
+    words_of = lambda text: re.findall(r'\w+', text.casefold())
+    name = set(words_of(company))
+    text = SEARCH_PHRASES.sub(lambda m: m.group().replace(' ', '_'), query.casefold())
+    return frozenset(w if w in name else TOPIC_OF.get(w, w) for w in words_of(text)
+                     if w not in SEARCH_FILLER and not re.fullmatch(r'(?:19|20)\d\d', w))
+
+
+def same_search(new: str, old: str, company: str = '') -> bool:
+    """Same question, or the old one with a single keyword dropped from a longer list."""
+    a, b, name = search_signature(new, company), search_signature(old, company), set(re.findall(r'\w+', company.casefold()))
+    return a == b or a < b and len(b - a) == 1 and len(b - name) >= 4 and not (b - a) & name
 
 
 def known_publisher(hostname: str) -> bool:

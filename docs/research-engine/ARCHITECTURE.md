@@ -86,6 +86,7 @@ Rejection reasons:
 - `passage_not_found`
 - `quote_not_in_passage`, `quote_in_several_passages` (an exact quote found in
   one other passage of the same source moves the citation there)
+- `number_cut_off_in_quote`
 - `identity_unconfirmed`
 - `number_not_in_quote`
 - `no_headcount_figure_in_quote`
