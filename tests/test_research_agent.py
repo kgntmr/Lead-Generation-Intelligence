@@ -1171,7 +1171,7 @@ def test_case_index_keeps_customer_pages_and_skips_a_closed_reseller(monkeypatch
 
 
 @pytest.mark.parametrize('path,kept', [('/case-studies/acme/', True), ('/acme-foods-case-study/', True), ('/case-study-acme/', True),
-                                       ('/our-clients/success-stories/acme', True), ('/client-success-stories/acme', True), ('/cases/acme', True),
+                                       ('/our-clients/success-stories/acme', True), ('/client-success-stories/acme', True), ('/cases/acme', True), ('/customer-success/acme', True), ('/customer-success/', False),
                                        ('/our-clients/success-stories/', False), ('/case-studies/', False), ('/nl-NL/case-studies/acme', False),
                                        ('/case-studies/page/2/', False), ('/about/', False)])
 def test_customer_page_addresses(path, kept):

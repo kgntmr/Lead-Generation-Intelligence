@@ -42,7 +42,7 @@ TENDER_PAGE = 'https://data.gov.ie/dataset/contract-notices-published-on-etender
 TENDER_FILE = re.compile(r'https://assets\.gov\.ie/[\w./%-]+\.csv', re.I)
 TED = 'https://api.ted.europa.eu/v3/notices/search'
 _STORY = r'(?:case-?stud(?:y|ies)|(?:success|customer|client)(?:-success)?-?stor(?:y|ies)|testimonials?)'
-_SECTION = rf'(?:[\w-]*{_STORY}[\w-]*|cases|customers|clients|our-customers|our-clients)'
+_SECTION = rf'(?:[\w-]*{_STORY}[\w-]*|customer-success|cases|customers|clients|our-customers|our-clients)'
 CUSTOMER_INDEX = re.compile(rf'/{_SECTION}/?$', re.I)
 # A page below a customer section, or one whose own name says it: /acme-foods-case-study/
 CUSTOMER_PAGE = re.compile(rf'/{_SECTION}/[\w%.-]+|/[\w%.]+-(?:[\w%.]+-)*{_STORY}/?$|/{_STORY}-[\w%.-]+/?$', re.I)
